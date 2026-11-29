@@ -2360,6 +2360,28 @@ JSON-Datei enthaelt eine leere menschliche Freigabeliste sowie
 `human_approvals_required=true`; wesentliche Aenderungen bleiben manuell zu
 pruefen.
 
+Die drei erfolgreichen Auditantworten senden `Cache-Control: no-store`. Die Berichtantwort
+liefert `X-Steuerreport-Audit-Report-ID` und
+`X-Steuerreport-Audit-JSON-SHA256`; Letzterer bezeichnet die exakten Bytes der
+archivierten JSON-Datei, nicht den fachlichen Inhaltsfingerprint. Beide Header
+sind fuer erlaubte CORS-Origins sichtbar. Erfolgreiche Dateidownloads liefern
+ebenfalls die Bericht-ID.
+
+Die Dateirouten akzeptieren optional `expected_report_id` im Format
+`tax-filing-audit-JJJJ-` mit 24 kleinen Hexzeichen. Der Server berechnet den
+aktuellen Bericht aus einem lesenden Datenbanksnapshot und prueft die ID vor
+der Archivmaterialisierung. Ein abweichender Stand liefert HTTP 409 mit
+`detail.code=filing_audit_report_changed`; ungueltige Parameter liefern 422.
+Ohne Parameter bleibt der bisherige aktuelle Download verfuegbar. Die Bindung
+ist kein Abruf beliebiger alter Archivstaende.
+
+Die Jahresansicht zeigt den bestehenden Teilvergleich erst nach bewusstem
+Start. Ihre Downloads verwenden die angezeigte ID und verifizieren die
+JSON-Bytes gegen den beim Anzeigen gelieferten Hash bzw. Markdown gegen den
+angezeigten Markdown-Hash. Geaenderte oder unpruefbare Antworten sperren den
+Download bis zu einer neuen Berichtserstellung. Ein erfolgreicher Teilvergleich
+erteilt keine Jahresfreigabe und beweist keine vollstaendige Belegparitaet.
+
 `GET /api/v1/tax/wallet-fifo-runs/latest`
 
 Liefert den letzten versionierten Parallel-Run oder `null`, wenn noch kein Lauf

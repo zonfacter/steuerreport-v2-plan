@@ -627,6 +627,7 @@ from steuerreport_v2.domain.tax_filing_snapshots import (
 )
 from steuerreport_v2.domain.tax_filing_audit import (
     TaxFilingAuditError,
+    TaxFilingAuditReportChanged,
     TaxFilingAuditService,
 )
 from steuerreport_v2.domain.transfers import TransferCandidateService
@@ -841,6 +842,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-Steuerreport-Audit-Report-ID",
+            "X-Steuerreport-Audit-JSON-SHA256",
+        ],
     )
     app.add_middleware(
         TrustedHostMiddleware,
@@ -9937,17 +9942,35 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         return ApiResponse(data=TaxFilingSnapshotService(db).comparison(year))
 
     @app.get("/api/v1/tax-years/{year}/filing-audit-report")
-    def tax_filing_audit_report(year: int) -> ApiResponse[TaxFilingAuditReport]:
+    def tax_filing_audit_report(year: int, response: Response) -> ApiResponse[TaxFilingAuditReport]:
+        response.headers["Cache-Control"] = "no-store"
         try:
-            report = TaxFilingAuditService(db).build(year)
+            service = TaxFilingAuditService(db)
+            report = service.build(year)
         except (KeyError, TaxFilingAuditError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        response.headers["X-Steuerreport-Audit-Report-ID"] = report.report_id
+        response.headers["X-Steuerreport-Audit-JSON-SHA256"] = hashlib.sha256(
+            service._report_json(report)
+        ).hexdigest()
         return ApiResponse(data=report)
 
     @app.get("/api/v1/tax-years/{year}/filing-audit-report.json")
-    def tax_filing_audit_report_json(year: int) -> Response:
+    def tax_filing_audit_report_json(
+        year: int,
+        expected_report_id: str | None = Query(
+            default=None, pattern=r"^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+        ),
+    ) -> Response:
         try:
-            report, content = TaxFilingAuditService(db).read_artifact(year, ".json")
+            report, content = TaxFilingAuditService(db).read_artifact(
+                year, ".json", expected_report_id=expected_report_id,
+            )
+        except TaxFilingAuditReportChanged as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "filing_audit_report_changed", "message": str(exc)},
+            ) from exc
         except (KeyError, TaxFilingAuditError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return Response(
@@ -9958,14 +9981,28 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     f"attachment; filename={report.report_id}.json"
                 ),
                 "X-Steuerreport-Audit-SHA256": report.report_content_sha256,
+                "X-Steuerreport-Audit-Report-ID": report.report_id,
                 "X-Steuerreport-Audit-Immutable": "true",
+                "Cache-Control": "no-store",
             },
         )
 
     @app.get("/api/v1/tax-years/{year}/filing-audit-report.md")
-    def tax_filing_audit_report_markdown(year: int) -> Response:
+    def tax_filing_audit_report_markdown(
+        year: int,
+        expected_report_id: str | None = Query(
+            default=None, pattern=r"^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+        ),
+    ) -> Response:
         try:
-            report, content = TaxFilingAuditService(db).read_artifact(year, ".md")
+            report, content = TaxFilingAuditService(db).read_artifact(
+                year, ".md", expected_report_id=expected_report_id,
+            )
+        except TaxFilingAuditReportChanged as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "filing_audit_report_changed", "message": str(exc)},
+            ) from exc
         except (KeyError, TaxFilingAuditError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return Response(
@@ -9976,7 +10013,9 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     f"attachment; filename={report.report_id}.md"
                 ),
                 "X-Steuerreport-Audit-SHA256": report.markdown_content_sha256,
+                "X-Steuerreport-Audit-Report-ID": report.report_id,
                 "X-Steuerreport-Audit-Immutable": "true",
+                "Cache-Control": "no-store",
             },
         )
 

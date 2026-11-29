@@ -98,10 +98,10 @@ PURPOSE_OVERRIDES = {
         "Erzeugt bzw. liefert den read-only Einzelpositions-, Ursachen- und Summenabgleich"
     ),
     ("GET", "/api/v1/tax-years/{year}/filing-audit-report.json"): (
-        "Liefert das unveraenderliche JSON-Auditartefakt"
+        "Liefert das unveraenderliche JSON-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409"
     ),
     ("GET", "/api/v1/tax-years/{year}/filing-audit-report.md"): (
-        "Liefert das unveraenderliche Markdown-Auditartefakt"
+        "Liefert das unveraenderliche Markdown-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409"
     ),
     ("GET", "/api/v1/tax-years/{year}/filing-snapshot-comparison.html"): (
         "Liefert die druckbare Korrekturpruefungsakte statt einer rohen JSON-Ansicht"

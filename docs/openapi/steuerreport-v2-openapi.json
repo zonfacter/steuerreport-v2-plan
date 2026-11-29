@@ -103506,6 +103506,23 @@
               "title": "Year",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "expected_report_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Report Id"
+            }
           }
         ],
         "responses": {
@@ -103549,6 +103566,23 @@
             "schema": {
               "title": "Year",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_report_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Report Id"
             }
           }
         ],

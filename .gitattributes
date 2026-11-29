@@ -3,3 +3,20 @@ docs/audit/2026-10-28/blocker-closure/evidence/** -text
 docs/audit/2026-10-28/lot-origin/evidence/** -text
 docs/audit/2026-10-28/issues/evidence/** -text
 docs/audit/2026-10-28/issues/issue2-original.py -text
+
+# Hashgebundene Referenzproben: Originalbytes auch bei core.autocrlf=true.
+docs/audit/2026-10-28/acceptance_tests.py -text
+docs/audit/2026-11-15/price_admission_acceptance_original.py -text
+tests/unit/test_as_of_temporal_evidence_acceptance.py -text
+tests/unit/test_historical_price_recent_acceptance.py -text
+tests/unit/test_price_admission_acceptance_v2.py -text
+tests/unit/test_price_admission_identity_acceptance.py -text
+tests/unit/test_price_backfill_checkpoint_acceptance.py -text
+tests/unit/test_price_backfill_checkpoint_review.py -text
+tests/unit/test_price_evidence_acceptance.py -text
+tests/unit/test_price_evidence_review.py -text
+tests/unit/test_price_import_evidence_acceptance.py -text
+tests/unit/test_tax_filing_audit_additional_review.py -text
+tests/unit/test_tax_filing_audit_identity_review.py -text
+tests/unit/test_tax_filing_audit_independent_review.py -text
+tests/unit/test_tax_filing_audit_io_review.py -text

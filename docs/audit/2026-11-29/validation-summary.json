@@ -1,0 +1,69 @@
+{
+  "date": "2026-11-29",
+  "base_commit": "211bf5ddacb4fdeb84a7e169424b48afbd6cf5d0",
+  "synthetic_data_only": true,
+  "production_changed": false,
+  "python": "3.12.3 / WSL Ubuntu 24.04",
+  "node": "24.16.0",
+  "python_runs": [
+    {
+      "scope": "Audit, Downloadbindung und Archivintegritaet",
+      "junit": "var/filing-audit-20261129.xml",
+      "sha256": "805949781ffa881604c22011c17f82fad24283f72a0ba08e4e6db9904093e864",
+      "tests": 141,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "scope": "Paketzeitpunkte in drei Sessionzeitzonen",
+      "junit": "var/snapshot-zones-20261129.xml",
+      "sha256": "e6472a568355e21c7d5b96dd9fc2449b3b691b7dcae8860a1d94821739d89ca5",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "scope": "Unveraenderte Originalabnahme, eigener Prozess",
+      "junit": "var/original52-first-20261129.xml",
+      "sha256": "db5b22ef66ab353b7f6ff903ff51f112189f46c475b1b236782f467e6a297d55",
+      "tests": 52,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "scope": "Gebuehren und Endpointreferenz",
+      "junit": "var/g04-endpoints-20261129.xml",
+      "sha256": "6caef3559d87299111b0989c8d01ff86212c479c07d62040efa854add4b5c9e4",
+      "tests": 44,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "node_checks": {
+    "audit_parser_stream": 23,
+    "dashboard": 10,
+    "workspace_state": "passed",
+    "production_build": "passed"
+  },
+  "other_checks": [
+    "ruff 0.15.11: src tests scripts passed",
+    "pip check passed",
+    "OpenAPI drift passed",
+    "Endpoint reference drift passed",
+    "private defaults: 0 violations",
+    "reference baseline and 4 audit probe hashes verified",
+    "independent final source review: no further concrete blocker"
+  ],
+  "browser_scope": "Isolierte echte React-Komponente mit synthetischer lokaler GET-API; keine produktive Gesamtanwendung",
+  "limitations": [
+    "Node 22 CI nicht lokal ausgefuehrt",
+    "Gesamte Backend-Suite nicht lokal ausgefuehrt",
+    "Keine reale Legacy-/Docker-Datenparitaet",
+    "Keine vollstaendige Preis-/FX-Verbrauchsprovenienz",
+    "Keine steuerliche Jahresfreigabe oder BMF-Gesamtzertifizierung"
+  ]
+}

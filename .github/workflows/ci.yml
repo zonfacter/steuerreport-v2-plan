@@ -273,6 +273,9 @@ jobs:
         run: |
           node scripts/check_workspace_state_v2.cjs
           TZ=Europe/Berlin node scripts/check_workspace_state_v2.cjs
+      - name: Filing audit response and bounded read checks
+        working-directory: .
+        run: node scripts/check_filing_audit_panel_v2.cjs
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"

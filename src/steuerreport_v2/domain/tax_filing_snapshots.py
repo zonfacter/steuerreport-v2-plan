@@ -69,6 +69,11 @@ class TaxFilingSnapshotService:
     ) -> TaxFilingSnapshotCaptureResult:
         self._validate_request(request)
         validated = self._validate_package(year, package_bytes)
+        package_generated_at = self._parse_datetime(validated["manifest"]["generated_at"])
+        # The register column is a UTC-naive TIMESTAMP. An aware parameter is
+        # cast via DuckDB's session timezone and would shift the stored instant.
+        if package_generated_at.tzinfo is not None:
+            package_generated_at = package_generated_at.astimezone(timezone.utc).replace(tzinfo=None)
         package_sha256 = hashlib.sha256(package_bytes).hexdigest()
         package_filename = package_filename or (
             f"steuerreport-v2-tax-year-{year}-evidence.zip"
@@ -140,7 +145,7 @@ class TaxFilingSnapshotService:
                         len(package_bytes),
                         validated["manifest_sha256"],
                         runtime_fingerprint_sha256,
-                        self._parse_datetime(validated["manifest"]["generated_at"]),
+                        package_generated_at,
                         json.dumps(validated["summary"], ensure_ascii=False),
                         json.dumps(validated["manifest"], ensure_ascii=False),
                         json.dumps(

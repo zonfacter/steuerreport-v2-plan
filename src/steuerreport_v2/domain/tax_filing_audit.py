@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 from typing import Any
 import zipfile
 from zoneinfo import ZoneInfo
@@ -67,6 +68,10 @@ AGGREGATOR_SOURCE_NAMES = frozenset({"blockpit"})
 
 class TaxFilingAuditError(ValueError):
     pass
+
+
+class TaxFilingAuditReportChanged(TaxFilingAuditError):
+    """The requested current audit no longer matches the displayed report."""
 
 
 class TaxFilingAuditService:
@@ -399,14 +404,32 @@ class TaxFilingAuditService:
         )
         return report
 
-    def read_artifact(self, year: int, suffix: str) -> tuple[TaxFilingAuditReport, bytes]:
-        report = self.build(year)
+    def read_artifact(
+        self,
+        year: int,
+        suffix: str,
+        *,
+        expected_report_id: str | None = None,
+    ) -> tuple[TaxFilingAuditReport, bytes]:
+        if suffix not in {".json", ".md"}:
+            raise TaxFilingAuditError("Unbekanntes Auditformat.")
+        if expected_report_id is not None and (
+            not isinstance(expected_report_id, str)
+            or re.fullmatch(r"tax-filing-audit-[0-9]{4}-[0-9a-f]{24}", expected_report_id) is None
+        ):
+            raise TaxFilingAuditError("Ungueltige Audit-Berichts-ID.")
+        # The fresh read is bound to one initialized, read-only DB transaction.
+        # Refuse a different stand before creating any new archive artifacts.
+        report = self.build(year, materialize=False)
+        if expected_report_id is not None and report.report_id != expected_report_id:
+            raise TaxFilingAuditReportChanged(
+                "Der Audit-Pruefstand hat sich geaendert. Vergleich erneut erzeugen und pruefen."
+            )
+        report = self._materialize(report)
         if suffix == ".json":
             path = self.archive_root / str(year) / f"{report.report_id}.json"
-        elif suffix == ".md":
-            path = self.archive_root / str(year) / f"{report.report_id}.md"
         else:
-            raise TaxFilingAuditError("Unbekanntes Auditformat.")
+            path = self.archive_root / str(year) / f"{report.report_id}.md"
         try:
             content = read_regular_bytes(path, MAX_AUDIT_ARTIFACT_BYTES)
             expected = (

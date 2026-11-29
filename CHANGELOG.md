@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Entwicklung #52: Teilvergleich in der normalen Jahresansicht bewusst starten,
+  exakte Dezimalwerte und unbekannte Referenzdaten sichtbar ausweisen. Downloads
+  an den angezeigten aktuellen Bericht binden; geaenderte Eingaben liefern 409.
+  JSON- und Markdown-Bytes vor Browserfreigabe pruefen und begrenzt lesen.
+  Keine steuerliche Jahresfreigabe, keine neue Preisannahme oder Migration
+  produktiver Daten.
+- Entwicklung #52: Paketzeitpunkte vor dem Schreiben in UTC-naive
+  Registerspalten explizit nach UTC normalisieren. Damit verschiebt eine
+  abweichende Serverzeitzone neue Paketregistrierungen nicht. Bestehende
+  Registerzeilen und Originalarchive bleiben unveraendert; keine stille
+  Altbestandskorrektur.
+
 - Entwicklung #46: Preisbelegformular auch auf HTTP-LAN-Origins bedienbar:
   vorhandenen sicheren Request-ID-Helfer verwenden, SHA-256 ohne WebCrypto
   ueber die fest gepinnte unterstuetzte Bibliothek Noble Hashes 2.4.0 berechnen.
