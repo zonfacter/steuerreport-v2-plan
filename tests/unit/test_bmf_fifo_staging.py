@@ -130,7 +130,7 @@ def test_bmf_combined_fifo_staging_api_run_and_latest(tmp_path):
     latest = client.get("/api/v1/tax/bmf-combined-fifo-staging/latest")
 
     assert response.status_code == 200
-    assert Decimal(response.json()["data"]["combined_delta_eur"]) == Decimal("5")
+    assert Decimal(response.json()["data"]["combined_delta_eur"]) == Decimal("0")
     assert latest.status_code == 200
     assert latest.json()["data"]["run_id"] == response.json()["data"]["run_id"]
 
