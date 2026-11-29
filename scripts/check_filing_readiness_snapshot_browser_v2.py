@@ -160,7 +160,7 @@ def main() -> int:
             }
             data = {
                 "operation_id": "synthetic-operation-1",
-                "scope": "years_2021_2025",
+                "scope": "years_2021_2026",
                 "status": "completed",
                 "binding_status": "current",
                 "started_at": "2026-10-29T12:00:10Z",
@@ -188,7 +188,7 @@ def main() -> int:
             page = context.new_page()
             page.route("**/api/v1/**", route_api)
             page.goto(f"{origin}/#tax", wait_until="domcontentloaded")
-            button = page.get_by_role("button", name="Prüfstand 2021–2025 erzeugen / erneuern")
+            button = page.get_by_role("button", name="Prüfstand 2021–2026 erzeugen / erneuern")
             expect(button).to_be_visible(timeout=15000)
             assert not [entry for entry in request_log if entry[0] == "POST"]
 
@@ -206,7 +206,7 @@ def main() -> int:
             posts = [entry for entry in request_log if entry[0] == "POST"]
             assert len(posts) == 1
             assert posts[0][2] == {
-                "scope": "years_2021_2025",
+                "scope": "years_2021_2026",
                 "expected_input_binding_sha256": INPUT_HASH,
                 "expected_latest_tax_run_id": "synthetic-run-2025",
             }
@@ -214,7 +214,7 @@ def main() -> int:
 
             mode["value"] = "conflict"
             page.reload(wait_until="domcontentloaded")
-            conflict_button = page.get_by_role("button", name="Prüfstand 2021–2025 erzeugen / erneuern")
+            conflict_button = page.get_by_role("button", name="Prüfstand 2021–2026 erzeugen / erneuern")
             expect(conflict_button).to_be_visible(timeout=15000)
             conflict_button.click()
             expect(page.get_by_role("alert")).to_contain_text("Eingaben haben sich seit dem gelesenen Prüfstand geändert", timeout=15000)

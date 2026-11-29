@@ -267,7 +267,11 @@ class ProductReadinessService:
                 action_path="/api/v1/tax-methodology/bmf-filing-readiness-snapshot",
                 count=1,
             )
-        blocked = len(bmf_report.blocked_years)
+        calendar_only = {
+            row.year for row in getattr(bmf_report, "years", [])
+            if row.filing_status == "blocked" and set(row.blocking_gap_codes) == {"filing_year_open"}
+        }
+        blocked = sum(year not in calendar_only for year in bmf_report.blocked_years)
         review = len(bmf_report.review_years)
         conservative = len(bmf_report.conservative_appendix_years)
         if blocked > 0:

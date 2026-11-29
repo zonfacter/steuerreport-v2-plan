@@ -1,10 +1,12 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
 import json
 from threading import Event, Thread
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+import pytest
 
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.admin import AdminSettingWrite
@@ -17,8 +19,9 @@ from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.tax import TaxService
-from steuerreport_v2.domain.filing_binding import current_filing_binding
+from steuerreport_v2.domain.filing_binding import BINDING_VERSION, current_filing_binding, snapshot_binding_status
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
+from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService
 from steuerreport_v2.domain.tax_years import TaxYearService
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
@@ -322,7 +325,7 @@ def test_bmf_filing_readiness_snapshot_roundtrip(tmp_path):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     service = TaxMethodologyService(store)
     binding, run_id = current_filing_binding(store)
-    service.bmf_filing_readiness = lambda year=None: TaxBmfFilingReadinessReport(
+    service.bmf_filing_readiness = lambda **_kw: TaxBmfFilingReadinessReport(
         generated_at="2026-06-21T00:00:00+00:00",
         input_binding_sha256=binding,
         binding_version="filing_state_binding_v1",
@@ -356,7 +359,7 @@ def test_bmf_filing_readiness_snapshot_defaults_to_database_state_volume(tmp_pat
     store = DuckDbStore(state_root / "data" / "steuerreport_v2.duckdb")
     service = TaxMethodologyService(store)
     binding, run_id = current_filing_binding(store)
-    service.bmf_filing_readiness = lambda year=None: TaxBmfFilingReadinessReport(
+    service.bmf_filing_readiness = lambda **_kw: TaxBmfFilingReadinessReport(
         generated_at="2026-10-29T00:00:00+00:00",
         input_binding_sha256=binding,
         binding_version="filing_state_binding_v1",
@@ -1354,8 +1357,124 @@ def test_filing_readiness_snapshot_is_read_only_until_explicit_refresh(
     assert read_after.json()["data"]["binding_status"] == "current"
 
 
-def test_filing_readiness_snapshot_rejects_stale_expected_binding(
+def test_filing_readiness_snapshot_expands_scope_and_checks_berlin_calendar_boundary(
     tmp_path, monkeypatch
+):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    output_dir = tmp_path / "private-state" / "var" / "bmf_filing_readiness"
+    monkeypatch.setattr(TaxMethodologyService, "DEFAULT_BMF_FILING_READINESS_DIR", output_dir)
+    monkeypatch.setattr(TaxMethodologyService, "_available_years", lambda self: [2025, 2026, 2027])
+    monkeypatch.setattr(
+        TaxMethodologyService, "report",
+        lambda self, year, **kwargs: SimpleNamespace(gaps=[], status="ok", bmf_ready=True),
+    )
+    monkeypatch.setattr(TaxYearService, "payment_overview", lambda self, **kwargs: SimpleNamespace(rows=[]))
+    monkeypatch.setattr(TaxMethodologyService, "_now", lambda self: "2026-12-31T22:59:59+00:00")
+    client = TestClient(create_app(store))
+    route = "/api/v1/tax-methodology/bmf-filing-readiness-snapshot"
+    payload = _filing_readiness_refresh_payload(store)
+    baseline = current_filing_binding(store)
+
+    legacy = client.post(route, json=payload)
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["data"]["report"]["available_years"] == [2025]
+    payload["scope"] = "years_2021_2026"
+    extended = client.post(route, json=payload)
+    assert extended.status_code == 200, extended.text
+    result = extended.json()["data"]
+    report = result["report"]
+    assert result["scope"] == "years_2021_2026"
+    assert result["binding_status"] == "current"
+    assert report["available_years"] == [2025, 2026]
+    assert report["ready_years"] == [2025]
+    assert report["blocked_years"] == [2026]
+    assert report["years"][1]["blocking_gap_codes"] == ["filing_year_open"]
+    assert report["years"][1]["can_file_with_conservative_appendix"] is False
+    assert result["final_approval_granted"] is False
+    assert client.get(route).json()["data"]["report"]["available_years"] == [2025, 2026]
+    readiness = client.get("/api/v1/product/readiness").json()["data"]
+    assert readiness["blocked_years"] == [2026]
+    assert next(check for check in readiness["checks"] if check["key"] == "tax_years")["status"] == "ok"
+
+    monkeypatch.setattr(TaxMethodologyService, "_now", lambda self: "2026-12-31T23:00:00+00:00")
+    closed = client.post(route, json=payload)
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["data"]["report"]["ready_years"] == [2025, 2026]
+    assert closed.json()["data"]["final_approval_granted"] is False
+    assert current_filing_binding(store) == baseline
+
+
+def test_filing_binding_tracks_official_solana_provenance_bytes_only(tmp_path, monkeypatch):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    directory = tmp_path / "solana_provenance_batches"
+    monkeypatch.setattr(WalletFifoPreviewService, "DEFAULT_SOLANA_PROVENANCE_BATCH_DIR", directory)
+    baseline = current_filing_binding(store)
+    directory.mkdir()
+    (directory / "archived_2026_SOL_provenance_classification.json").write_text("{}", encoding="utf-8")
+    (directory / "latest_2026_SOL_provenance_classification.json.tmp").write_text("{}", encoding="utf-8")
+    assert current_filing_binding(store) == baseline
+
+    latest = directory / "latest_2026_SOL_provenance_classification.json"
+    latest.write_text('{"total":1}', encoding="utf-8")
+    proof_bound = current_filing_binding(store)
+    assert proof_bound[0] != baseline[0]
+    assert proof_bound[1] == baseline[1]
+    report = SimpleNamespace(binding_version=BINDING_VERSION, input_binding_sha256=proof_bound[0],
+                             latest_tax_run_id=proof_bound[1])
+    assert snapshot_binding_status(store, report) == "current"
+
+    latest.write_text('{"total":2}', encoding="utf-8")
+    assert snapshot_binding_status(store, report) == "stale"
+    latest.unlink()
+    assert current_filing_binding(store) == baseline
+    external = tmp_path / "outside.json"
+    external.write_text("{}", encoding="utf-8")
+    try:
+        latest.symlink_to(external)
+    except OSError:
+        pytest.skip("Creating symlinks requires elevated permissions on this host")
+    with pytest.raises(ValueError, match="filing_provenance_input_not_regular"):
+        current_filing_binding(store)
+
+
+def test_filing_binding_tracks_only_referenced_solana_rpc_originals(tmp_path, monkeypatch):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    directory = tmp_path / "solana_provenance_batches"
+    monkeypatch.setattr(WalletFifoPreviewService, "DEFAULT_SOLANA_PROVENANCE_BATCH_DIR", directory)
+    directory.mkdir()
+    content = b'{"result":{"meta":{"fee":5000}}}'
+    reference = hashlib.sha256(content).hexdigest()
+    latest = directory / "latest_2026_SOL_provenance_classification.json"
+    latest.write_text(json.dumps({"classifications": [{"rpc_original_sha256": reference}]}), encoding="utf-8")
+    missing = current_filing_binding(store)
+    missing_report = SimpleNamespace(binding_version=BINDING_VERSION, input_binding_sha256=missing[0],
+                                     latest_tax_run_id=missing[1])
+    assert snapshot_binding_status(store, missing_report) == "current"
+
+    originals = directory / "rpc_originals"
+    originals.mkdir()
+    (originals / f"{'9' * 64}.json").write_bytes(b"unreferenced")
+    assert snapshot_binding_status(store, missing_report) == "current"
+
+    blob = originals / f"{reference}.json"
+    blob.write_bytes(content)
+    bound = current_filing_binding(store)
+    assert snapshot_binding_status(store, missing_report) == "stale"
+    bound_report = SimpleNamespace(binding_version=BINDING_VERSION, input_binding_sha256=bound[0],
+                                   latest_tax_run_id=bound[1])
+    assert snapshot_binding_status(store, bound_report) == "current"
+
+    blob.write_bytes(b"tampered")
+    tampered = current_filing_binding(store)
+    assert tampered not in (missing, bound)
+    assert snapshot_binding_status(store, bound_report) == "stale"
+    blob.unlink()
+    assert current_filing_binding(store) == missing
+
+
+@pytest.mark.parametrize("scope", ["years_2021_2025", "years_2021_2026"])
+def test_filing_readiness_snapshot_rejects_stale_expected_binding(
+    tmp_path, monkeypatch, scope
 ):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     output_dir = tmp_path / "private-state" / "var" / "bmf_filing_readiness"
@@ -1366,6 +1485,7 @@ def test_filing_readiness_snapshot_rejects_stale_expected_binding(
     )
     client = TestClient(create_app(store))
     payload = _filing_readiness_refresh_payload(store)
+    payload["scope"] = scope
     store.upsert_admin_setting(
         AdminSettingWrite(key="runtime.synthetic.changed", value_json='"after-read"')
     )
@@ -1394,11 +1514,12 @@ def test_filing_readiness_snapshot_reports_change_during_write_as_stale(
     payload = _filing_readiness_refresh_payload(store)
     original = TaxMethodologyService.write_bmf_filing_readiness_snapshot
 
-    def write_then_change_inputs(self, *, output_dir=None, expected_binding=None):
+    def write_then_change_inputs(self, *, output_dir=None, expected_binding=None, scope="years_2021_2025"):
         result = original(
             self,
             output_dir=output_dir,
             expected_binding=expected_binding,
+            scope=scope,
         )
         self.store.upsert_admin_setting(
             AdminSettingWrite(
@@ -1476,7 +1597,7 @@ def test_filing_readiness_snapshot_rejects_concurrent_refresh(tmp_path, monkeypa
     release = Event()
     original = TaxMethodologyService.write_bmf_filing_readiness_snapshot
 
-    def held_write(self, *, output_dir=None, expected_binding=None):
+    def held_write(self, *, output_dir=None, expected_binding=None, scope="years_2021_2025"):
         entered.set()
         if not release.wait(timeout=5):
             raise TimeoutError("synthetic writer release timed out")
@@ -1484,6 +1605,7 @@ def test_filing_readiness_snapshot_rejects_concurrent_refresh(tmp_path, monkeypa
             self,
             output_dir=output_dir,
             expected_binding=expected_binding,
+            scope=scope,
         )
 
     monkeypatch.setattr(

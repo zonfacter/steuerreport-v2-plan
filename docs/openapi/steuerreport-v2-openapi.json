@@ -60559,7 +60559,10 @@
             "title": "Expected Latest Tax Run Id"
           },
           "scope": {
-            "const": "years_2021_2025",
+            "enum": [
+              "years_2021_2025",
+              "years_2021_2026"
+            ],
             "title": "Scope",
             "type": "string"
           }
@@ -60608,7 +60611,10 @@
             "$ref": "#/components/schemas/TaxBmfFilingReadinessReport"
           },
           "scope": {
-            "const": "years_2021_2025",
+            "enum": [
+              "years_2021_2025",
+              "years_2021_2026"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -83330,6 +83336,18 @@
           "recommended_action": {
             "title": "Recommended Action",
             "type": "string"
+          },
+          "rpc_original_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rpc Original Sha256"
           },
           "sender_is_known_own_wallet": {
             "default": false,

@@ -771,6 +771,7 @@ class WalletFifoSolanaProvenanceClassification(BaseModel):
     receiver_is_known_own_wallet: bool = False
     block_time: str | None = None
     slot: int | None = None
+    rpc_original_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     reason: str | None = None
     recommended_action: str
 

@@ -1833,13 +1833,22 @@ wird nichts erzeugt.
 
 `POST /api/v1/tax-methodology/bmf-filing-readiness-snapshot` erzeugt den
 gespeicherten Pruefstand nach ausdruecklicher Aktion. Die Anfrage muss den
-Umfang `years_2021_2025`, den erwarteten SHA-256 der Eingangsbindung und die
+Umfang `years_2021_2025` oder `years_2021_2026`, den erwarteten SHA-256 der Eingangsbindung und die
 erwartete letzte Steuerlauf-ID (auch explizit `null`) enthalten. Bei einer
 geaenderten Eingabe oder parallelen Erzeugung wird der Vorgang mit einem
 Konfliktcode abgewiesen. Eine Aenderung waehrend des Schreibens liefert
 `status=stale`; sie wird nicht als aktuell ausgewiesen. Die Antwort bindet den
 Bericht an den Eingangshash und Lauf, erteilt keine finale Jahresfreigabe,
 aendert keine Steuerdaten und startet weder Import, Providerabfrage noch KI.
+Der Bericht kann ein laufendes Jahr ausweisen. Vor Ende des Kalenderjahres
+in `Europe/Berlin` blockiert `filing_year_open` dessen Abgabefreigabe. Ein
+nach dem Jahreswechsel neu erzeugter Bericht prüft die Freigabe erneut.
+Eine rein kalenderbedingte Sperre wird bei anderen Jahren nicht als fachlicher
+Blocker gewertet.
+Offizielle aktuelle Solana-Herkunftsberichte und die darin referenzierten
+RPC-Originale sind mit ihrer relativen Dateikennung und den gespeicherten
+Bytes an den Prüfstand gebunden. Fehlt ein referenziertes Original, bleibt
+der Nachweis inhaltlich offen.
 
 `GET /api/v1/tax-methodology/bmf-compliance-matrix`
 

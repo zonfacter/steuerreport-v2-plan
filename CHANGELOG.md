@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Der gebundene Abschlussstand erfasst auf Wunsch auch 2026. Ein laufendes
+  Steuerjahr bleibt für die Vorschau verfügbar. Native Solana-Nachweise
+  müssen die zugehörige Buchungsgruppe vollständig abdecken. Referenzierte
+  RPC-Originale sind an den Abschlussstand gebunden.
+
 - Gewöhnliche Krypto-Swaps berechnen Veräußerungserlös und
   Anschaffungskosten getrennt. Globale und Wallet-FIFO speichern beide
   Kursseiten mit der versionierten Methode `bmf_split_swap_v1`.

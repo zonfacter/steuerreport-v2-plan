@@ -5220,7 +5220,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 service = TaxMethodologyService(db)
                 try:
                     service.write_bmf_filing_readiness_snapshot(
-                        expected_binding=expected_binding
+                        expected_binding=expected_binding, scope=payload.scope
                     )
                 except ValueError as exc:
                     if str(exc) == "filing_readiness_inputs_changed":

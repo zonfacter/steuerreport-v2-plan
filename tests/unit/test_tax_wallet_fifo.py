@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import argparse
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -1860,7 +1861,7 @@ def test_wallet_fifo_provenance_closure_documents_moonpay_apple_pay_onramp(
             ),
         ),
     )
-    store.add_canonical_events(
+    [event] = store.add_canonical_events(
         [
             CanonicalEventCreate(
                 source="solana_rpc",
@@ -1901,16 +1902,19 @@ def test_wallet_fifo_provenance_closure_documents_moonpay_apple_pay_onramp(
                 "failed_count": 0,
                 "classifications": [
                     {
-                        "event_id": "event-1",
+                        "event_id": event.event_id,
                         "signature": "moonpay-sol-tx",
                         "status": "external_or_unknown_origin",
                         "asset": "SOL",
                         "expected_amount": "1.972",
                         "matched_amount": "1.972",
-                        "sender_owner": WalletFifoPreviewService.MOONPAY_APPLE_PAY_SOLANA_SENDER,
+                        "wallet_delta_quantity": "1.972",
+                        "block_time": "2026-01-01T14:49:00+00:00",
+                        "sender_owner": "moonpay-sender",
                         "receiver_owner": wallet,
                         "sender_is_known_own_wallet": False,
                         "receiver_is_known_own_wallet": True,
+                        "recommended_action": "Beleg pruefen",
                     }
                 ],
             }
@@ -1920,6 +1924,7 @@ def test_wallet_fifo_provenance_closure_documents_moonpay_apple_pay_onramp(
     monkeypatch.setattr(
         WalletFifoPreviewService, "DEFAULT_SOLANA_PROVENANCE_BATCH_DIR", artifact_dir
     )
+    monkeypatch.setattr(WalletFifoPreviewService, "MOONPAY_APPLE_PAY_SOLANA_SENDER", "moonpay-sender")
     TaxService(store).rebuild_fifo()
 
     report = WalletFifoPreviewService(store).provenance_closure_report(2026)
@@ -1928,6 +1933,91 @@ def test_wallet_fifo_provenance_closure_documents_moonpay_apple_pay_onramp(
     assert report.items[0].category == "fiat_onramp_purchase"
     assert report.items[0].closure_status == "documented_moonpay_apple_pay_onramp"
     assert "keine FIFO-Fortfuehrung" in report.items[0].tax_treatment_hint
+
+
+@pytest.mark.parametrize("archived_count,expected_first", [(0, "solana_batch_incomplete"), (1, "solana_batch_incomplete"), (2, "external_or_unknown_origin_documented")])
+def test_native_solana_provenance_requires_complete_distinct_event_proof_per_group(tmp_path, monkeypatch, archived_count, expected_first):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    when = datetime(2026, 2, 1, 12, tzinfo=timezone.utc)
+    wallets = ("test-wallet-one", "test-wallet-two")
+    events = store.add_canonical_events([
+        CanonicalEventCreate(source="solana_rpc", event_time=when + timedelta(minutes=index), event_type="transfer", asset="SOL",
+                             quantity=Decimal(index + 1), account=wallet, tx_id=f"original-tx-{index}")
+        for index, wallet in enumerate((wallets[0], wallets[0], wallets[1]))
+    ])
+    store.add_price_point(PricePointCreate(asset="SOL", price_eur=Decimal("80"), priced_at=when, source="unit"))
+    monkeypatch.setattr(WalletFifoPreviewService, "DEFAULT_SOLANA_PROVENANCE_BATCH_DIR", tmp_path)
+    monkeypatch.setattr(WalletFifoPreviewService, "KNOWN_OWN_SOLANA_WALLETS", set())
+    rows = [
+        {"event_id": event.event_id, "signature": event.tx_id, "status": "external_or_unknown_origin",
+         "asset": "SOL", "expected_amount": str(event.quantity), "matched_amount": str(event.quantity),
+         "wallet_delta_quantity": str(event.quantity),
+         "sender_owner": "unclassified-sender", "receiver_owner": event.account,
+         "block_time": WalletFifoPreviewService._as_utc(event.event_time).isoformat(), "recommended_action": "Herkunft pruefen"}
+        for event in events[:archived_count]
+    ]
+    artifact = {"year": 2026, "asset": "SOL", "total_events": 2,
+                "classified_count": len(rows), "external_or_unknown_count": len(rows),
+                "own_transfer_candidates_count": 0, "failed_count": 0}
+    if rows:
+        artifact["classifications"] = rows
+    else:
+        artifact["classified_count"] = 2
+        artifact["external_or_unknown_count"] = 2
+    (tmp_path / "latest_2026_SOL_provenance_classification.json").write_text(json.dumps(artifact), encoding="utf-8")
+    result = WalletFifoPreviewService(store).provenance_closure_report(2026)
+    assert {item.account: item.closure_status for item in result.items} == {
+        wallets[0]: expected_first, wallets[1]: "solana_batch_incomplete",
+    }
+
+
+@pytest.mark.parametrize("gross_proof", [True, False], ids=["gross-before-fee", "direct-net"])
+def test_native_solana_provenance_requires_matching_rpc_amount_and_original_hash(tmp_path, monkeypatch, gross_proof):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    when = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
+    wallet = "recipient-wallet"
+    debit_wallet = "debit-wallet"
+    signature = "proven-onchain-transaction"
+    [event] = store.add_canonical_events([CanonicalEventCreate(
+        source="solana_rpc", event_time=when, event_type="transfer", asset="SOL",
+        quantity=Decimal("2"), account=wallet, tx_id=signature,
+    )])
+    store.add_price_point(PricePointCreate(asset="SOL", price_eur=Decimal("80"), priced_at=when, source="unit"))
+    monkeypatch.setattr(WalletFifoPreviewService, "DEFAULT_SOLANA_PROVENANCE_BATCH_DIR", tmp_path)
+    monkeypatch.setattr(WalletFifoPreviewService, "KNOWN_OWN_SOLANA_WALLETS", set())
+    owners = [wallet, debit_wallet] if gross_proof else ["fee-payer-wallet", wallet, debit_wallet]
+    pre = [10**9, 5 * 10**9] if gross_proof else [10**9, 0, 5 * 10**9]
+    post = [3 * 10**9 - 5000, 3 * 10**9] if gross_proof else [10**9 - 5000, 2 * 10**9, 3 * 10**9]
+    observed = "1.999995" if gross_proof else "2"
+    original = json.dumps({"jsonrpc": "2.0", "result": {
+        "slot": 1234, "blockTime": int(when.timestamp()),
+        "meta": {"err": None, "fee": 5000, "preBalances": pre, "postBalances": post},
+        "transaction": {"signatures": [signature], "message": {"accountKeys": [
+            {"pubkey": owner} for owner in owners
+        ]}},
+    }}).encode()
+    sha = hashlib.sha256(original).hexdigest()
+    originals = tmp_path / "rpc_originals"
+    originals.mkdir()
+    original_path = originals / f"{sha}.json"
+    original_path.write_bytes(original)
+    artifact = {"year": 2026, "asset": "SOL", "total_events": 1, "classified_count": 1,
+                "failed_count": 0, "external_or_unknown_count": 1, "own_transfer_candidates_count": 0,
+                "classifications": [{"event_id": event.event_id, "signature": signature,
+                                     "status": "external_or_unknown_origin", "asset": "SOL",
+                                     "expected_amount": "2", "matched_amount": observed,
+                                     "wallet_delta_quantity": observed, "receiver_owner": wallet,
+                                     "sender_owner": None if gross_proof else debit_wallet,
+                                     "block_time": when.isoformat(), "slot": 1234,
+                                     "rpc_original_sha256": sha, "recommended_action": "Herkunft pruefen"}]}
+    (tmp_path / "latest_2026_SOL_provenance_classification.json").write_text(json.dumps(artifact), encoding="utf-8")
+    service = WalletFifoPreviewService(store)
+    assert service.provenance_closure_report(2026).items[0].closure_status == "external_or_unknown_origin_documented"
+    monkeypatch.setattr(WalletFifoPreviewService, "KNOWN_OWN_SOLANA_WALLETS", {debit_wallet})
+    assert service.provenance_closure_report(2026).items[0].closure_status == "solana_batch_incomplete"
+    monkeypatch.setattr(WalletFifoPreviewService, "KNOWN_OWN_SOLANA_WALLETS", set())
+    original_path.write_bytes(original.replace(b'"fee": 5000', b'"fee": 5001'))
+    assert service.provenance_closure_report(2026).items[0].closure_status == "solana_batch_incomplete"
 
 
 def test_wallet_fifo_provenance_closure_counts_partial_legacy_hnt_cex_deposit(tmp_path):

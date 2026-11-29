@@ -14,6 +14,7 @@ TaxTimeBoundaryClassification = Literal[
     "local_calendar_shift_required",
     "source_period_aggregate_preserved",
 ]
+TaxBmfFilingReadinessScope = Literal["years_2021_2025", "years_2021_2026"]
 
 
 class TaxMethodologyPolicy(BaseModel):
@@ -265,7 +266,7 @@ class TaxBmfFilingReadinessReport(BaseModel):
 class TaxBmfFilingReadinessSnapshotRefreshRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    scope: Literal["years_2021_2025"]
+    scope: TaxBmfFilingReadinessScope
     expected_input_binding_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     expected_latest_tax_run_id: str | None
 
@@ -289,7 +290,7 @@ class TaxBmfFilingReadinessSnapshot(BaseModel):
 
 class TaxBmfFilingReadinessSnapshotRefreshResult(BaseModel):
     operation_id: str
-    scope: Literal["years_2021_2025"]
+    scope: TaxBmfFilingReadinessScope
     status: Literal["completed", "stale"]
     started_at: datetime
     completed_at: datetime
