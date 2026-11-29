@@ -6,6 +6,9 @@ from pydantic import BaseModel
 from pydantic import Field
 
 
+BMF_SPLIT_SWAP_VALUATION_METHOD = "bmf_split_swap_v1"
+
+
 class TaxPriceOrigin(BaseModel):
     price_observed_at: datetime | None = None
     price_original_currency: Literal["USD", "EUR"] | None = None
@@ -35,6 +38,9 @@ class TaxValuationEntry(TaxPriceOrigin):
     price_source: str | None = None
     price_reference_at: datetime | None = None
     price_origin: Literal["import_snapshot", "source_metadata", "price_point_only"] | None = None
+    swap_effect: Literal["disposal_proceeds", "acquisition_cost"] | None = None
+    swap_price_basis: Literal["received", "given", "given_fallback"] | None = None
+    swap_valuation_method: Literal["bmf_split_swap_v1"] | None = None
 
 
 class TaxValuationEvidence(BaseModel):
@@ -43,5 +49,6 @@ class TaxValuationEvidence(BaseModel):
     status: Literal["recorded", "not_recorded"]
     run_id: str | None = None
     fifo_method: str | None = None
+    swap_valuation_method: str | None = None
     recorded_at: datetime | None = None
     entries: list[TaxValuationEntry]

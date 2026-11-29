@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Gewöhnliche Krypto-Swaps berechnen Veräußerungserlös und
+  Anschaffungskosten getrennt. Globale und Wallet-FIFO speichern beide
+  Kursseiten mit der versionierten Methode `bmf_split_swap_v1`.
+  Fehlende Kurse für die Anschaffungsseite blockieren weiterhin den Export.
+
 - Historische EUR-Bewertung pro Transaktion im Reiter Steuerzuordnung mit
   angewandtem Kurspunkt, Originalpreis und FX-Angaben, soweit im Import belegt.
   Kauf, Verkauf, Swap und Gebühren erscheinen mit getrennten Bewertungsrollen.

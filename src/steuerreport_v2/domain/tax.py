@@ -13,6 +13,7 @@ import json
 import pandas as pd
 
 from steuerreport_v2.contracts.events import CanonicalEvent
+from steuerreport_v2.contracts.prices import PricePoint
 from steuerreport_v2.contracts.service_swap_tax_mapping import (
     ServiceSwapTaxMappingRecord,
 )
@@ -26,7 +27,7 @@ from steuerreport_v2.contracts.tax import (
     TaxRunSummary,
     TaxUnmatchedDisposal,
 )
-from steuerreport_v2.contracts.tax_valuation import TaxValuationEntry
+from steuerreport_v2.contracts.tax_valuation import BMF_SPLIT_SWAP_VALUATION_METHOD, TaxValuationEntry
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.binance_earn_fifo import (
     locked_redemption_clawback_reward_event_ids,
@@ -58,6 +59,26 @@ STABLE_VALUE_ANCHOR_ASSETS = {
     "EURC",
     "EURS",
 }
+
+
+def is_ordinary_crypto_swap(event: CanonicalEvent) -> bool:
+    return bool(
+        event.event_type == "trade" and event.quantity and event.asset
+        and event.quote_asset and event.quote_quantity
+        and event.asset.upper() != event.quote_asset.upper()
+        and event.asset.upper() not in FIAT_TAX_EXCLUDED_ASSETS
+        and event.quote_asset.upper() not in FIAT_TAX_EXCLUDED_ASSETS
+    )
+
+
+@dataclass(frozen=True)
+class _SwapTaxValues:
+    given_asset: str
+    given_quantity: Decimal
+    received_asset: str
+    received_quantity: Decimal
+    disposal_proceeds_eur: Decimal | None
+    acquisition_cost_eur: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -111,6 +132,7 @@ class TaxService:
     def fee_input_binding(self) -> str:
         from steuerreport_v2.domain.token_conversion import config_binding
         payload = {"policy": "explicit_trade_fee_and_conversion_v1",
+            "swap_valuation_method": BMF_SPLIT_SWAP_VALUATION_METHOD,
             "events": [event.model_dump(mode="json") for event in self.store.list_canonical_events()],
             "prices": [point.model_dump(mode="json") for asset in sorted(self.price_lookup._points)
                        for point in self.price_lookup._points[asset]],
@@ -134,14 +156,18 @@ class TaxService:
 
     def _rebuild_global_fifo(self) -> TaxRunResult:
         fee_binding = self.fee_input_binding()
-        result = self.preview_global_fifo()
-        self._replace_tax_tables(result.lots, result.tax_lines, result.unmatched, fee_binding=fee_binding)
+        result = self.preview_global_fifo(split_swap_values=True)
+        self._replace_tax_tables(
+            result.lots, result.tax_lines, result.unmatched, fee_binding=fee_binding,
+            swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
+        )
         return result
 
     def preview_global_fifo(
         self,
         *,
         received_asset_first: bool = False,
+        split_swap_values: bool = False,
     ) -> TaxRunResult:
         """Calculate global FIFO in memory without replacing productive tax tables."""
         lots_by_asset: defaultdict[str, deque[TaxLot]] = defaultdict(deque)
@@ -233,6 +259,33 @@ class TaxService:
                 continue
             if not self._is_tax_relevant_event(event):
                 continue
+            values = self._swap_tax_values(event) if split_swap_values else None
+            if values is not None:
+                lot = self._lot_from_values(
+                    asset=values.received_asset,
+                    acquired_at=event.event_time,
+                    quantity=self._net_acquired_quantity(
+                        event=event, acquired_asset=values.received_asset, gross_quantity=values.received_quantity,
+                    ),
+                    cost_basis_eur_total=self._trade_acquisition_cost(event, values.acquisition_cost_eur or Decimal("0")),
+                    source_event_id=event.event_id,
+                )
+                lots_by_asset[lot.asset].append(lot)
+                all_lots.append(lot)
+                if event.quantity < 0 or values.given_asset in lots_by_asset:
+                    proceeds = values.disposal_proceeds_eur or Decimal("0")
+                    if event.quantity < 0:
+                        proceeds = self._net_disposal_value_eur(event, proceeds)
+                    created, missing = self._consume_fifo_asset(
+                        asset=values.given_asset, quantity=values.given_quantity, disposed_at=event.event_time,
+                        proceeds_total=proceeds, event=event, lots=lots_by_asset[values.given_asset],
+                    )
+                    tax_lines.extend(created)
+                    unmatched.extend(missing)
+                created, missing = self._consume_trade_fee(event, lots_by_asset)
+                tax_lines.extend(created)
+                unmatched.extend(missing)
+                continue
             if event.event_type == "trade" and event.quantity > 0:
                 event_value_eur = self._eur_value(
                     event,
@@ -312,7 +365,7 @@ class TaxService:
         fingerprint = WalletFifoParallelRunService(self.store).input_fingerprint(as_of)
         wallet = WalletFifoPreviewService(self.store)
         wallet.tax_service.valuation_recorder = self.valuation_recorder
-        state = wallet.replay(as_of=as_of)
+        state = wallet.replay(as_of=as_of, split_swap_values=True)
         if state.unmatched:
             raise ValueError(
                 "Wallet-/Depot-FIFO-Rebuild abgebrochen: "
@@ -326,6 +379,7 @@ class TaxService:
             fifo_method=WALLET_DEPOT_FIFO_SCOPE,
             input_fingerprint_digest=fingerprint.digest,
             fee_binding=fee_binding,
+            swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
         )
         return TaxRunResult(
             lots=lots,
@@ -532,7 +586,7 @@ class TaxService:
             row = con.execute(
                 """
                 select run_id, tax_lines_count, unmatched_disposals, created_at,
-                       coalesce(fifo_method, ?), input_fingerprint_digest
+                       coalesce(fifo_method, ?), input_fingerprint_digest, swap_valuation_method
                 from tax_run_summaries
                 order by created_at desc
                 limit 1
@@ -548,6 +602,7 @@ class TaxService:
             created_at=row[3],
             fifo_method=row[4],
             input_fingerprint_digest=row[5],
+            swap_valuation_method=row[6],
         )
 
     def list_tax_lines(self) -> list[TaxLine]:
@@ -1160,7 +1215,9 @@ class TaxService:
         return value
 
     def _disposal_value_eur(self, event: CanonicalEvent) -> Decimal:
-        value = self._eur_value(event, record=True)
+        return self._net_disposal_value_eur(event, self._eur_value(event, record=True))
+
+    def _net_disposal_value_eur(self, event: CanonicalEvent, value: Decimal) -> Decimal:
         fee = self.trade_fee_accounting(event, capture="disposal")
         if fee is not None and fee.allocation == "disposal_cost":
             return value - fee.value_eur if fee.value_eur is not None else value
@@ -1202,6 +1259,44 @@ class TaxService:
 
     def _asset_value_eur(self, asset: str, quantity: Decimal, at: datetime) -> Decimal | None:
         return self._valued_asset(asset, quantity, at)
+
+    def _swap_tax_values(self, event: CanonicalEvent) -> _SwapTaxValues | None:
+        if not is_ordinary_crypto_swap(event) or event.quote_asset is None or event.quote_quantity is None:
+            return None
+        base = (event.asset, abs(event.quantity))
+        quote = (event.quote_asset, abs(event.quote_quantity))
+        given, received = (quote, base) if event.quantity > 0 else (base, quote)
+        allow_derived = event.source.strip().lower() != "solana_rpc"
+        given_price = self.price_lookup.at_or_before(given[0], event.event_time, allow_derived=allow_derived)
+        received_price = self.price_lookup.at_or_before(received[0], event.event_time, allow_derived=allow_derived)
+        use_fallback = received_price is None and given_price is not None
+        proceeds = self._record_swap_value(
+            event, "disposal_proceeds", "given_fallback" if use_fallback else "received",
+            given if use_fallback else received, given, given_price if use_fallback else received_price,
+        )
+        acquisition = self._record_swap_value(event, "acquisition_cost", "given", given, received, given_price)
+        return _SwapTaxValues(*given, *received, proceeds, acquisition)
+
+    def _record_swap_value(
+        self, event: CanonicalEvent, effect: Literal["disposal_proceeds", "acquisition_cost"],
+        basis: Literal["received", "given", "given_fallback"], market_leg: tuple[str, Decimal],
+        transaction_leg: tuple[str, Decimal], point: PricePoint | None,
+    ) -> Decimal | None:
+        market_asset, market_quantity = market_leg
+        transaction_asset, transaction_quantity = transaction_leg
+        value = market_quantity * point.price_eur if point is not None else None
+        if self.valuation_recorder is not None:
+            self.valuation_recorder.add(TaxValuationEntry(
+                role="swap", asset=market_asset, quantity=market_quantity, amount_eur=value,
+                unit_price_eur=point.price_eur if point is not None else None,
+                method="historical_price" if point is not None else "missing_price",
+                valuation_at=self._normalize_datetime(event.event_time), source_event_id=event.event_id,
+                transaction_asset=transaction_asset, transaction_quantity=transaction_quantity,
+                transaction_unit_price_eur=unit_value(value, transaction_quantity),
+                swap_effect=effect, swap_price_basis=basis, swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
+                **(self.valuation_recorder.price_fields(point) if point is not None else {}),
+            ))
+        return value
 
     def _valued_asset(
         self,
@@ -1260,6 +1355,7 @@ class TaxService:
         fifo_method: str = GLOBAL_ASSET_FIFO_SCOPE,
         input_fingerprint_digest: str | None = None,
         fee_binding: str | None = None,
+        swap_valuation_method: str | None = None,
     ) -> None:
         created_at = datetime.now(timezone.utc)
         run_id = str(uuid4())
@@ -1335,9 +1431,9 @@ class TaxService:
                 """
                 insert into tax_run_summaries (
                     run_id, tax_lines_count, unmatched_disposals, created_at,
-                    fifo_method, input_fingerprint_digest
+                    fifo_method, input_fingerprint_digest, swap_valuation_method
                 )
-                values (?, ?, ?, ?, ?, ?)
+                values (?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     run_id,
@@ -1346,6 +1442,7 @@ class TaxService:
                     created_at,
                     fifo_method,
                     input_fingerprint_digest,
+                    swap_valuation_method,
                 ],
             )
             if tax_lines:

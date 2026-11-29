@@ -103,10 +103,11 @@ def read_tax_valuation(store: DuckDbStore, event_id: str) -> TaxValuationEvidenc
     with store.connect() as con:
         row = con.execute(
             """
-            select newest.run_id, newest.fifo_method, valuation.recorded_at, valuation.entries_json
+            select newest.run_id, newest.fifo_method, newest.swap_valuation_method,
+                   valuation.recorded_at, valuation.entries_json
             from canonical_events event
             left join (
-                select run_id, fifo_method, created_at
+                select run_id, fifo_method, swap_valuation_method, created_at
                 from tax_run_summaries order by created_at desc, run_id desc limit 1
             ) newest on true
             left join tax_event_valuation_evidence valuation
@@ -117,10 +118,10 @@ def read_tax_valuation(store: DuckDbStore, event_id: str) -> TaxValuationEvidenc
         ).fetchone()
     if row is None:
         raise LookupError("activity_event_not_found")
-    run_id, method, created_at, data = row
+    run_id, method, swap_method, created_at, data = row
     return TaxValuationEvidence(
         event_id=event_id, status="recorded" if data is not None else "not_recorded",
-        run_id=run_id, fifo_method=method,
+        run_id=run_id, fifo_method=method, swap_valuation_method=swap_method,
         recorded_at=as_utc(created_at) if data is not None else None,
         entries=_ENTRIES.validate_json(data) if data is not None else [],
     )

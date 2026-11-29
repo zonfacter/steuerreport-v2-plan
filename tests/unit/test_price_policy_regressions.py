@@ -153,6 +153,38 @@ def test_documented_eur_consideration_is_not_replaced_by_market_price(tmp_path):
     assert PriceCoverageService(store).requirements().requirements_count == 0
 
 
+@pytest.mark.parametrize("base_quantity,given_role", [("2", "quote_asset"), ("-2", "asset")])
+@pytest.mark.parametrize("available_leg", ["given", "received"])
+def test_swap_coverage_requires_given_leg_and_permits_received_fallback(
+    tmp_path, base_quantity, given_role, available_leg,
+):
+    store = DuckDbStore(tmp_path / "prices.duckdb")
+    event = _event(store, event_type="trade", asset="HNT", quantity=Decimal(base_quantity),
+                   quote_asset="SOL", quote_quantity=Decimal("10"))
+    given, received = ("SOL", "HNT") if given_role == "quote_asset" else ("HNT", "SOL")
+    _price(store, asset=given if available_leg == "given" else received)
+
+    service = PriceCoverageService(store)
+    given_quantity = Decimal("10") if given_role == "quote_asset" else Decimal(base_quantity)
+    assert service._required_price_checks(event) == [(given, given_quantity, given_role)]
+    coverage = service.report()
+    requirements = service.requirements()
+    gate = ReviewService(store).gate()
+    missing = [issue for issue in gate.issues if issue.code == "missing_event_price"]
+
+    if available_leg == "given":
+        assert coverage.missing == []
+        assert requirements.requirements == []
+        assert missing == []
+    else:
+        item, = coverage.missing
+        requirement, = requirements.requirements
+        issue, = missing
+        assert (item.asset, item.role, item.sample_event_ids) == (given, given_role, [event.event_id])
+        assert (requirement.asset, requirement.role, requirement.price_date) == (given, given_role, EVENT_TIME.date())
+        assert issue.blocks_export
+
+
 def test_solana_sql_and_python_reject_derived_sources_with_all_strip_characters(tmp_path):
     store = DuckDbStore(tmp_path / "prices.duckdb")
     event = store.add_canonical_event(CanonicalEventCreate(

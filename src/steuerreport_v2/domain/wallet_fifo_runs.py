@@ -132,7 +132,7 @@ class WalletFifoParallelRunService:
         as_of = self._resolve_as_of(request.as_of, years, generated_at)
         threshold = request.material_delta_threshold_eur
         fingerprint = self._input_fingerprint(as_of)
-        state = self.preview_service.replay(as_of=as_of)
+        state = self.preview_service.replay(as_of=as_of, split_swap_values=True)
         latest_event_at = fingerprint.last_event_at
         if latest_event_at is not None and latest_event_at.tzinfo is None:
             latest_event_at = latest_event_at.replace(tzinfo=timezone.utc)

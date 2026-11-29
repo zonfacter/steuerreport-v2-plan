@@ -28,6 +28,8 @@ type ValuationEntry = {
   linked_event_id: string | null;
   import_preview_id: string | null;
   source_sha256: string[];
+  swap_effect?: "disposal_proceeds" | "acquisition_cost" | null;
+  swap_price_basis?: "received" | "given" | "given_fallback" | null;
 };
 
 type Valuation = {
@@ -64,6 +66,15 @@ const origins: Record<string, string> = {
   source_metadata: "Umrechnung laut gespeicherten Angaben der Kursquelle",
   price_point_only: "Nur Kurspunkt gespeichert",
 };
+const swapEffects = {
+  disposal_proceeds: "Swap · Veräußerungserlös",
+  acquisition_cost: "Swap · Anschaffungskosten",
+};
+const swapPriceBases = {
+  received: "Marktkurs des erhaltenen Tokens",
+  given: "Marktkurs des abgegebenen Tokens",
+  given_fallback: "Marktkurs des abgegebenen Tokens (Ersatzkurs)",
+};
 
 function exact(value: string | null, unit: string, fallback = "Nicht belegt") {
   if (typeof value !== "string" || canonicalDecimal(value) === null) return fallback;
@@ -89,13 +100,14 @@ export function TransactionValuation({ eventId }: { eventId: string }) {
     {data?.status === "recorded" && <>
       {data.recorded_at && <p>Steuerlauf vom {timestamp(data.recorded_at)}.</p>}
       {data.entries.map((entry, index) => <details key={index} open={index === 0}>
-        <summary>{roles[entry.role] ?? entry.role} · {exact(entry.amount_eur, "EUR")}</summary>
+        <summary>{entry.swap_effect ? swapEffects[entry.swap_effect] : (roles[entry.role] ?? entry.role)} · {exact(entry.amount_eur, "EUR")}</summary>
         <dl className="wsFacts">
           <Fact label="Bewertungsmethode" value={methods[entry.method] ?? entry.method} />
+          {entry.swap_price_basis && <Fact label="Kursseite" value={swapPriceBases[entry.swap_price_basis]} />}
           <Fact label="Bewertungsgrundlage" value={exact(entry.quantity, entry.asset)} />
           <Fact label="EUR je Einheit der Bewertungsgrundlage" value={exact(entry.unit_price_eur, `EUR / ${entry.asset}`)} />
           {entry.transaction_asset && entry.transaction_asset !== entry.asset && <Fact
-            label="Rechnerischer EUR-Wert je gehandelter Einheit"
+            label={entry.swap_effect ? `Rechnerischer EUR-Wert je ${entry.transaction_asset}` : "Rechnerischer EUR-Wert je gehandelter Einheit"}
             value={exact(entry.transaction_unit_price_eur, `EUR / ${entry.transaction_asset}`)}
           />}
           <Fact label="Bewertungszeitpunkt" value={timestamp(entry.valuation_at)} />

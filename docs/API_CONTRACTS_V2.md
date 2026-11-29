@@ -2319,6 +2319,17 @@ Für eigenständige Netzwerkgebühren ohne Bewertung im Steuerlauf kann
 `not_recorded` erscheinen. Ein vorhandener Kurs im Preisbestand genügt
 allein nicht als Nachweis seiner Verwendung.
 
+Bei `swap_valuation_method=bmf_split_swap_v1` enthält ein gewöhnlicher
+Krypto-Swap zwei Einträge. `swap_effect=disposal_proceeds` bezeichnet
+den Bruttoerlös des abgegebenen Tokens, bewertet mit dem erhaltenen Token.
+`swap_price_basis=given_fallback` dokumentiert den Ersatzkurs, wenn kein
+zulässiger Kurs für den erhaltenen Token vorliegt. `swap_effect=acquisition_cost`
+verwendet den Kurs des abgegebenen Tokens für die erhaltene Position.
+Eine fehlende Anschaffungsbewertung erscheint mit `method=missing_price`
+und null als Betrag. Gebührenbelege und ihre Zuordnung stehen separat.
+Die zusätzlichen Felder können bei älteren Läufen und anderen Rollen null
+sein. `GET /api/v1/tax/summary` führt die Methodenkennung des Laufs ebenfalls.
+
 `price_reference_at` ist der gespeicherte Kurspunktzeitstempel.
 `price_observed_at` ist die beim Import erfasste Beobachtungszeit, sofern
 der Anbieter diese zum verwendeten Preis geliefert hat. Bei neueren

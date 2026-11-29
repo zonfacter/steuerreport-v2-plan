@@ -398,7 +398,7 @@ def test_global_fifo_received_asset_first_preview_is_read_only(tmp_path):
         assert con.execute("select count(*) from tax_lines").fetchone()[0] == 0
 
     persisted = service.rebuild_fifo()
-    assert persisted.tax_lines[0].disposal_proceeds_eur == Decimal("240")
+    assert persisted.tax_lines[0].disposal_proceeds_eur == Decimal("300")
 
 
 def test_fifo_reports_unmatched_quote_asset_disposal_for_crypto_buy(tmp_path):
@@ -519,7 +519,7 @@ def test_fifo_creates_non_stable_quote_asset_lot_for_crypto_sale(tmp_path):
     assert result.tax_lines[0].disposal_proceeds_eur == Decimal("27.000000000000000000")
     lots_by_asset = {lot.asset: lot for lot in result.lots}
     assert lots_by_asset["SOL"].quantity_total == Decimal("0.300000000000000000")
-    assert lots_by_asset["SOL"].cost_basis_eur_total == Decimal("27.000000000000000000")
+    assert lots_by_asset["SOL"].cost_basis_eur_total == Decimal("0")
 
 
 def test_fifo_values_quote_asset_disposal_with_received_stable_asset_value(tmp_path):

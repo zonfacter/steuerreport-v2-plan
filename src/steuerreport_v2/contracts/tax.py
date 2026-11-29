@@ -68,6 +68,7 @@ class TaxRunSummary(BaseModel):
     created_at: datetime
     fifo_method: str = "global_asset_with_wallet_fifo_evidence_overlay_v1"
     input_fingerprint_digest: str | None = None
+    swap_valuation_method: str | None = None
 
 
 class TaxHoldingPeriodLot(BaseModel):

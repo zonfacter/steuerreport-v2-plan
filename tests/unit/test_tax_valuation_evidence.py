@@ -34,7 +34,6 @@ def test_rebuild_records_only_applied_trade_prices_and_fee_roles(tmp_path, monke
     trade(store, 1, "BNB", "1", "EUR", "8")
     buy = trade(store, 2, "BTC", "4", "EUR", "80", fee=("EUR", "1.20"))
     sale = trade(store, 3, "BTC", "-1", "EUR", "45", fee=("BNB", "0.1"))
-    # For this received stable value the engine uses USDC, although BTC has a quote too.
     swap = trade(store, 4, "USDC", "30", "BTC", "1", fee=("USDC", "1"))
     point = price(store, 3, 9, "BNB", "14.20", "synthetic:fee")
     selected = price(store, 4, 9, "USDC", "0.91", "synthetic:selected")
@@ -54,7 +53,7 @@ def test_rebuild_records_only_applied_trade_prices_and_fee_roles(tmp_path, monke
         result = response.json()["data"]
         assert result["run_id"] == tax.latest_summary().run_id
         assert result["status"] == "recorded"
-        return {item["role"]: item for item in result["entries"]}
+        return {item.get("swap_effect") or item["role"]: item for item in result["entries"]}
 
     bought = evidence(buy)
     assert bought["trade_buy"]["method"] == "booked_eur"
@@ -70,10 +69,16 @@ def test_rebuild_records_only_applied_trade_prices_and_fee_roles(tmp_path, monke
     assert next(line for line in run.tax_lines if line.source_event_id == sale.event_id and line.asset == "BTC").disposal_proceeds_eur == Decimal("43.58")
 
     swapped = evidence(swap)
-    assert swapped["swap"]["asset"] == "USDC"
-    assert swapped["swap"]["price_id"] == selected.price_id
-    assert swapped["swap"]["price_id"] not in {alternative.price_id, rejected.price_id}
-    assert Decimal(swapped["swap"]["amount_eur"]) == Decimal("27.30")
+    assert tax.latest_summary().swap_valuation_method == "bmf_split_swap_v1"
+    proceeds, basis = swapped["disposal_proceeds"], swapped["acquisition_cost"]
+    assert (proceeds["asset"], proceeds["transaction_asset"], proceeds["swap_price_basis"]) == ("USDC", "BTC", "received")
+    assert (basis["asset"], basis["transaction_asset"], basis["swap_price_basis"]) == ("BTC", "USDC", "given")
+    assert proceeds["price_id"] == selected.price_id and proceeds["price_id"] != rejected.price_id
+    assert basis["price_id"] == alternative.price_id
+    assert Decimal(proceeds["amount_eur"]) == Decimal("27.30")
+    assert Decimal(basis["amount_eur"]) == Decimal("99")
+    assert next(lot for lot in run.lots if lot.source_event_id == swap.event_id).cost_basis_eur_total == Decimal("99")
+    assert next(line for line in run.tax_lines if line.source_event_id == swap.event_id).disposal_proceeds_eur == Decimal("27.30")
     assert swapped["fee"]["method"] == "quantity_only"
     assert swapped["fee"]["amount_eur"] is None
     old = read_tax_valuation(store, swap.event_id)
@@ -89,16 +94,18 @@ def test_rebuild_records_only_applied_trade_prices_and_fee_roles(tmp_path, monke
     assert read_tax_valuation(store, swap.event_id) == old
 
 
-def test_missing_quote_does_not_show_future_price_or_provisional_zero_as_evidence(tmp_path):
+def test_missing_swap_prices_do_not_show_future_price_or_provisional_zero_as_evidence(tmp_path):
     store = DuckDbStore(tmp_path / "synthetic-missing-valuation.duckdb")
-    buy = trade(store, 2, "BTC", "2", "USD", "50")
-    price(store, 2, 13, "USD", "0.9", "synthetic:after-event")
+    buy = trade(store, 2, "BTC", "2", "USDC", "50")
+    price(store, 2, 13, "USDC", "0.9", "synthetic:after-event")
     TaxService(store).rebuild_fifo()
-    [entry] = read_tax_valuation(store, buy.event_id).entries
-    assert entry.method == "missing_price"
-    assert entry.amount_eur is None
-    assert entry.price_id is None
-    assert entry.transaction_unit_price_eur is None
+    entries = read_tax_valuation(store, buy.event_id).entries
+    assert {entry.swap_effect for entry in entries} == {"disposal_proceeds", "acquisition_cost"}
+    for entry in entries:
+        assert entry.method == "missing_price"
+        assert entry.amount_eur is None
+        assert entry.price_id is None
+        assert entry.transaction_unit_price_eur is None
 
 
 def test_swap_sale_and_fee_in_received_asset_use_same_price(tmp_path):
@@ -106,12 +113,47 @@ def test_swap_sale_and_fee_in_received_asset_use_same_price(tmp_path):
     trade(store, 1, "BTC", "2", "EUR", "60")
     swap = trade(store, 2, "BTC", "-1", "USDC", "50", fee=("USDC", "1"))
     selected = price(store, 2, 9, "USDC", "0.80", "synthetic:received-asset")
-    price(store, 2, 9, "BTC", "200", "synthetic:given-asset")
+    basis_price = price(store, 2, 9, "BTC", "200", "synthetic:given-asset")
     run = TaxService(store).rebuild_fifo()
-    principal, fee = read_tax_valuation(store, swap.event_id).entries
-    assert principal.role == "swap" and fee.role == "fee"
+    principal, basis, fee = read_tax_valuation(store, swap.event_id).entries
+    assert principal.swap_effect == "disposal_proceeds" and fee.role == "fee"
+    assert basis.swap_effect == "acquisition_cost" and basis.price_id == basis_price.price_id
+    assert basis.amount_eur == 200
     assert principal.price_id == fee.price_id == selected.price_id
     assert principal.amount_eur == 40 and fee.amount_eur == Decimal("0.80")
     assert fee.allocation == "net_quote_deduction"
     [sale] = run.tax_lines
     assert sale.disposal_proceeds_eur == Decimal("39.20")
+    [received_lot] = [lot for lot in run.lots if lot.source_event_id == swap.event_id]
+    assert received_lot.quantity_total == 49 and received_lot.cost_basis_eur_total == 200
+
+
+@pytest.mark.parametrize("available", ["given", "received"])
+def test_swap_fallback_is_only_for_proceeds(tmp_path, available):
+    store = DuckDbStore(tmp_path / "synthetic-swap-fallback.duckdb")
+    trade(store, 1, "SOL", "2", "EUR", "100")
+    swap = trade(store, 2, "JUP", "10", "SOL", "1")
+    point = price(store, 2, 11, "SOL" if available == "given" else "JUP", "30", "synthetic:market")
+    TaxService(store).rebuild_fifo()
+    proceeds, basis = read_tax_valuation(store, swap.event_id).entries
+    assert proceeds.price_id == point.price_id
+    assert proceeds.swap_price_basis == ("given_fallback" if available == "given" else "received")
+    assert basis.swap_price_basis == "given"
+    assert basis.method == ("historical_price" if available == "given" else "missing_price")
+    assert basis.amount_eur == (Decimal(30) if available == "given" else None)
+
+
+def test_positive_nonstable_swap_rebuild_splits_proceeds_and_later_cost_basis(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic-nonstable-swap.duckdb")
+    trade(store, 1, "SOL", "2", "EUR", "200")
+    swap = trade(store, 2, "JUP", "10", "SOL", "2")
+    price(store, 2, 9, "SOL", "120", "synthetic:given")
+    price(store, 2, 9, "JUP", "30", "synthetic:received")
+    [sale] = store.add_canonical_events([CanonicalEventCreate(
+        source="binance", account="Synthetic Spot", event_type="trade",
+        event_time=datetime(2025, 2, 3, 12), asset="JUP", quantity=Decimal("-10"),
+        quote_asset="EUR", quote_quantity=Decimal("400"),
+    )])
+    run = TaxService(store).rebuild_fifo()
+    assert next(line for line in run.tax_lines if line.source_event_id == swap.event_id).disposal_proceeds_eur == 300
+    assert next(line for line in run.tax_lines if line.source_event_id == sale.event_id).acquisition_cost_eur == 240

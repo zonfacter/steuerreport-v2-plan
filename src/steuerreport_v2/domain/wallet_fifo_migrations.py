@@ -25,6 +25,7 @@ from steuerreport_v2.contracts.wallet_fifo_migrations import (
     WalletFifoMigrationRehearsalRequest,
     WalletFifoMigrationYearCheck,
 )
+from steuerreport_v2.contracts.tax_valuation import BMF_SPLIT_SWAP_VALUATION_METHOD
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.fifo_methods import (
     GLOBAL_ASSET_FIFO_SCOPE,
@@ -33,6 +34,7 @@ from steuerreport_v2.domain.fifo_methods import (
 )
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_time import reporting_tax_year
+from steuerreport_v2.domain.tax_valuation import TaxValuationRecorder
 from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService
 from steuerreport_v2.domain.wallet_fifo_acceptance import (
     WalletFifoMethodAcceptanceService,
@@ -68,6 +70,8 @@ class WalletFifoMigrationRehearsalService:
         run = self.run_service.get(payload.run_id) if payload.run_id else self.run_service.latest()
         if run is None:
             raise ValueError("Ein versionierter Wallet-FIFO-Lauf fehlt.")
+        if run.method_version != WalletFifoPreviewService.METHOD_VERSION:
+            raise ValueError("Die Migrationsprobe benoetigt einen aktuellen Wallet-FIFO-Methodenlauf.")
 
         generated_at = datetime.now(timezone.utc)
         acceptance = self.acceptance_service.readiness(run_id=run.run_id)
@@ -83,7 +87,7 @@ class WalletFifoMigrationRehearsalService:
             else run.unmatched_count
         )
         fingerprint_before = self.run_service.input_fingerprint(run.as_of)
-        state = WalletFifoPreviewService(self.store).replay(as_of=run.as_of)
+        state = WalletFifoPreviewService(self.store).replay(as_of=run.as_of, split_swap_values=True)
         lots, lines = wallet_fifo_tax_rows(state)
 
         lot_ids = [item.lot_id for item in lots]
@@ -107,6 +111,7 @@ class WalletFifoMigrationRehearsalService:
                 [],
                 fifo_method=WALLET_DEPOT_FIFO_SCOPE,
                 input_fingerprint_digest=run.input_fingerprint.digest,
+                swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
             )
             staged_lots = TaxService(staging_store).list_tax_lots()
             staged_lines = TaxService(staging_store).list_tax_lines()
@@ -829,7 +834,12 @@ class WalletFifoMigrationApplyService:
         rehearsal = self.rehearsal_service.get(request.rehearsal_id)
         if run is None or rehearsal is None:
             raise ValueError("Run oder Migrationsprobe ist nicht mehr verfuegbar.")
-        state = WalletFifoPreviewService(self.store).replay(as_of=run.as_of)
+        if run.method_version != WalletFifoPreviewService.METHOD_VERSION:
+            raise ValueError("Der Apply benoetigt einen aktuellen Wallet-FIFO-Methodenlauf.")
+        preview = WalletFifoPreviewService(self.store)
+        tax = preview.tax_service
+        tax.valuation_recorder = TaxValuationRecorder(self.store)
+        state = preview.replay(as_of=run.as_of, split_swap_values=True)
         if state.unmatched:
             raise ValueError("Der aktuelle Wallet-FIFO-Replay besitzt unmatched Abgaenge.")
         lots, lines = wallet_fifo_tax_rows(state)
@@ -861,12 +871,13 @@ class WalletFifoMigrationApplyService:
             backup_path, backup_sha256, backup_size = self._create_verified_backup(
                 run.input_fingerprint.digest
             )
-            TaxService(self.store)._replace_tax_tables(
+            tax._replace_tax_tables(
                 lots,
                 lines,
                 [],
                 fifo_method=WALLET_DEPOT_FIFO_SCOPE,
                 input_fingerprint_digest=run.input_fingerprint.digest,
+                swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
             )
 
         summary = TaxService(self.store).latest_summary()

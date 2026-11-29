@@ -65521,6 +65521,17 @@
             "title": "Run Id",
             "type": "string"
           },
+          "swap_valuation_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Valuation Method"
+          },
           "tax_lines_count": {
             "title": "Tax Lines Count",
             "type": "integer"
@@ -67943,6 +67954,49 @@
             "title": "Source Sha256",
             "type": "array"
           },
+          "swap_effect": {
+            "anyOf": [
+              {
+                "enum": [
+                  "disposal_proceeds",
+                  "acquisition_cost"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Effect"
+          },
+          "swap_price_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "received",
+                  "given",
+                  "given_fallback"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Price Basis"
+          },
+          "swap_valuation_method": {
+            "anyOf": [
+              {
+                "const": "bmf_split_swap_v1",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Valuation Method"
+          },
           "transaction_asset": {
             "anyOf": [
               {
@@ -68067,6 +68121,17 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "swap_valuation_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Valuation Method"
           }
         },
         "required": [

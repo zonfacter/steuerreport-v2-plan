@@ -237,7 +237,7 @@ class WalletFifoReplayState:
 
 
 class WalletFifoPreviewService:
-    METHOD_VERSION = "wallet_asset_preview_v48_fee_consumption_evidenced_conversion"
+    METHOD_VERSION = "wallet_asset_preview_v49_separate_swap_valuation"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
         {
             "binance_internal_earn_transfer",
@@ -891,7 +891,9 @@ class WalletFifoPreviewService:
         *,
         as_of: datetime | None = None,
         received_asset_first: bool = False,
+        split_swap_values: bool = False,
     ) -> WalletFifoReplayState:
+        """Replay wallet lots under the requested swap valuation scenario."""
         normalized_as_of = self._normalize_as_of(as_of)
         events = self._events_with_source_timezone_utc(
             self.store.list_canonical_events()
@@ -1345,6 +1347,7 @@ class WalletFifoPreviewService:
                 event,
                 lots_by_pool_asset,
                 received_asset_first=received_asset_first,
+                split_swap_values=split_swap_values,
             )
             tax_lines.extend(created_lines)
             unmatched.extend(missing)
@@ -1650,7 +1653,7 @@ class WalletFifoPreviewService:
         *,
         as_of: datetime | None = None,
     ) -> WalletFifoPreviewReport:
-        state = self.replay(as_of=as_of)
+        state = self.replay(as_of=as_of, split_swap_values=True)
         return self._preview_from_state(state, year=year)
 
     def seed_preview_cache_from_state(
@@ -12327,6 +12330,7 @@ class WalletFifoPreviewService:
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
         *,
         received_asset_first: bool = False,
+        split_swap_values: bool = False,
     ) -> tuple[
         list[WalletFifoPreviewLot],
         list[WalletFifoPreviewLine],
@@ -12338,6 +12342,47 @@ class WalletFifoPreviewService:
         created_lines: list[WalletFifoPreviewLine] = []
         unmatched: list[WalletFifoPreviewUnmatched] = []
         if not self._is_tax_relevant_event(event):
+            return created_lots, created_lines, unmatched
+        swap = self.tax_service._swap_tax_values(event) if split_swap_values else None
+        if swap is not None:
+            given_asset = swap.given_asset.upper()
+            proceeds = swap.disposal_proceeds_eur or Decimal("0")
+            if event.quantity < 0:
+                proceeds = self.tax_service._net_disposal_value_eur(event, proceeds)
+            disposal_reason = (
+                "trade_quote_disposal_without_wallet_lot" if event.quantity > 0
+                else "trade_disposal_without_wallet_lot"
+            )
+            lines, missing = self._consume(
+                event=event,
+                pool_id=pool_id,
+                asset=given_asset,
+                quantity=swap.given_quantity,
+                proceeds_total=proceeds,
+                lots=lots_by_pool_asset[(pool_id, given_asset)],
+                reason=disposal_reason,
+            )
+            created_lines.extend(lines)
+            unmatched.extend(missing)
+            received_quantity = self._net_acquired_quantity(
+                event=event, acquired_asset=swap.received_asset, gross_quantity=swap.received_quantity,
+            )
+            if received_quantity > 0:
+                lot = self._lot_from_values(
+                    pool_id=pool_id,
+                    asset=swap.received_asset,
+                    acquired_at=event.event_time,
+                    quantity=received_quantity,
+                    cost_basis_eur_total=self.tax_service._trade_acquisition_cost(
+                        event, swap.acquisition_cost_eur or Decimal("0"),
+                    ),
+                    source_event_id=event.event_id,
+                )
+                lots_by_pool_asset[(pool_id, lot.asset)].append(lot)
+                created_lots.append(lot)
+            lines, missing = self._consume_trade_fee(event, pool_id, lots_by_pool_asset)
+            created_lines.extend(lines)
+            unmatched.extend(missing)
             return created_lots, created_lines, unmatched
         if event.event_type == "trade" and event.quantity > 0:
             event_value_eur = self._wallet_event_value_eur(

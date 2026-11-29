@@ -55,7 +55,7 @@ from steuerreport_v2.contracts.valuation import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
-from steuerreport_v2.domain.price_policy import eligible_price_sql
+from steuerreport_v2.domain.price_policy import SOURCE_WHITESPACE, eligible_price_sql
 
 TAX_VALUE_EVENT_TYPES = {"trade", "income", "reward", "staking", "mining", "fee"}
 STABLECOIN_FX_ASSETS = {"USDT", "USDC", "BUSD", "EUR"}
@@ -217,10 +217,14 @@ class PriceCoverageService:
         self,
         event: CanonicalEvent,
     ) -> list[tuple[str, Decimal, str]]:
+        from steuerreport_v2.domain.tax import is_ordinary_crypto_swap
+
         checks: list[tuple[str, Decimal, str]] = []
         if event.event_type not in TAX_VALUE_EVENT_TYPES:
             return checks
-        if event.quote_asset is not None and event.quote_quantity is not None:
+        if is_ordinary_crypto_swap(event) and event.quantity < 0:
+            checks.append((event.asset, event.quantity, "asset"))
+        elif event.quote_asset is not None and event.quote_quantity is not None:
             checks.append((event.quote_asset, event.quote_quantity, "quote_asset"))
         elif event.quantity != 0:
             checks.append((event.asset, event.quantity, "asset"))
@@ -341,19 +345,29 @@ class PriceCoverageService:
         order_by_clause: str,
     ) -> str:
         eligible = eligible_price_sql(
-            price="price", event_time="req.event_time", allow_derived="req.source <> 'solana_rpc'",
+            price="price",
+            event_time="req.event_time",
+            allow_derived=f"lower(trim(req.source, '{SOURCE_WHITESPACE}')) <> 'solana_rpc'",
         )
+        # A regular crypto swap always needs the given leg for acquisition cost.
+        # The same price also supports the explicit fallback for disposal proceeds.
         return f"""
-            with required_prices as (
+            with priced_events as (
+                select event_id, source, event_time, event_type, asset, quantity, quote_asset, quote_quantity,
+                    event_type = 'trade' and quantity < 0 and quote_quantity <> 0
+                        and asset <> '' and quote_asset <> ''
+                        and upper(asset) not in ('EUR', upper(quote_asset)) as given_is_base
+                from canonical_events
+            ), required_prices as (
                 select
                     event_id,
                     source,
                     event_time,
                     event_type,
-                    upper(quote_asset) as asset,
-                    quote_quantity as quantity,
-                    'quote_asset' as role
-                from canonical_events
+                    upper(case when given_is_base then asset else quote_asset end) as asset,
+                    case when given_is_base then quantity else quote_quantity end as quantity,
+                    case when given_is_base then 'asset' else 'quote_asset' end as role
+                from priced_events
                 where event_type in {self._tax_value_event_types_sql()}
                   and quote_asset is not null
                   and quote_quantity is not null
@@ -407,7 +421,7 @@ class PriceCoverageService:
 
     def _has_acceptable_price(self, asset: str, event: CanonicalEvent) -> bool:
         return self.lookup.at_or_before(
-            asset, event.event_time, allow_derived=event.source != "solana_rpc",
+            asset, event.event_time, allow_derived=event.source.strip().lower() != "solana_rpc",
         ) is not None
 
     @staticmethod

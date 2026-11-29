@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 import httpx
+import pytest
 
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.admin import AdminSettingWrite
@@ -1188,6 +1189,52 @@ def test_wallet_fifo_preview_uses_net_acquired_quantity_and_net_quote_proceeds_f
     assert report.sample_lines[0].acquisition_cost_eur == Decimal("20")
     assert report.sample_lines[0].disposal_proceeds_eur == Decimal("29.7")
     assert report.sample_lines[0].gain_loss_eur == Decimal("9.7")
+
+
+@pytest.mark.parametrize(("positive_trade", "received_fee"), [(True, False), (False, False), (False, True)])
+def test_wallet_fifo_values_swap_proceeds_and_acquisition_separately(
+    tmp_path, positive_trade, received_fee,
+):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    swap_at = datetime(2025, 5, 1, 12, tzinfo=timezone.utc)
+    received_quantity = Decimal("2.9") if received_fee else Decimal("3")
+    _, swap, sale = store.add_canonical_events([
+        CanonicalEventCreate(
+            source="binance", account="spot", event_type="trade", asset="SOL", quantity=Decimal("2"),
+            event_time=datetime(2025, 1, 1, tzinfo=timezone.utc), quote_asset="EUR", quote_quantity=Decimal("200"),
+        ),
+        CanonicalEventCreate(
+            source="binance", account="spot", event_type="trade", event_time=swap_at,
+            asset="JUP" if positive_trade else "SOL",
+            quantity=Decimal("3") if positive_trade else Decimal("-2"),
+            quote_asset="SOL" if positive_trade else "JUP",
+            quote_quantity=Decimal("2") if positive_trade else Decimal("3"),
+            fee_asset="JUP" if received_fee else None,
+            fee_quantity=Decimal("0.1") if received_fee else None,
+        ),
+        CanonicalEventCreate(
+            source="binance", account="spot", event_type="trade", asset="JUP", quantity=-received_quantity,
+            event_time=datetime(2026, 1, 1, tzinfo=timezone.utc), quote_asset="EUR", quote_quantity=Decimal("330"),
+        ),
+    ])
+    store.add_price_points([
+        PricePointCreate(asset="SOL", priced_at=swap_at, price_eur=Decimal("120"), source="market"),
+        PricePointCreate(asset="JUP", priced_at=swap_at, price_eur=Decimal("100"), source="market"),
+    ])
+
+    result = WalletFifoPreviewService(store).replay(split_swap_values=True)
+
+    assert not result.unmatched
+    swap_line = next(line for line in result.tax_lines if line.source_event_id == swap.event_id)
+    assert swap_line.asset == "SOL"
+    assert swap_line.disposal_proceeds_eur == (Decimal("290") if received_fee else Decimal("300"))
+    lot = next(lot for lot in result.all_lots if lot.source_event_id == swap.event_id)
+    assert lot.asset == "JUP"
+    assert lot.quantity_total == received_quantity
+    assert lot.cost_basis_eur_total == Decimal("240")
+    sale_line = next(line for line in result.tax_lines if line.source_event_id == sale.event_id)
+    assert sale_line.acquisition_cost_eur == Decimal("240")
+    assert sale_line.gain_loss_eur == Decimal("90")
 
 
 def test_wallet_fifo_preview_exposes_opening_gap_after_same_asset_acquisition_fees(

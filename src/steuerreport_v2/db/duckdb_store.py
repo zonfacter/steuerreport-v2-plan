@@ -512,6 +512,7 @@ class DuckDbStore:
         for column_name, column_type in (
             ("fifo_method", "varchar"),
             ("input_fingerprint_digest", "varchar"),
+            ("swap_valuation_method", "varchar"),
         ):
             con.execute(
                 f"alter table tax_run_summaries add column if not exists {column_name} {column_type}"
