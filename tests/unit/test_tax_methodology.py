@@ -1584,6 +1584,8 @@ def test_tax_year_read_models_ignore_stale_bound_readiness_snapshot(tmp_path):
 
 
 def test_filing_readiness_snapshot_rejects_concurrent_refresh(tmp_path, monkeypatch):
+    from steuerreport_v2.domain import filing_binding
+
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     output_dir = tmp_path / "private-state" / "var" / "bmf_filing_readiness"
     monkeypatch.setattr(
@@ -1593,6 +1595,12 @@ def test_filing_readiness_snapshot_rejects_concurrent_refresh(tmp_path, monkeypa
     )
     client = TestClient(create_app(store))
     payload = _filing_readiness_refresh_payload(store)
+    expected_binding = (
+        payload["expected_input_binding_sha256"],
+        payload["expected_latest_tax_run_id"],
+    )
+    # Bindungsänderungen werden separat getestet. Dieser Test prüft die Sperre.
+    monkeypatch.setattr(filing_binding, "current_filing_binding", lambda store: expected_binding)
     entered = Event()
     release = Event()
     original = TaxMethodologyService.write_bmf_filing_readiness_snapshot
@@ -1642,3 +1650,4 @@ def test_filing_readiness_snapshot_rejects_concurrent_refresh(tmp_path, monkeypa
     assert not thread.is_alive()
     assert len(first_result) == 1
     assert first_result[0].status_code == 200
+    assert first_result[0].json()["data"]["binding_status"] == "current"
