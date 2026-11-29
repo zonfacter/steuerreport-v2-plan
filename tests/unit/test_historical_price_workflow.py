@@ -805,6 +805,53 @@ def test_tax_required_reporting_year_csv_uses_source_policy_not_utc_price_day(wo
     assert len(workflow.calls) == calls_before and not workflow.store.list_price_points()
 
 
+@pytest.mark.parametrize("unproven", [None, "missing_period", "different_batch", "mixed_source"])
+def test_manual_hnt_price_needs_original_helium_monthly_requirements(workflow, unproven):
+    workflow.mappings["HNT"] = workflow.original_mappings(workflow.service)["HNT"]
+    helium = workflow.store.create_import_batch(ImportBatchCreate(source="helium"))
+    other = workflow.store.create_import_batch(ImportBatchCreate(source="solana_rpc"))
+    monthly = {"Period Start (UTC)": "01.06.24"}
+    raw = workflow.store.add_raw_object(helium.batch_id, RawObjectCreate(payload_json=json.dumps(monthly)))
+    workflow.store.add_canonical_event(CanonicalEventCreate(
+        source="helium", asset="HNT", quantity=Decimal("2"), event_time=AT,
+        event_type="mining", raw_object_id=raw.raw_object_id, source_ref="synthetic-helium-monthly",
+    ))
+    if unproven:
+        batch = other if unproven in {"different_batch", "mixed_source"} else helium
+        raw = workflow.store.add_raw_object(batch.batch_id, RawObjectCreate(
+            payload_json=json.dumps({} if unproven == "missing_period" else monthly),
+        ))
+        workflow.store.add_canonical_event(CanonicalEventCreate(
+            source="solana_rpc" if unproven == "mixed_source" else "helium", asset="HNT",
+            quantity=Decimal("1"), event_time=AT, event_type="mining",
+            raw_object_id=raw.raw_object_id, source_ref="synthetic-unproven-hnt",
+        ))
+    before = source_snapshot(workflow)
+    query, planned = plan(workflow, scope="tax_required", year=2024, assets=["HNT"])
+    row, = planned["rows"]
+    assert row["status"] == "planned"
+    response = workflow.client.post(BASE + "/manual-previews", json={
+        "request_id": str(uuid4()), "query": query, "plan_sha256": planned["plan_sha256"],
+        "asset": "HNT", "price_date": "2024-06-02", "price_value": "3.50", "price_currency": "EUR",
+        "priced_at": "2024-06-02T11:30:00+00:00",
+        "price_evidence": manual_evidence_file(b"synthetic HNT market evidence"),
+    })
+    if unproven:
+        assert "asset_identity" not in row
+        error(response, "historical_price_manual_identity_ambiguous")
+    else:
+        assert row["asset_identity"] == {
+            "network": "solana",
+            "contract_address": "hntyVP6YFm1Hg25TN9WGLqM12b8TQmcknKrdu1oxWux",
+            "decimals": None, "basis": "helium_monthly_reward_export",
+        }
+        assert not row.get("mints")
+        preview = data(response)
+        assert preview["status"] == "ready" and preview["prices_count"] == 1
+    assert source_snapshot(workflow) == before
+    assert not workflow.calls and not workflow.store.list_price_points()
+
+
 def test_manual_eur_preview_preserves_original_and_writes_only_after_confirmed_apply(workflow):
     seed(workflow)
     request = manual_price_request(workflow)

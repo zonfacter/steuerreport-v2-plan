@@ -43,6 +43,8 @@ from steuerreport_v2.importers.source_history_importer import canonical_json
 
 MAPPING_PREFIX = "price.mapping."
 METHOD = "historical-eur-daily-v2"
+# Official token since Helium's Solana migration: https://docs.helium.com/tokens/hnt-token/
+HELIUM_HNT_MINT = "hntyVP6YFm1Hg25TN9WGLqM12b8TQmcknKrdu1oxWux"
 
 
 class HistoricalPriceError(ValueError):
@@ -134,7 +136,7 @@ class HistoricalPriceService:
             from steuerreport_v2.domain.observed_price_requirements import observed_requirements
             rows = observed_requirements(self.store, query, mappings, risks)
             return self._finish_plan(query, rows)
-        year_context = self._required_year_context()
+        year_context, helium_monthly_hnt_days = self._required_year_context()
         combined = {}
         for item in PriceCoverageService(self.store).requirements().requirements:
             counts = year_context.get((item.asset, item.price_date, item.source, item.event_type, item.role), {})
@@ -174,19 +176,34 @@ class HistoricalPriceService:
                 if identity["reason"] in {"asset_mint_conflict", "solana_mint_invalid", "solana_mint_identity_mismatch", "price_mapping_mint_mismatch", "token_risk_spam_review"}:
                     row.update(status="blocked", reason=identity["reason"])
         rows = sorted(combined.values(), key=lambda row: (row["status"] != "planned", row["price_date"], row["asset"]))
-        return self._finish_plan(query, rows)
+        return self._finish_plan(query, rows, helium_monthly_hnt_days=helium_monthly_hnt_days)
 
     def _required_year_context(self):
         year = f"(select {event_reporting_year_sql('e', 'r')} from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id where e.event_id=req.event_id)"
+        issuer_monthly_requirement = """
+            req.asset = 'HNT' and req.source = 'helium' and req.event_type = 'mining'
+            and req.role = 'asset' and req.event_time >= date '2023-04-18'
+            and exists (
+                select 1 from canonical_events e
+                join raw_objects r on r.raw_object_id = e.raw_object_id
+                join raw_import_batches b on b.batch_id = r.batch_id
+                where e.event_id = req.event_id and b.source = 'helium'
+                  and nullif(trim(json_extract_string(r.payload_json, '$."Period Start (UTC)"')), '') is not null
+            )
+        """
         sql = PriceCoverageService(self.store)._missing_price_query(
-            f"req.asset, cast(req.event_time as date), req.source, req.event_type, req.role, {year} as reporting_year, count(*)",
+            f"req.asset, cast(req.event_time as date), req.source, req.event_type, req.role, "
+            f"{year} as reporting_year, count(*), bool_and({issuer_monthly_requirement})",
             "1,2,3,4,5,6", "1,2,3,4,5,6")
         with self.store.connect() as con:
             rows = con.execute(sql).fetchall()
         result = {}
-        for asset, day, source, event_type, role, reporting_year, count in rows:
+        issuer_days = {}
+        for asset, day, source, event_type, role, reporting_year, count, issuer_monthly in rows:
             result.setdefault((asset, day, source, event_type, role), {})[int(reporting_year)] = int(count)
-        return result
+            if asset == "HNT":
+                issuer_days[day] = issuer_days.get(day, True) and issuer_monthly
+        return result, {day.isoformat() for day, issuer_monthly in issuer_days.items() if issuer_monthly}
 
     def _source_context(self, query):
         year = event_reporting_year_sql("e", "r")
@@ -202,9 +219,20 @@ class HistoricalPriceService:
                                + ("where " + " and ".join(predicate) if predicate else "") + " group by 1,2 order by 1,2", params).fetchall()
         return rows
 
-    def _finish_plan(self, query, rows):
+    def _finish_plan(self, query, rows, *, helium_monthly_hnt_days=frozenset()):
         from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
-        AssetIdentityIndex(self.store).apply_to_plan(rows, self.mappings(), provider=query.provider)
+        mappings = self.mappings()
+        AssetIdentityIndex(self.store).apply_to_plan(rows, mappings, provider=query.provider)
+        hnt = mappings.get("HNT", {})
+        if hnt.get("origin") == "bundled" and hnt.get("defillama_id") == f"solana:{HELIUM_HNT_MINT}":
+            for row in rows:
+                if (row["asset"] == "HNT" and row["status"] == "planned"
+                        and row["price_date"] in helium_monthly_hnt_days
+                        and row.get("provider_id") == hnt.get(f"{query.provider}_id")):
+                    row.setdefault("asset_identity", {
+                        "network": "solana", "contract_address": HELIUM_HNT_MINT,
+                        "decimals": None, "basis": "helium_monthly_reward_export",
+                    })
         if len(rows) > 50_000:
             fail("historical_price_plan_too_large")
         context = self._source_context(query)
