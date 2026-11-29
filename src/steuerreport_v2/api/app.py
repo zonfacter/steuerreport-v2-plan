@@ -601,6 +601,8 @@ from steuerreport_v2.domain.service_swap_tax_mapping import (
     ServiceSwapTaxMappingService,
 )
 from steuerreport_v2.domain.tax import TaxService
+from steuerreport_v2.contracts.tax_valuation import TaxValuationEvidence
+from steuerreport_v2.domain.tax_valuation import read_tax_valuation
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.tax_time import (
     PRIVATE_HOLDING_POLICY_VERSION,
@@ -1806,6 +1808,17 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             return ApiResponse(data=ActivityService(db).detail(event_id))
         except LookupError:
             raise HTTPException(status_code=404, detail="activity_event_not_found") from None
+
+    @app.get("/api/v1/activity/events/{event_id}/tax-valuation-evidence")
+    def activity_tax_valuation_evidence(
+        event_id: str, response: Response,
+    ) -> ApiResponse[TaxValuationEvidence]:
+        try:
+            result = read_tax_valuation(db, event_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="activity_event_not_found") from None
+        response.headers["Cache-Control"] = "no-store"
+        return ApiResponse(data=result)
 
     @app.post("/api/v1/activity/export.csv")
     def activity_export(payload: ActivityExport) -> Response:

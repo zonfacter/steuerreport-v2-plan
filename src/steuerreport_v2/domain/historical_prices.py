@@ -28,6 +28,7 @@ from steuerreport_v2.contracts.historical_prices import (
 )
 from steuerreport_v2.contracts.prices import PricePoint, PricePointCreate
 from steuerreport_v2.contracts.review import ReviewDecision
+from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.domain.ai_changes import DERIVED_TABLES, _fingerprint, _summary, _tax_delta, _tax_groups, encoded
 from steuerreport_v2.domain.connections import ConnectionService
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
@@ -279,6 +280,9 @@ class HistoricalPriceService:
             if not isinstance(current_price, dict):
                 fail("historical_price_response_invalid")
             eur = positive(current_price.get("eur"))
+            row["valuation_origin"] = TaxPriceOrigin(
+                price_original_currency="EUR", price_original_value=eur,
+            ).model_dump(mode="json")
             return eur, midnight, None
         first_event = datetime.fromisoformat(row["first_event_at"])
         target = max(midnight, first_event - timedelta(minutes=30))
@@ -306,7 +310,12 @@ class HistoricalPriceService:
         with localcontext() as arithmetic:
             arithmetic.prec = 60
             eur = (usd * rate).quantize(Decimal("0.000000000000000001"))
-        return positive(eur), datetime.fromtimestamp(instant, timezone.utc), fx_date
+        observed_at = datetime.fromtimestamp(instant, timezone.utc)
+        row["valuation_origin"] = TaxPriceOrigin(
+            price_observed_at=observed_at, price_original_currency="USD", price_original_value=usd,
+            fx_rate_to_eur=rate, fx_source="ECB via Frankfurter", fx_date=fx_date,
+        ).model_dump(mode="json")
+        return positive(eur), observed_at, fx_date
 
     def _directory(self, request_id):
         return self._path(str(UUID(str(request_id))))
@@ -652,6 +661,13 @@ class HistoricalPriceService:
                         source=source,
                         evidence_sha256=row["evidence_sha256"],
                         manual_fx=fx_observation,
+                        valuation_origin=TaxPriceOrigin(
+                            price_original_currency=request.price_currency,
+                            price_original_value=request.price_value,
+                            fx_rate_to_eur=fx_reference.rate_eur_per_usd if fx_reference else None,
+                            fx_source=fx_reference.source if fx_reference else None,
+                            fx_date=fx_reference.reference_date if fx_reference else None,
+                        ).model_dump(mode="json"),
                     )
             if status == "blocked":
                 row.update(status="blocked", reason=reason, price_eur=None, priced_at=None, source=None)
@@ -893,8 +909,10 @@ class HistoricalPriceService:
             (directory / "calculation.prepared").chmod(0o600)
         from steuerreport_v2.db.duckdb_store import DuckDbStore
         clone = DuckDbStore(directory / "calculation.prepared")
-        created = clone.add_price_points(prices)
-        pipeline = PipelineService(clone).rebuild_ledgers(replay_event_corrections=False)
+        created = clone.add_price_points([
+            price.model_copy(update={"priced_at": as_utc(price.priced_at).replace(tzinfo=None)})
+            for price in prices
+        ])
         with clone.connect() as con:
             stored = con.execute(
                 "select price_id, asset, price_eur, priced_at, source, confidence from price_ledger "
@@ -905,6 +923,34 @@ class HistoricalPriceService:
                       for row in stored}
             if len(points) != len(created):
                 fail("historical_price_prepared_binding_invalid")
+            origins = {}
+            for row in preview.get("rows", []):
+                if row.get("status") != "fetched" or not row.get("valuation_origin"):
+                    continue
+                key = row["asset"], row["source"], as_utc(datetime.fromisoformat(row["priced_at"])), Decimal(row["price_eur"])
+                if key in origins:
+                    fail("historical_price_prepared_binding_invalid")
+                origin_data = row["valuation_origin"]
+                source_hashes = origin_data.get("source_sha256") or row["evidence_sha256"]
+                if not set(source_hashes).issubset(row["evidence_sha256"]):
+                    fail("historical_price_prepared_binding_invalid")
+                origins[key] = TaxPriceOrigin.model_validate({
+                    **origin_data,
+                    "import_preview_id": preview["id"],
+                    "source_sha256": source_hashes,
+                })
+            origin_rows = []
+            for original, created_point in zip(prices, created, strict=True):
+                point = points[created_point.price_id]
+                key = point.asset, point.source, as_utc(original.priced_at), original.price_eur
+                if key in origins:
+                    if point.priced_at != key[2]:
+                        fail("historical_price_prepared_binding_invalid")
+                    origin_rows.append((point.price_id, price_point_fingerprint(point), origins[key].model_dump_json()))
+            if len(origin_rows) != len(origins):
+                fail("historical_price_prepared_binding_invalid")
+            if origin_rows:
+                con.executemany("insert into historical_price_origins values (?, ?, ?)", origin_rows)
             preview["price_bindings"] = [{"price_id": point.price_id,
                                           "price_fingerprint": price_point_fingerprint(points[point.price_id]),
                                           "asset": points[point.price_id].asset,
@@ -912,6 +958,8 @@ class HistoricalPriceService:
                                           "stored_reference_at": points[point.price_id].priced_at.isoformat()}
                                          for point in created]
             preview["price_bindings_version"] = 1
+        pipeline = PipelineService(clone).rebuild_ledgers(replay_event_corrections=False)
+        with clone.connect() as con:
             if self._source_digest(con) != preview["frozen_source_sha256"]:
                 fail("historical_price_source_changed")
             preview["canonical_events_unchanged"] = True

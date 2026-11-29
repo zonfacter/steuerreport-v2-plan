@@ -2299,6 +2299,37 @@ Prueft den Paket-Hash erneut und liefert nur bei intakter SHA-256-Bindung das
 archivierte ZIP. Bei fehlender oder veraenderter Datei antwortet der Endpunkt
 mit HTTP `409` statt einen scheinbar gueltigen Beleg auszugeben.
 
+### Historischer EUR-Kursnachweis je Ereignis
+
+`GET /api/v1/activity/events/{event_id}/tax-valuation-evidence` liefert
+`tax-valuation-evidence-v1` zum zuletzt gespeicherten Steuerlauf.
+`status=not_recorded` bezeichnet ein vorhandenes Ereignis ohne Nachweis
+in diesem Lauf. Ein unbekanntes Ereignis liefert 404. Die Antwort wird mit
+`Cache-Control: no-store` ausgeliefert. Die Route startet weder einen
+Bewertungslauf noch einen Anbieterabruf.
+
+`entries` unterscheidet Kauf, Verkauf, Swap, Anschaffung und Gebühren. Ein
+Eintrag zeigt bewertetes Asset, Menge, EUR-Betrag, EUR pro Einheit,
+Bewertungszeit und Methode. `transaction_unit_price_eur` ist ein rechnerischer
+Bruttowert je gehandelter Einheit, wenn die Bewertung auf dem Gegenasset
+basiert. Die verwendete Preis-ID steht im selben Eintrag. `allocation`
+beschreibt separat die Behandlung der Gebühr. Dezimalwerte sind Strings.
+Fehlende Kurse und Gebühren ohne eigene EUR-Bewertung liefern null.
+Für eigenständige Netzwerkgebühren ohne Bewertung im Steuerlauf kann
+`not_recorded` erscheinen. Ein vorhandener Kurs im Preisbestand genügt
+allein nicht als Nachweis seiner Verwendung.
+
+`price_reference_at` ist der gespeicherte Kurspunktzeitstempel.
+`price_observed_at` ist die beim Import erfasste Beobachtungszeit, sofern
+der Anbieter diese zum verwendeten Preis geliefert hat. Bei neueren
+Importen verbindet `import_snapshot` die exakte Preiszeile mit Originalwert,
+Originalwährung, gegebenenfalls FX-Rate und Referenztag sowie den erfassten
+SHA-256-Belegen. `source_metadata` bezeichnet Angaben aus dem ausgewählten
+Legacy-Kurspunkt. `price_point_only` zeigt die Preiszeile ohne belegte
+Originalumrechnung. Die Anzeige dokumentiert die Verwendung im Steuerlauf.
+Die fachliche Zulassung eines Kurses und die Jahresfreigabe folgen den
+bestehenden Prüfungen.
+
 ### Steuerjahr-Auditvergleich
 
 `GET /api/v1/tax-years/{year}/filing-snapshots`

@@ -452,6 +452,26 @@ class DuckDbStore:
         )
         con.execute(
             """
+            create table if not exists tax_event_valuation_evidence (
+                run_id varchar not null,
+                event_id varchar not null,
+                recorded_at timestamp not null,
+                entries_json varchar not null,
+                primary key (event_id, run_id)
+            )
+            """
+        )
+        con.execute(
+            """
+            create table if not exists historical_price_origins (
+                price_id varchar primary key,
+                price_fingerprint varchar not null,
+                origin_json varchar not null
+            )
+            """
+        )
+        con.execute(
+            """
             create table if not exists tax_unmatched_disposals (
                 unmatched_id varchar primary key,
                 source_event_id varchar not null,

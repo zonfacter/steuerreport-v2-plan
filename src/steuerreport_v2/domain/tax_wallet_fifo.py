@@ -1480,6 +1480,9 @@ class WalletFifoPreviewService:
                 quantity=operation.quantity,
                 at=operation.event_time,
                 mapping_id=mapping.mapping_id,
+                event=operation.event,
+                role="service_swap_fee",
+                linked_event_id=mapping.source_event_id,
             )
             fee_event = operation.event.model_copy(
                 update={
@@ -1512,6 +1515,9 @@ class WalletFifoPreviewService:
             quantity=mapping.acquired_quantity,
             at=operation.event_time,
             mapping_id=mapping.mapping_id,
+            event=operation.event,
+            role="service_swap",
+            linked_event_id=mapping.deposit_event_id,
         )
         direct_cost_value = sum(
             (
@@ -1589,13 +1595,14 @@ class WalletFifoPreviewService:
         quantity: Decimal,
         at: datetime,
         mapping_id: str,
+        event: CanonicalEvent | None = None,
+        role: str = "service_swap",
+        linked_event_id: str | None = None,
     ) -> Decimal:
-        value = self.tax_service._asset_value_eur(asset, quantity, at)
-        if value is None:
-            raise RuntimeError(
-                f"service_swap_tax_mapping_price_missing:{mapping_id}:{asset}:{at.isoformat()}"
-            )
-        return value
+        return self.tax_service._required_asset_value_eur(
+            asset, quantity, at, mapping_id=mapping_id, event=event, role=role,
+            linked_event_id=linked_event_id,
+        )
 
     def _events_with_source_timezone_utc(
         self,
@@ -12332,7 +12339,6 @@ class WalletFifoPreviewService:
         unmatched: list[WalletFifoPreviewUnmatched] = []
         if not self._is_tax_relevant_event(event):
             return created_lots, created_lines, unmatched
-        event_value_eur = self._wallet_event_value_eur(event)
         if event.event_type == "trade" and event.quantity > 0:
             event_value_eur = self._wallet_event_value_eur(
                 event,
@@ -12362,6 +12368,7 @@ class WalletFifoPreviewService:
             unmatched.extend(missing)
             return created_lots, created_lines, unmatched
         if event.event_type == "trade" and event.quantity < 0:
+            event_value_eur = self._wallet_event_value_eur(event)
             lines, missing = self._consume(
                 event=event,
                 pool_id=pool_id,
@@ -12397,6 +12404,7 @@ class WalletFifoPreviewService:
             unmatched.extend(missing)
             return created_lots, created_lines, unmatched
         if event.quantity > 0 and event.event_type in LOT_ACQUISITION_EVENT_TYPES:
+            event_value_eur = self._wallet_event_value_eur(event)
             lot = self._lot_from_event(event, pool_id, event_value_eur)
             lots_by_pool_asset[(pool_id, asset)].append(lot)
             created_lots.append(lot)
@@ -12408,7 +12416,7 @@ class WalletFifoPreviewService:
         pool_id: str,
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
     ) -> tuple[list[WalletFifoPreviewLine], list[WalletFifoPreviewUnmatched]]:
-        fee = self.tax_service.trade_fee_accounting(event)
+        fee = self.tax_service.trade_fee_accounting(event, capture="consumption")
         if fee is None or not fee.separate_disposal:
             return [], []
         fee_event = event.model_copy(update={
@@ -13148,28 +13156,9 @@ class WalletFifoPreviewService:
         *,
         prefer_received_asset: bool = False,
     ) -> Decimal:
-        value = self.tax_service._eur_value(
-            event, prefer_received_asset=prefer_received_asset
-        )
-        fee = self.tax_service.trade_fee_accounting(event)
-        if fee is not None and fee.allocation == "disposal_cost":
-            return value - fee.value_eur if fee.value_eur is not None else value
-        if (
-            event.event_type == "trade"
-            and event.quantity < 0
-            and event.quote_asset
-            and event.fee_asset
-            and event.fee_quantity
-            and event.quote_asset.upper() == event.fee_asset.upper()
-        ):
-            fee_value = self.tax_service._asset_value_eur(
-                event.fee_asset,
-                abs(event.fee_quantity),
-                event.event_time,
-            )
-            if fee_value is not None:
-                return max(value - fee_value, Decimal("0"))
-        return value
+        if event.event_type == "trade" and event.quantity < 0:
+            return self.tax_service._disposal_value_eur(event)
+        return self.tax_service._eur_value(event, prefer_received_asset=prefer_received_asset, record=True)
 
     @staticmethod
     def _net_acquired_quantity(

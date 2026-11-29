@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Historische EUR-Bewertung pro Transaktion im Reiter Steuerzuordnung mit
+  angewandtem Kurspunkt, Originalpreis und FX-Angaben, soweit im Import belegt.
+  Kauf, Verkauf, Swap und Gebühren erscheinen mit getrennten Bewertungsrollen.
+  Die Nachweise werden atomar mit dem erfolgreichen Steuerlauf gespeichert.
+
 - Entwicklung #52: Teilvergleich in der normalen Jahresansicht bewusst starten,
   exakte Dezimalwerte und unbekannte Referenzdaten sichtbar ausweisen. Downloads
   an den angezeigten aktuellen Bericht binden; geaenderte Eingaben liefern 409.

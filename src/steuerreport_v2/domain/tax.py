@@ -26,6 +26,7 @@ from steuerreport_v2.contracts.tax import (
     TaxRunSummary,
     TaxUnmatchedDisposal,
 )
+from steuerreport_v2.contracts.tax_valuation import TaxValuationEntry
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.binance_earn_fifo import (
     locked_redemption_clawback_reward_event_ids,
@@ -38,6 +39,7 @@ from steuerreport_v2.domain.fifo_methods import (
 )
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
 from steuerreport_v2.domain.tax_time import private_disposal_tax_free_at, reporting_time
+from steuerreport_v2.domain.tax_valuation import TaxValuationRecorder, unit_value
 from steuerreport_v2.domain.service_swap_tax_mapping import (
     ServiceSwapTaxMappingService,
 )
@@ -89,6 +91,7 @@ class TaxService:
     ) -> None:
         self.store = store
         self.price_lookup = HistoricalPriceLookup(store)
+        self.valuation_recorder: TaxValuationRecorder | None = None
         self.service_swap_tax_mapping = ServiceSwapTaxMappingService(
             store,
             config_path=service_swap_tax_mapping_config_path,
@@ -97,9 +100,13 @@ class TaxService:
 
     def rebuild_fifo(self) -> TaxRunResult:
         with self.store.exclusive_access():
-            if active_fifo_scope(self.store) == WALLET_DEPOT_FIFO_SCOPE:
-                return self._rebuild_wallet_fifo()
-            return self._rebuild_global_fifo()
+            self.valuation_recorder = TaxValuationRecorder(self.store)
+            try:
+                if active_fifo_scope(self.store) == WALLET_DEPOT_FIFO_SCOPE:
+                    return self._rebuild_wallet_fifo()
+                return self._rebuild_global_fifo()
+            finally:
+                self.valuation_recorder = None
 
     def fee_input_binding(self) -> str:
         from steuerreport_v2.domain.token_conversion import config_binding
@@ -199,6 +206,10 @@ class TaxService:
                 continue
             moonpay_evidence = moonpay_cost_basis_by_event.get(event.event_id)
             if moonpay_evidence is not None:
+                self._record_valuation(
+                    event, "acquisition", event.asset, event.quantity, moonpay_evidence.cost_basis_eur,
+                    "receipt_eur", unit_price=unit_value(moonpay_evidence.cost_basis_eur, event.quantity),
+                )
                 lot = self._lot_from_values(
                     asset=event.asset,
                     acquired_at=event.event_time,
@@ -222,10 +233,10 @@ class TaxService:
                 continue
             if not self._is_tax_relevant_event(event):
                 continue
-            event_value_eur = self._eur_value(event)
             if event.event_type == "trade" and event.quantity > 0:
                 event_value_eur = self._eur_value(
                     event,
+                    record=True,
                     prefer_received_asset=self._use_received_asset_value_for_quote_disposal(
                         event,
                         received_asset_first=received_asset_first,
@@ -299,7 +310,9 @@ class TaxService:
         fee_binding = self.fee_input_binding()
         as_of = datetime.now(timezone.utc)
         fingerprint = WalletFifoParallelRunService(self.store).input_fingerprint(as_of)
-        state = WalletFifoPreviewService(self.store).replay(as_of=as_of)
+        wallet = WalletFifoPreviewService(self.store)
+        wallet.tax_service.valuation_recorder = self.valuation_recorder
+        state = wallet.replay(as_of=as_of)
         if state.unmatched:
             raise ValueError(
                 "Wallet-/Depot-FIFO-Rebuild abgebrochen: "
@@ -406,6 +419,9 @@ class TaxService:
                 operation.quantity,
                 operation.event_time,
                 mapping_id=mapping.mapping_id,
+                event=operation.event,
+                role="service_swap_fee",
+                linked_event_id=mapping.source_event_id,
             )
             fee_event = operation.event.model_copy(
                 update={
@@ -435,6 +451,9 @@ class TaxService:
             mapping.acquired_quantity,
             operation.event_time,
             mapping_id=mapping.mapping_id,
+            event=operation.event,
+            role="service_swap",
+            linked_event_id=mapping.deposit_event_id,
         )
         direct_cost_value = sum(
             (
@@ -495,8 +514,13 @@ class TaxService:
         at: datetime,
         *,
         mapping_id: str,
+        event: CanonicalEvent | None = None,
+        role: str = "service_swap",
+        linked_event_id: str | None = None,
     ) -> Decimal:
-        value = self._asset_value_eur(asset, quantity, at)
+        value = self._valued_asset(
+            asset, quantity, at, event=event, role=role, linked_event_id=linked_event_id,
+        )
         if value is None:
             raise RuntimeError(
                 f"service_swap_tax_mapping_price_missing:{mapping_id}:{asset}:{at.isoformat()}"
@@ -719,7 +743,7 @@ class TaxService:
         )
 
     def _lot_from_buy(self, event: CanonicalEvent, *, value_eur: Decimal | None = None) -> TaxLot:
-        cost_basis = value_eur if value_eur is not None else self._eur_value(event)
+        cost_basis = value_eur if value_eur is not None else self._eur_value(event, record=True)
         cost_basis = self._trade_acquisition_cost(event, cost_basis)
         return self._lot_from_values(
             asset=event.asset,
@@ -733,7 +757,9 @@ class TaxService:
             source_event_id=event.event_id,
         )
 
-    def trade_fee_accounting(self, event: CanonicalEvent) -> _TradeFeeAccounting | None:
+    def trade_fee_accounting(
+        self, event: CanonicalEvent, *, capture: Literal["acquisition", "disposal", "consumption"] | None = None,
+    ) -> _TradeFeeAccounting | None:
         """Fee role and valuation, independent of any private/business approval."""
         if (event.event_type != "trade" or not event.quantity
                 or not event.fee_asset or not event.fee_quantity):
@@ -742,21 +768,36 @@ class TaxService:
         quantity = abs(event.fee_quantity)
         acquired_asset = event.asset if event.quantity > 0 else event.quote_asset
         if acquired_asset and acquired_asset.upper() != "EUR" and asset == acquired_asset.upper():
-            return _TradeFeeAccounting(
-                asset, quantity, None, False,
+            allocation = (
                 "included_in_net_quantity" if str(event.quote_asset or "").upper() == "EUR"
-                else "review_required",
+                else "review_required"
+            )
+            # A sale's received-asset fee is valued in the proceeds calculation.
+            if capture == "acquisition" and event.quantity > 0:
+                self._record_valuation(event, "fee", asset, quantity, None, "quantity_only", allocation=allocation)
+            return _TradeFeeAccounting(
+                asset, quantity, None, False, allocation,
             )
         allocation = "review_required"
         if str(event.quote_asset or "").upper() == "EUR":
             allocation = "acquisition_cost" if event.quantity > 0 else "disposal_cost"
+        capture_value = (
+            (capture == "acquisition" and allocation == "acquisition_cost")
+            or (capture == "disposal" and allocation == "disposal_cost")
+            or (capture == "consumption" and asset != "EUR")
+        )
+        if capture == "consumption" and asset == "EUR" and allocation == "review_required":
+            self._record_valuation(event, "fee", asset, quantity, None, "quantity_only", allocation=allocation)
         return _TradeFeeAccounting(
-            asset, quantity, self._asset_value_eur(asset, quantity, event.event_time),
+            asset, quantity, self._valued_asset(
+                asset, quantity, event.event_time, event=event if capture_value else None,
+                role="fee", allocation=allocation,
+            ),
             asset != "EUR", allocation,
         )
 
     def _trade_acquisition_cost(self, event: CanonicalEvent, value_eur: Decimal) -> Decimal:
-        fee = self.trade_fee_accounting(event)
+        fee = self.trade_fee_accounting(event, capture="acquisition")
         if fee is not None and fee.allocation == "acquisition_cost" and fee.value_eur is not None:
             return value_eur + fee.value_eur
         return value_eur
@@ -764,7 +805,7 @@ class TaxService:
     def _consume_trade_fee(
         self, event: CanonicalEvent, lots_by_asset: defaultdict[str, deque[TaxLot]],
     ) -> tuple[list[TaxLine], list[TaxUnmatchedDisposal]]:
-        fee = self.trade_fee_accounting(event)
+        fee = self.trade_fee_accounting(event, capture="consumption")
         if fee is None or not fee.separate_disposal:
             return [], []
         # None is retained in fee accounting for the gate; Decimal rows are provisional.
@@ -1083,30 +1124,44 @@ class TaxService:
     def _available_quantity(self, lots: deque[TaxLot]) -> Decimal:
         return sum((lot.quantity_remaining for lot in lots), Decimal("0"))
 
-    def _eur_value(self, event: CanonicalEvent, *, prefer_received_asset: bool = False) -> Decimal:
+    def _eur_value(
+        self, event: CanonicalEvent, *, prefer_received_asset: bool = False, record: bool = False,
+    ) -> Decimal:
+        role = (
+            "acquisition" if event.event_type != "trade"
+            else "swap" if event.quote_asset and event.quote_asset not in FIAT_TAX_EXCLUDED_ASSETS and event.quote_quantity
+            else "trade_buy" if event.quantity > 0 else "trade_sell"
+        )
+        context = event if record else None
         if prefer_received_asset and event.quantity > 0:
-            received_value = self._asset_value_eur(event.asset, abs(event.quantity), event.event_time)
+            received_value = self._valued_asset(
+                event.asset, abs(event.quantity), event.event_time, event=context,
+                role=role, record_missing=False,
+            )
             if received_value is not None:
                 return received_value
         if event.quote_quantity is not None and event.quote_asset is not None:
-            if event.quote_asset == "EUR":
-                return abs(event.quote_quantity)
-            quote_value = self._asset_value_eur(
+            quote_value = self._valued_asset(
                 event.quote_asset,
                 abs(event.quote_quantity),
                 event.event_time,
+                event=context,
+                role=role,
+                booked_eur=event.quote_asset == "EUR",
             )
             if quote_value is None:
                 return Decimal("0")
             return quote_value
-        value = self._asset_value_eur(event.asset, abs(event.quantity), event.event_time)
+        value = self._valued_asset(
+            event.asset, abs(event.quantity), event.event_time, event=context, role=role,
+        )
         if value is None:
             return Decimal("0")
         return value
 
     def _disposal_value_eur(self, event: CanonicalEvent) -> Decimal:
-        value = self._eur_value(event)
-        fee = self.trade_fee_accounting(event)
+        value = self._eur_value(event, record=True)
+        fee = self.trade_fee_accounting(event, capture="disposal")
         if fee is not None and fee.allocation == "disposal_cost":
             return value - fee.value_eur if fee.value_eur is not None else value
         if (
@@ -1117,10 +1172,13 @@ class TaxService:
             and event.fee_quantity
             and event.quote_asset.upper() == event.fee_asset.upper()
         ):
-            fee_value = self._asset_value_eur(
+            fee_value = self._valued_asset(
                 event.fee_asset,
                 abs(event.fee_quantity),
                 event.event_time,
+                event=event,
+                role="fee",
+                allocation="net_quote_deduction",
             )
             if fee_value is not None:
                 return max(value - fee_value, Decimal("0"))
@@ -1143,12 +1201,55 @@ class TaxService:
         return gross_quantity
 
     def _asset_value_eur(self, asset: str, quantity: Decimal, at: datetime) -> Decimal | None:
+        return self._valued_asset(asset, quantity, at)
+
+    def _valued_asset(
+        self,
+        asset: str,
+        quantity: Decimal,
+        at: datetime,
+        *,
+        event: CanonicalEvent | None = None,
+        role: str = "acquisition",
+        allocation: str | None = None,
+        booked_eur: bool = False,
+        record_missing: bool = True,
+        linked_event_id: str | None = None,
+    ) -> Decimal | None:
+        point = None
         if asset == "EUR":
-            return quantity
-        price = self.price_lookup.at_or_before(asset, at)
-        if price is None:
-            return None
-        return quantity * price.price_eur
+            value, unit = quantity, Decimal("1")
+            method = "booked_eur" if booked_eur else "eur_identity"
+        else:
+            point = self.price_lookup.at_or_before(asset, at)
+            unit = point.price_eur if point is not None else None
+            value = quantity * unit if unit is not None else None
+            method = "historical_price" if point is not None else "missing_price"
+        if event is not None and (value is not None or record_missing):
+            self._record_valuation(
+                event, role, asset, quantity, value, method, at=at, unit_price=unit,
+                allocation=allocation, linked_event_id=linked_event_id, point=point,
+            )
+        return value
+
+    def _record_valuation(
+        self, event: CanonicalEvent, role: str, asset: str, quantity: Decimal,
+        amount: Decimal | None, method: str, *, at: datetime | None = None,
+        unit_price: Decimal | None = None, allocation: str | None = None,
+        linked_event_id: str | None = None, point=None,
+    ) -> None:
+        if self.valuation_recorder is None:
+            return
+        transaction_quantity = abs(event.quantity) if role in ("trade_buy", "trade_sell", "swap") else None
+        self.valuation_recorder.add(TaxValuationEntry(
+            role=role, asset=asset, quantity=quantity, amount_eur=amount, unit_price_eur=unit_price,
+            method=method, valuation_at=self._normalize_datetime(at or event.event_time),
+            source_event_id=event.event_id, linked_event_id=linked_event_id, allocation=allocation,
+            transaction_asset=event.asset if transaction_quantity is not None else None,
+            transaction_quantity=transaction_quantity,
+            transaction_unit_price_eur=unit_value(amount, transaction_quantity) if transaction_quantity else None,
+            **(self.valuation_recorder.price_fields(point) if point is not None else {}),
+        ))
 
     def _replace_tax_tables(
         self,
@@ -1161,12 +1262,23 @@ class TaxService:
         fee_binding: str | None = None,
     ) -> None:
         created_at = datetime.now(timezone.utc)
+        run_id = str(uuid4())
+        evidence_rows = (
+            self.valuation_recorder.rows(run_id, self._database_datetime(created_at))
+            if self.valuation_recorder is not None else []
+        )
         with self.store.connect() as con:
             con.execute("begin transaction")
             con.execute("delete from tax_lots")
             con.execute("delete from tax_lines")
             con.execute("delete from tax_run_summaries")
             con.execute("delete from tax_unmatched_disposals")
+            con.execute("delete from tax_event_valuation_evidence")
+            if evidence_rows:
+                evidence_frame = pd.DataFrame(evidence_rows, columns=["run_id", "event_id", "recorded_at", "entries_json"])
+                con.register("tax_valuation_to_insert", evidence_frame)
+                con.execute("insert into tax_event_valuation_evidence select run_id, event_id, recorded_at, entries_json from tax_valuation_to_insert")
+                con.unregister("tax_valuation_to_insert")
             if lots:
                 lot_frame = pd.DataFrame(
                     [
@@ -1228,7 +1340,7 @@ class TaxService:
                 values (?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    str(uuid4()),
+                    run_id,
                     len(tax_lines),
                     len(unmatched_disposals),
                     created_at,

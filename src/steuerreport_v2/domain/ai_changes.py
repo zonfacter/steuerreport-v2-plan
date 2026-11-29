@@ -34,7 +34,8 @@ from steuerreport_v2.private_settings import private_profile_path, private_state
 
 DERIVED_TABLES = (
     "price_ledger", "balance_ledger", "flow_ledger", "tax_lots", "tax_lines",
-    "tax_run_summaries", "tax_unmatched_disposals", "derivative_lines", "derivative_run_summaries",
+    "tax_run_summaries", "tax_unmatched_disposals", "tax_event_valuation_evidence", "historical_price_origins",
+    "derivative_lines", "derivative_run_summaries",
 )
 CHANGE_SYSTEM_PROMPT = (
     "Du bereitest ausschliesslich Korrekturvorschlaege fuer die ausgewaehlten Zeilen vor. "

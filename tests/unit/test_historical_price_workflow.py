@@ -28,6 +28,7 @@ from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.historical_prices import HistoricalPriceService
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.request_limits import RequestLimiter
+from steuerreport_v2.domain.tax_valuation import read_tax_valuation
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 
 
@@ -1076,7 +1077,7 @@ def test_import_original_reader_rejects_missing_or_corrupted_binding(workflow, m
 def test_manual_usd_price_uses_bound_fx_evidence_and_existing_fx_policy(
     workflow, base, quote, rate, expected,
 ):
-    seed(workflow)
+    [event] = seed(workflow, kind="trade")
     fx_original = b"synthetic documented FX evidence"
     request = manual_price_request(
         workflow,
@@ -1122,7 +1123,22 @@ def test_manual_usd_price_uses_bound_fx_evidence_and_existing_fx_policy(
         BASE + f"/previews/{preview['id']}/apply", json=approval(preview),
     ))
     assert applied["applied"] is True
-    assert workflow.store.list_price_points()[0].price_eur == Decimal(expected)
+    [point] = workflow.store.list_price_points()
+    assert point.price_eur == Decimal(expected)
+    result = read_tax_valuation(workflow.store, event.event_id).model_dump(mode="json")
+    assert result["status"] == "recorded"
+    [valuation] = result["entries"]
+    assert valuation["price_id"] == point.price_id
+    assert valuation["price_origin"] == "import_snapshot"
+    assert Decimal(valuation["unit_price_eur"]) == Decimal(expected)
+    assert valuation["price_original_currency"] == "USD"
+    assert Decimal(valuation["price_original_value"]) == Decimal("100")
+    assert Decimal(valuation["fx_rate_to_eur"]) == Decimal(expected) / Decimal("100")
+    assert valuation["fx_source"] == "Synthetic FX source"
+    assert valuation["fx_date"] == "2024-05-31"
+    assert valuation["price_observed_at"] is None
+    assert valuation["import_preview_id"] == preview["id"]
+    assert set(valuation["source_sha256"]) == hashes
     assert not workflow.calls
 
 

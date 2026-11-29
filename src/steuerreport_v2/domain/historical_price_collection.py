@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from steuerreport_v2.contracts.prices import PricePointCreate
+from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.domain.request_limits import RequestLimitError
 from steuerreport_v2.domain.historical_fx import select_fx_reference
 from steuerreport_v2.importers.source_history_importer import canonical_json
@@ -148,6 +149,8 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                 fx_series[key] = linked[-1]
             entry = fx_series[key]
             content = service._path("evidence", entry["sha256"] + ".body").read_bytes()
+            if hashlib.sha256(content).hexdigest() != entry["sha256"]:
+                fail("historical_price_evidence_changed")
             payload = json.loads(content, parse_float=Decimal)
             try:
                 rate, fx_day = historical_fx(payload, day, positive, fail)
@@ -167,6 +170,11 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                     arithmetic.prec = 60
                     eur = positive((usd * rate).quantize(Decimal("0.000000000000000001")))
                 attempt.update(status="fetched", reason=None)
+                row["valuation_origin"] = TaxPriceOrigin(
+                    price_observed_at=instant, price_original_currency="USD", price_original_value=usd,
+                    fx_rate_to_eur=rate, fx_source="ECB via Frankfurter", fx_date=fx_day,
+                    source_sha256=list(dict.fromkeys([*(item["sha256"] for item in linked), fx_sha])),
+                ).model_dump(mode="json")
                 finish(row, eur, instant, fx_day, linked, fx_sha, provider_id, search)
                 return True
             except Exception as error:
