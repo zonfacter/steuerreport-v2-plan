@@ -380,6 +380,18 @@ def test_restore_requires_repository_digest_for_compose_activation() -> None:
     }) == "ghcr.io/example/app@sha256:" + "a" * 64
 
 
+def test_compose_override_escapes_literal_dollars_in_mapped_paths() -> None:
+    rendered = ops._compose_override(
+        "ghcr.io/example/steuerreport@sha256:" + "a" * 64,
+        [{"id": "m000", "target": "/state$archive", "read_only": False}],
+        ["sr-restore-run-001-000"],
+        {"STEUERREPORT_V2_DB": "/state$archive/data/ledger${copy}$$.duckdb"},
+    )
+
+    assert 'target: "/state$$archive"' in rendered
+    assert 'STEUERREPORT_V2_DB: "/state$$archive/data/ledger$${copy}$$$$.duckdb"' in rendered
+
+
 def test_restore_cleanup_failure_is_not_reported_as_success(monkeypatch: pytest.MonkeyPatch) -> None:
     def inspect_failure(*_: object) -> str:
         raise ops.OpsError("docker_inspect_failed")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docker-Backup lehnt als Unterverzeichnis eingebundene Volumes ab,
+  bevor es ein Archiv anlegt. Wiederhergestellte Compose-Pfade
+  behalten literale Dollarzeichen in Mount-Zielen und Anwendungspfaden.
+
 - Der gebundene Abschlussstand erfasst auf Wunsch auch 2026. Ein laufendes
   Steuerjahr bleibt für die Vorschau verfügbar. Native Solana-Nachweise
   müssen die zugehörige Buchungsgruppe vollständig abdecken. Referenzierte

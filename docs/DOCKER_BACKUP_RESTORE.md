@@ -25,7 +25,10 @@ Produktivcontainer und fuehrt keine Steuerberechnung aus.
   Schreibzugriffe ausserhalb von Docker pausiert sind. Unbekannte
   `STEUERREPORT_*_PATH/FILE/ROOT/DIR`-Variablen, nicht persistente konfigurierte
   Pfade, Symlinks, Spezialdateien und ueberlappende Mounts blockieren die
-  Sicherung.
+  Sicherung. Ein mit `volume-subpath` eingebundenes Volume wird vor dem
+  Backup abgelehnt, weil der Operator nur ganze Volumes archiviert.
+  Auch über `--volumes-from` geerbte Mounts werden abgelehnt, da
+  Docker deren Subpath-Option dort nicht ausweist.
 
 Die Befehle unten sind ein Runbook, kein Nachweis einer bereits ausgefuehrten
 Sicherung oder Wiederherstellung. `CONTAINER` und die Grenzwerte sind vor Ort
@@ -175,6 +178,8 @@ Die dauerhafte Datenwiederherstellung erzeugt ausschliesslich neue Volumes,
 prueft Dateien, Datenbankschema, Tabellenanzahl und Vault und schreibt ein
 Compose-Override mit einer unveraenderlichen Image-Repository-Digestreferenz.
 Sie aktiviert den Dienst nicht und aendert keine bestehenden Volumes.
+Dollarzeichen in Mount-Zielen und Anwendungspfaden werden so maskiert,
+dass Docker Compose sie als Teil des Originalpfads uebernimmt.
 
 ```sh
 python3 scripts/docker_state_v2.py restore \

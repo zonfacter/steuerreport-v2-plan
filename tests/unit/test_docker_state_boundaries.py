@@ -133,6 +133,53 @@ def _backup(payload: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> P
     return directory
 
 
+@pytest.mark.parametrize(("host_config", "reason"), [
+    ({"Mounts": [{"Type": "volume", "VolumeOptions": {"Subpath": "nested"}}]},
+     "volume_mount_subpath_unsupported"),
+    ({"Mounts": [{"Type": "volume", "VolumeOptions": []}]}, "persistent_mount_options_invalid"),
+    ({"VolumesFrom": ["synthetic-source"]}, "inherited_volume_mounts_unsupported"),
+])
+def test_backup_refuses_unsupported_source_mount_before_creating_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_config: dict, reason: str,
+) -> None:
+    details = {
+        "Mounts": [{"Type": "volume", "Name": "synthetic-volume", "Destination": "/state", "RW": True}],
+        "HostConfig": host_config,
+    }
+    monkeypatch.setattr(ops, "_inspect", lambda kind, name: details)
+    output = tmp_path / "backup"
+
+    with pytest.raises(ops.OpsError, match=f"^{reason}$"):
+        ops.backup(argparse.Namespace(container="synthetic", output_dir=str(output),
+                                     confirm_source_stopped=True, confirm_external_paths_quiesced=True))
+
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("declared_options", [None, [
+    {"Type": "volume", "Source": "synthetic-volume", "Target": "/state",
+     "VolumeOptions": {"Subpath": "", "NoCopy": True}},
+]])
+def test_default_source_mounts_keep_exact_helper_scope(tmp_path: Path, declared_options: list | None) -> None:
+    source = {
+        "Mounts": [
+            {"Type": "volume", "Name": "synthetic-volume", "Destination": "/state", "RW": True},
+            {"Type": "bind", "Source": str(tmp_path), "Destination": "/imports", "RW": False,
+             "Propagation": "rprivate", "Mode": "ro,consistent"},
+            {"Type": "tmpfs", "Destination": "/tmp"},
+        ],
+        "HostConfig": {"Mounts": declared_options},
+    }
+
+    mounts = ops._mounts(source)
+
+    assert [(row["target"], row["read_only"]) for row in mounts] == [("/state", False), ("/imports", True)]
+    assert ops._helper_mount_args(mounts) == [
+        "--mount", "type=volume,src=synthetic-volume,dst=/backup-input/m000,readonly",
+        "--mount", f"type=bind,src={tmp_path},dst=/backup-input/m001,readonly",
+    ]
+
+
 @pytest.mark.parametrize("form", ["parent_traversal", "home_expansion"])
 def test_inventory_rejects_effective_profile_path_outside_mount(
     state: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form: str,
