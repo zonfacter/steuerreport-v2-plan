@@ -616,6 +616,11 @@ class WalletFifoParallelRunService:
         return as_of
 
     def _input_fingerprint(self, as_of: datetime) -> WalletFifoRunInputFingerprint:
+        from steuerreport_v2.domain.helium_fifo import (
+            HELIUM_FIFO_RUN_BINDING_KEY,
+            helium_fifo_input_binding,
+        )
+
         cutoff = as_of.replace(tzinfo=None)
         with self.store.connect() as con:
             schema_version = str(
@@ -728,13 +733,17 @@ class WalletFifoParallelRunService:
                     """
                     select key, value_json
                     from admin_settings
-                    where key not in ('tax.fee_accounting_binding', 'updates.settings.v1', 'updates.cache.v1')
+                    where key not in ('tax.fee_accounting_binding', 'updates.settings.v1', 'updates.cache.v1', ?)
                     order by key
                     """,
+                    [HELIUM_FIFO_RUN_BINDING_KEY],
                 ),
             }
         from steuerreport_v2.domain.token_conversion import config_binding
         component_sha256["token_conversion_config"] = config_binding()
+        helium_binding = helium_fifo_input_binding()
+        if helium_binding is not None:
+            component_sha256["helium_fifo_proofs"] = helium_binding
         payload = {
             "as_of": as_of.isoformat(),
             "schema_version": schema_version,

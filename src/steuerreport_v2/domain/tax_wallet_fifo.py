@@ -20,6 +20,11 @@ from uuid import uuid4
 
 import httpx
 from steuerreport_v2.domain.external_http import managed_client
+from steuerreport_v2.domain.helium_fifo import (
+    HeliumFifoPosition,
+    helium_fifo_input_binding,
+    load_helium_fifo_positions,
+)
 
 from steuerreport_v2.contracts.events import CanonicalEvent
 from steuerreport_v2.contracts.moonpay_receipts import MoonpayReceiptItem
@@ -293,7 +298,8 @@ class WalletFifoPreviewService:
         tuple[str, str, tuple[object, ...]], tuple[float, WalletFifoPreviewReport]
     ] = {}
     _PROVENANCE_CLOSURE_CACHE: dict[
-        tuple[str, int, int, tuple[int, int] | None], tuple[float, WalletFifoYearProvenanceClosureReport]
+        tuple[str, int, int, tuple[int, int] | None, str | None],
+        tuple[float, WalletFifoYearProvenanceClosureReport],
     ] = {}
     _PREVIEW_DISK_CACHE_DIRNAME = ".steuerreport_v2_cache/wallet_fifo_preview"
     DEFAULT_CEX_SENDER_OWNERSHIP_DIR = Path(
@@ -355,7 +361,9 @@ class WalletFifoPreviewService:
     ) -> None:
         self.store = store
         self.shared_preview_cache = shared_preview_cache
-        self._local_previews: dict[tuple[int | None, datetime | None], WalletFifoPreviewReport] = {}
+        self._local_previews: dict[
+            tuple[int | None, datetime | None, str | None], WalletFifoPreviewReport
+        ] = {}
         if not shared_preview_cache:
             self._PREVIEW_CACHE = {}
             self._PROVENANCE_CLOSURE_CACHE = {}
@@ -413,7 +421,7 @@ class WalletFifoPreviewService:
     ) -> WalletFifoPreviewReport:
         normalized_as_of = self._normalize_as_of(as_of)
         if not self.shared_preview_cache:
-            key = (year, normalized_as_of)
+            key = (year, normalized_as_of, helium_fifo_input_binding())
             if key not in self._local_previews:
                 self._local_previews[key] = self._build_preview(year, as_of=normalized_as_of)
             return self._local_previews[key].model_copy(deep=True)
@@ -673,7 +681,10 @@ class WalletFifoPreviewService:
             fingerprint.append((str(path), True, stat.st_size, stat.st_mtime_ns,
                                 hashlib.sha256(path.read_bytes()).hexdigest()))
         from steuerreport_v2.domain.token_conversion import config_binding
-        return tuple(fingerprint) + (("token_conversion_inputs", config_binding()),)
+        return tuple(fingerprint) + (
+            ("token_conversion_inputs", config_binding()),
+            ("helium_fifo_inputs", helium_fifo_input_binding()),
+        )
 
     def _preview_disk_cache_path(
         self, cache_key: tuple[str, str, tuple[object, ...]]
@@ -892,12 +903,14 @@ class WalletFifoPreviewService:
         as_of: datetime | None = None,
         received_asset_first: bool = False,
         split_swap_values: bool = False,
+        helium_positions: tuple[HeliumFifoPosition, ...] | None = None,
     ) -> WalletFifoReplayState:
         """Replay wallet lots under the requested swap valuation scenario."""
         normalized_as_of = self._normalize_as_of(as_of)
-        events = self._events_with_source_timezone_utc(
-            self.store.list_canonical_events()
-        )
+        canonical_events = self.store.list_canonical_events()
+        if helium_positions is None:
+            helium_positions = load_helium_fifo_positions(self.store, canonical_events)
+        events = self._events_with_source_timezone_utc(canonical_events)
         if normalized_as_of is not None:
             events = [
                 event
@@ -941,16 +954,26 @@ class WalletFifoPreviewService:
             for anchor in redenomination_anchors.values()
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
+        helium_escrow_anchors = self._helium_position_escrow_anchors(events, helium_positions)
+        helium_event_ids = {
+            event_id for anchor in helium_escrow_anchors.values()
+            for event_id in (anchor.source_event_id, anchor.target_event_id)
+        }
+        if helium_event_ids.intersection(mapped_service_swap_event_ids):
+            raise ValueError("helium_fifo_position_conflicting_service_swap")
+        if helium_event_ids.intersection(redenomination_by_event_id):
+            raise ValueError("helium_fifo_position_conflicting_conversion")
         defi_position_anchors = self._solana_defi_position_principal_anchors(events)
         defi_position_by_event_id = {
             event_id: anchor
             for anchor in defi_position_anchors.values()
+            if not helium_event_ids.intersection((anchor.source_event_id, anchor.target_event_id))
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
         program_escrow_anchors = self._solana_program_escrow_anchors(events)
         program_escrow_by_event_id = {
             event_id: anchor
-            for anchor in program_escrow_anchors.values()
+            for anchor in (*program_escrow_anchors.values(), *helium_escrow_anchors.values())
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
         program_escrow_fee_mirror_event_ids = (
@@ -1102,6 +1125,15 @@ class WalletFifoPreviewService:
                     transfers.append(moved)
                     tax_lines.extend(fee_lines)
                     unmatched.extend(missing)
+                    if event.event_id in helium_event_ids:
+                        target = (program_escrow_anchor.target_pool_id, program_escrow_anchor.asset)
+                        lots_by_pool_asset[target] = deque(sorted(
+                            lots_by_pool_asset[target],
+                            key=lambda lot: (
+                                self._as_utc(lot.acquired_at), lot.source_event_id,
+                                lot.origin_lot_id or lot.lot_id,
+                            ),
+                        ))
                 processed_transfer_event_ids.add(event.event_id)
                 continue
             cross_cex_anchor = cross_cex_by_event_id.get(event.event_id)
@@ -2455,6 +2487,33 @@ class WalletFifoPreviewService:
             source_event_id=source_event.event_id,
             target_event_id=target_event.event_id,
         ), missing
+
+    def _helium_position_escrow_anchors(
+        self,
+        events: list[CanonicalEvent],
+        positions: tuple[HeliumFifoPosition, ...],
+    ) -> dict[str, _SolanaProgramEscrowAnchor]:
+        if not positions:
+            return {}
+        events_by_id = {event.event_id: event for event in events}
+        anchors = {}
+        for position in positions:
+            deposit = events_by_id.get(position.deposit_event_id)
+            if deposit is None:
+                continue
+            pool = self._pool_id(deposit)
+            anchors[position.withdrawal_event_id] = _SolanaProgramEscrowAnchor(
+                source_event_id=position.deposit_event_id,
+                target_event_id=position.withdrawal_event_id,
+                source_pool_id=pool,
+                escrow_pool_id=f"solana_program_escrow:{position.deposit_event_id}",
+                target_pool_id=pool,
+                asset=position.asset,
+                gross_quantity=position.quantity,
+                return_quantity=position.quantity,
+                fee_quantity=Decimal("0"),
+            )
+        return anchors
 
     def _solana_program_escrow_anchors(
         self,
@@ -5549,7 +5608,10 @@ class WalletFifoPreviewService:
             artifact_revision = (artifact_stat.st_mtime_ns, artifact_stat.st_size)
         except OSError:
             artifact_revision = None
-        cache_key = (str(self.store.path), year, normalized_limit, artifact_revision)
+        cache_key = (
+            str(self.store.path), year, normalized_limit, artifact_revision,
+            helium_fifo_input_binding(),
+        )
         solana_classifications = self._native_solana_provenance_rows(solana_artifact, year)
         # Recheck the separately stored RPC originals even when the manifest is unchanged.
         cache_allowed = not any(row.rpc_original_sha256 for row in solana_classifications.values())

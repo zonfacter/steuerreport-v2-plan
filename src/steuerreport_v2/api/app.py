@@ -5229,6 +5229,12 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                             "Die Eingaben haben sich waehrend der Erzeugung geaendert. Der Pruefstand wurde nicht als aktuell bestaetigt.",
                             409,
                         )
+                    if str(exc) == "helium_fifo_recalculation_required":
+                        return action_error(
+                            "helium_fifo_recalculation_required",
+                            "Helium-Staking-Nachweise vervollstaendigen und den Steuerlauf neu berechnen.",
+                            409,
+                        )
                     raise
                 except OSError:
                     return action_error(

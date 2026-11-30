@@ -32,6 +32,7 @@ from steuerreport_v2.domain.derivative_cash import (
     BITGET_DERIVATIVE_ACTIONS, BITGET_NEUTRAL_ACTIONS, bitget_financial_row,
     derivative_cash, derivative_raw_rows,
 )
+from steuerreport_v2.domain.filing_binding import helium_fifo_tax_run_status
 from steuerreport_v2.domain.jupiter import JupiterTokenService
 from steuerreport_v2.domain.pionex_reconciliation import (
     PionexHntReconciliationService,
@@ -55,6 +56,23 @@ class ReviewService:
 
     def gate(self, price_coverage: PriceCoverageReport | None = None) -> ReviewGate:
         issues: list[ReviewIssue] = []
+        helium_status = helium_fifo_tax_run_status(self.store)
+        if helium_status == "stale":
+            issues.append(ReviewIssue(
+                code="helium_fifo_recalculation_required",
+                severity="high",
+                scope="helium_fifo:calculation",
+                blocks_export=True,
+                message="Die Helium-Staking-Nachweise sind unvollstaendig oder der Steuerlauf ist nicht an die aktuellen Nachweise gebunden. Originale pruefen und danach neu berechnen.",
+            ))
+        elif helium_status == "funding_incomplete":
+            issues.append(ReviewIssue(
+                code="helium_fifo_source_inventory_incomplete",
+                severity="high",
+                scope="helium_fifo:calculation",
+                blocks_export=True,
+                message="Fuer eine belegte Helium-Staking-Position fehlt urspruenglicher FIFO-Quellbestand. Anschaffung und Kostenbasis pruefen, da der Fehlbestand spaetere Steuerjahre beeinflussen kann.",
+            ))
         from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
         from steuerreport_v2.domain.historical_prices import HistoricalPriceService
         identity_problems = AssetIdentityIndex(self.store).problems_for_mappings(

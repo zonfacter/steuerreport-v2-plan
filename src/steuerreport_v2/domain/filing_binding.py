@@ -7,9 +7,10 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.helium_fifo import HELIUM_FIFO_CONFIG_INPUTS, HELIUM_FIFO_RUN_BINDING_KEY
 
 
 BINDING_VERSION = "filing_state_binding_v1"
@@ -91,12 +92,55 @@ def current_filing_binding(store: DuckDbStore) -> tuple[str, str | None]:
     # Archiv-/Downloadmetadaten aendern keine Berechnung. Fachliche Inputs,
     # Entscheidungen, Ergebnisse und Software-/Konfigurationsdateien bleiben gebunden.
     from steuerreport_v2.domain.ai_changes import _fingerprint
+    from steuerreport_v2.domain.helium_fifo import helium_fifo_input_binding
 
     with store.connect() as con:
-        digest = _fingerprint(con, excluded_tables=ARCHIVE_TABLES,
-                              excluded_admin_prefixes=(EXPORT_BINDING_PREFIX, "history.job."))
+        digest = _fingerprint(
+            con,
+            excluded_tables=ARCHIVE_TABLES,
+            excluded_admin_prefixes=(EXPORT_BINDING_PREFIX, "history.job."),
+            excluded_config_inputs=HELIUM_FIFO_CONFIG_INPUTS,
+        )
         row = con.execute("select run_id from tax_run_summaries order by created_at desc limit 1").fetchone()
-    return _bind_solana_provenance_files(digest), str(row[0]) if row else None
+    digest = _bind_solana_provenance_files(digest)
+    helium_binding = helium_fifo_input_binding()
+    if helium_binding is not None:
+        digest = hashlib.sha256(
+            bytes.fromhex(digest) + b"helium_fifo_v1\0" + bytes.fromhex(helium_binding)
+        ).hexdigest()
+    return digest, str(row[0]) if row else None
+
+
+def helium_fifo_tax_run_status(
+    store: DuckDbStore, *, expected_run_id: str | None = None
+) -> Literal["current", "stale", "funding_incomplete"]:
+    from steuerreport_v2.domain.helium_fifo import helium_fifo_input_state
+
+    binding, complete = helium_fifo_input_state()
+    if not complete:
+        return "stale"
+    with store.connect() as con:
+        run_id, marker_json = con.execute(
+            """select
+                (select run_id from tax_run_summaries order by created_at desc limit 1),
+                (select value_json from admin_settings where key = ?)""",
+            [HELIUM_FIFO_RUN_BINDING_KEY],
+        ).fetchone()
+    if marker_json is None:
+        return "current" if binding is None else "stale"
+    if run_id is None or (expected_run_id is not None and str(run_id) != expected_run_id):
+        return "stale"
+    try:
+        marker = json.loads(marker_json)
+    except (TypeError, ValueError):
+        return "stale"
+    expected_marker = {"input_binding_sha256": binding, "run_id": str(run_id)}
+    if marker == expected_marker:
+        return "current"
+    if isinstance(marker, dict) and marker.get("funding_complete") is False:
+        if marker == {**expected_marker, "funding_complete": False}:
+            return "funding_incomplete"
+    return "stale"
 
 
 def snapshot_binding_status(store: DuckDbStore, report: object | None) -> str:
@@ -107,5 +151,7 @@ def snapshot_binding_status(store: DuckDbStore, report: object | None) -> str:
         return "unbound"
     current, run_id = current_filing_binding(store)
     if current != digest or run_id != getattr(report, "latest_tax_run_id", None):
+        return "stale"
+    if helium_fifo_tax_run_status(store, expected_run_id=run_id) == "stale":
         return "stale"
     return "current"

@@ -1606,11 +1606,16 @@ class TaxMethodologyService:
         expected_binding: tuple[str, str | None] | None,
         scope: TaxBmfFilingReadinessScope,
     ) -> Path:
-        from steuerreport_v2.domain.filing_binding import current_filing_binding
+        from steuerreport_v2.domain.filing_binding import (
+            current_filing_binding,
+            helium_fifo_tax_run_status,
+        )
 
         binding_before = current_filing_binding(self.store)
         if expected_binding is not None and binding_before != expected_binding:
             raise ValueError("filing_readiness_inputs_changed")
+        if helium_fifo_tax_run_status(self.store, expected_run_id=binding_before[1]) == "stale":
+            raise ValueError("helium_fifo_recalculation_required")
         report = self.bmf_filing_readiness(scope=scope)
         report_binding = (
             report.input_binding_sha256,

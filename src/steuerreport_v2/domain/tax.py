@@ -38,6 +38,12 @@ from steuerreport_v2.domain.fifo_methods import (
     WALLET_DEPOT_FIFO_SCOPE,
     active_fifo_scope,
 )
+from steuerreport_v2.domain.helium_fifo import (
+    HELIUM_FIFO_RUN_BINDING_KEY,
+    HeliumFifoPosition,
+    helium_fifo_input_binding,
+    load_helium_fifo_positions,
+)
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
 from steuerreport_v2.domain.tax_time import private_disposal_tax_free_at, reporting_time
 from steuerreport_v2.domain.tax_valuation import TaxValuationRecorder, unit_value
@@ -155,11 +161,22 @@ class TaxService:
         ]
 
     def _rebuild_global_fifo(self) -> TaxRunResult:
+        helium_binding = helium_fifo_input_binding()
+        events = self.store.list_canonical_events()
+        helium_positions = load_helium_fifo_positions(self.store, events, expected_binding=helium_binding)
         fee_binding = self.fee_input_binding()
-        result = self.preview_global_fifo(split_swap_values=True)
+        result = self._preview_global_fifo(events, helium_positions, split_swap_values=True)
+        helium_event_ids = {
+            event_id for position in helium_positions
+            for event_id in (position.deposit_event_id, position.withdrawal_event_id)
+        }
         self._replace_tax_tables(
             result.lots, result.tax_lines, result.unmatched, fee_binding=fee_binding,
             swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
+            helium_binding=helium_binding,
+            helium_funding_complete=not any(
+                unmatched.source_event_id in helium_event_ids for unmatched in result.unmatched
+            ),
         )
         return result
 
@@ -170,6 +187,20 @@ class TaxService:
         split_swap_values: bool = False,
     ) -> TaxRunResult:
         """Calculate global FIFO in memory without replacing productive tax tables."""
+        events = self.store.list_canonical_events()
+        return self._preview_global_fifo(
+            events, load_helium_fifo_positions(self.store, events),
+            received_asset_first=received_asset_first, split_swap_values=split_swap_values,
+        )
+
+    def _preview_global_fifo(
+        self,
+        events: list[CanonicalEvent],
+        helium_positions: tuple[HeliumFifoPosition, ...],
+        *,
+        received_asset_first: bool = False,
+        split_swap_values: bool = False,
+    ) -> TaxRunResult:
         lots_by_asset: defaultdict[str, deque[TaxLot]] = defaultdict(deque)
         all_lots: list[TaxLot] = []
         tax_lines: list[TaxLine] = []
@@ -178,7 +209,9 @@ class TaxService:
             MoonpayReceiptService(self.store).ready_cost_basis_by_event()
         )
 
-        events = self.store.list_canonical_events()
+        helium_deposits = {position.deposit_event_id: position for position in helium_positions}
+        helium_withdrawals = {position.withdrawal_event_id: position for position in helium_positions}
+        locked_helium_lots: dict[str, list[TaxLot]] = {}
         from steuerreport_v2.domain.token_conversion import TokenConversionService, carry_conversion_lots
         conversions = {event_id: item for item in TokenConversionService(self.store).report(events)["ready"]
                        for event_id in (item.source.event_id, item.target.event_id)}
@@ -186,7 +219,15 @@ class TaxService:
         clawback_reward_event_ids = locked_redemption_clawback_reward_event_ids(
             self.store, events
         )
-        for operation in self._rebuild_operations(events):
+        operations = self._rebuild_operations(events)
+        if helium_positions:
+            helium_event_ids = helium_deposits.keys() | helium_withdrawals.keys()
+            canonical_operation_ids = {
+                operation.event_id for operation in operations if isinstance(operation, CanonicalEvent)
+            }
+            if helium_event_ids & conversions.keys() or not helium_event_ids <= canonical_operation_ids:
+                raise ValueError("Helium-FIFO: Sperre oder Rueckgabe hat eine andere aktive Zuordnung.")
+        for operation in operations:
             if isinstance(operation, _ServiceSwapOperation):
                 created_lots, created_lines, missing = (
                     self._process_service_swap_operation(
@@ -199,6 +240,33 @@ class TaxService:
                 unmatched.extend(missing)
                 continue
             event = operation
+            deposit = helium_deposits.pop(event.event_id, None)
+            if deposit is not None:
+                wallet = deposit.wallet or event.account or event.wallet
+                funding_events = {
+                    candidate.event_id for candidate in events
+                    if wallet and wallet in (candidate.account, candidate.wallet)
+                }
+                funding_lot_ids = {
+                    lot.lot_id for lot in all_lots if lot.source_event_id in funding_events
+                }
+                reserved, missing = self._reserve_helium_lots(
+                    event, deposit.quantity, lots_by_asset[deposit.asset], all_lots, funding_lot_ids,
+                )
+                locked_helium_lots[deposit.deposit_event_id] = reserved
+                if missing is not None:
+                    unmatched.append(missing)
+                continue
+            withdrawal = helium_withdrawals.pop(event.event_id, None)
+            if withdrawal is not None:
+                reserved = locked_helium_lots.pop(withdrawal.deposit_event_id, None)
+                if reserved is None:
+                    raise ValueError("Helium-FIFO: Rueckgabe ohne zuvor verarbeitete Sperre.")
+                if reserved:
+                    lots_by_asset[withdrawal.asset] = self._restore_helium_lots(
+                        lots_by_asset[withdrawal.asset], reserved, all_lots,
+                    )
+                continue
             if event.event_id in converted_events:
                 continue
             conversion = conversions.get(event.event_id)
@@ -348,6 +416,8 @@ class TaxService:
                 lots_by_asset[event.asset].append(lot)
                 all_lots.append(lot)
 
+        if helium_deposits or helium_withdrawals or locked_helium_lots:
+            raise ValueError("Helium-FIFO: Verifizierte Sperre oder Rueckgabe fehlt im Berechnungslauf.")
         return TaxRunResult(
             lots=all_lots,
             tax_lines=tax_lines,
@@ -360,12 +430,16 @@ class TaxService:
         from steuerreport_v2.domain.wallet_fifo_persistence import wallet_fifo_tax_rows
         from steuerreport_v2.domain.wallet_fifo_runs import WalletFifoParallelRunService
 
+        helium_binding = helium_fifo_input_binding()
+        helium_positions = load_helium_fifo_positions(
+            self.store, self.store.list_canonical_events(), expected_binding=helium_binding,
+        )
         fee_binding = self.fee_input_binding()
         as_of = datetime.now(timezone.utc)
         fingerprint = WalletFifoParallelRunService(self.store).input_fingerprint(as_of)
         wallet = WalletFifoPreviewService(self.store)
         wallet.tax_service.valuation_recorder = self.valuation_recorder
-        state = wallet.replay(as_of=as_of, split_swap_values=True)
+        state = wallet.replay(as_of=as_of, split_swap_values=True, helium_positions=helium_positions)
         if state.unmatched:
             raise ValueError(
                 "Wallet-/Depot-FIFO-Rebuild abgebrochen: "
@@ -380,6 +454,7 @@ class TaxService:
             input_fingerprint_digest=fingerprint.digest,
             fee_binding=fee_binding,
             swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
+            helium_binding=helium_binding,
         )
         return TaxRunResult(
             lots=lots,
@@ -1003,6 +1078,83 @@ class TaxService:
             )
         )
 
+    def _reserve_helium_lots(
+        self,
+        event: CanonicalEvent,
+        quantity: Decimal,
+        available: deque[TaxLot],
+        all_lots: list[TaxLot],
+        funding_lot_ids: set[str],
+    ) -> tuple[list[TaxLot], TaxUnmatchedDisposal | None]:
+        reserved: list[TaxLot] = []
+        passed_lots: list[TaxLot] = []
+        remaining = quantity
+        while available and remaining > 0:
+            lot = available.popleft()
+            if (lot.origin_lot_id or lot.lot_id) not in funding_lot_ids:
+                passed_lots.append(lot)
+                continue
+            if lot.quantity_remaining <= remaining:
+                if lot.quantity_remaining > 0:
+                    reserved.append(lot)
+                    remaining -= lot.quantity_remaining
+                continue
+
+            basis = self._remaining_cost_basis(lot, remaining)
+            fragment = lot.model_copy(update={
+                "lot_id": str(uuid4()),
+                "origin_lot_id": lot.origin_lot_id or lot.lot_id,
+                "quantity_total": remaining,
+                "quantity_remaining": remaining,
+                "cost_basis_eur_total": basis,
+            })
+            lot.quantity_total -= remaining
+            lot.quantity_remaining -= remaining
+            lot.cost_basis_eur_total -= basis
+            available.appendleft(lot)
+            reserved.append(fragment)
+            all_lots.append(fragment)
+            remaining = Decimal("0")
+        available.extendleft(reversed(passed_lots))
+
+        if remaining == 0:
+            return reserved, None
+        matched = quantity - remaining
+        return reserved, TaxUnmatchedDisposal(
+            unmatched_id=str(uuid4()),
+            source_event_id=event.event_id,
+            source=event.source,
+            raw_object_id=event.raw_object_id,
+            source_ref=event.source_ref,
+            event_time=event.event_time,
+            event_type=event.event_type,
+            account=event.account,
+            asset=event.asset,
+            quantity=quantity,
+            matched_quantity=matched,
+            missing_quantity=remaining,
+            available_before=matched,
+            proceeds_total_eur=Decimal("0"),
+        )
+
+    def _restore_helium_lots(
+        self,
+        active: deque[TaxLot],
+        reserved: list[TaxLot],
+        all_lots: list[TaxLot],
+    ) -> deque[TaxLot]:
+        creation_order = {lot.lot_id: index for index, lot in enumerate(all_lots)}
+
+        def priority(lot: TaxLot) -> tuple[datetime, int, int]:
+            index = creation_order[lot.lot_id]
+            return (
+                self._normalize_datetime(lot.acquired_at),
+                creation_order.get(lot.origin_lot_id or lot.lot_id, index),
+                index,
+            )
+
+        return deque(sorted((*active, *reserved), key=priority))
+
     def _consume_fifo_without_tax_line(
         self,
         *,
@@ -1356,6 +1508,8 @@ class TaxService:
         input_fingerprint_digest: str | None = None,
         fee_binding: str | None = None,
         swap_valuation_method: str | None = None,
+        helium_binding: str | None = None,
+        helium_funding_complete: bool = True,
     ) -> None:
         created_at = datetime.now(timezone.utc)
         run_id = str(uuid4())
@@ -1611,4 +1765,20 @@ class TaxService:
                 con.execute("insert into admin_settings (key,value_json,updated_at) values (?,?,?) "
                     "on conflict(key) do update set value_json=excluded.value_json,updated_at=excluded.updated_at",
                     ["tax.fee_accounting_binding", json.dumps(fee_binding), created_at])
+            if helium_fifo_input_binding() != helium_binding:
+                raise ValueError("Helium-FIFO: Belege wurden waehrend der Berechnung geaendert.")
+            has_helium_marker = con.execute(
+                "select 1 from admin_settings where key = ?", [HELIUM_FIFO_RUN_BINDING_KEY],
+            ).fetchone()
+            if helium_binding is not None or has_helium_marker:
+                marker: dict[str, str | bool | None] = {
+                    "input_binding_sha256": helium_binding, "run_id": run_id,
+                }
+                if not helium_funding_complete:
+                    marker["funding_complete"] = False
+                con.execute(
+                    "insert into admin_settings (key,value_json,updated_at) values (?,?,?) "
+                    "on conflict(key) do update set value_json=excluded.value_json,updated_at=excluded.updated_at",
+                    [HELIUM_FIFO_RUN_BINDING_KEY, json.dumps(marker), created_at],
+                )
             con.execute("commit")

@@ -17,6 +17,7 @@ from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.contracts.review import ReviewDecisionCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.helium_fifo import HeliumFifoPosition
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.tax_wallet_fifo import (
@@ -427,6 +428,51 @@ def test_wallet_fifo_preserves_exact_defi_position_principal_lot(tmp_path):
     assert principal.quantity == Decimal("34687.714944")
     assert principal.lots_moved == 1
     assert principal.carried_cost_basis_eur == Decimal("34.687714944")
+
+
+def test_wallet_fifo_keeps_verified_helium_principal_locked_at_the_cutoff(tmp_path):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    rows = [
+        ("trade", "2", "20"),
+        ("transfer", "-2", None),
+        ("trade", "1", "30"),
+        ("trade", "-1", "50"),
+        ("transfer", "2", None),
+        ("trade", "-1", "60"),
+    ]
+    first, deposit, second, interim_sale, withdrawal, later_sale = store.add_canonical_events([
+        CanonicalEventCreate(
+            source="solana_rpc",
+            account="test-wallet",
+            event_type=kind,
+            event_time=start + timedelta(days=index),
+            asset="IOT",
+            quantity=Decimal(quantity),
+            quote_asset="EUR" if quote is not None else None,
+            quote_quantity=Decimal(quote) if quote is not None else None,
+        )
+        for index, (kind, quantity, quote) in enumerate(rows)
+    ])
+    positions = (HeliumFifoPosition(deposit.event_id, withdrawal.event_id, "IOT", Decimal("2")),)
+    service = WalletFifoPreviewService(store)
+
+    prior = service.replay(as_of=interim_sale.event_time, helium_positions=positions)
+    assert len(prior.open_lots) == 1
+    assert prior.open_lots[0].source_event_id == first.event_id
+    assert prior.open_lots[0].quantity_remaining == Decimal("2")
+    assert prior.open_lots[0].pool_id.startswith("solana_program_escrow:")
+    assert prior.tax_lines[0].acquisition_source_event_id == second.event_id
+
+    state = service.replay(helium_positions=positions)
+    assert not state.unmatched
+    assert [line.source_event_id for line in state.tax_lines] == [interim_sale.event_id, later_sale.event_id]
+    assert state.tax_lines[1].acquisition_source_event_id == first.event_id
+    assert state.tax_lines[1].acquisition_cost_eur == Decimal("10")
+    assert state.tax_lines[1].acquired_at == first.event_time
+    trace = next(trace for trace in state.transfer_traces if trace.target_event_id == withdrawal.event_id)
+    assert trace.status == "solana_program_escrow_return"
+    assert trace.carried_cost_basis_eur == Decimal("20")
 
 
 def test_wallet_fifo_preserves_aggregated_hnt_position_principal_lot(tmp_path):
