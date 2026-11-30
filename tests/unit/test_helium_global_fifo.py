@@ -142,6 +142,12 @@ def test_helium_proof_change_leaves_previous_tax_run_intact(tmp_path, monkeypatc
     changing_bindings = iter(["a" * 64, "b" * 64])
     monkeypatch.setattr(tax, "helium_fifo_input_binding", lambda: next(changing_bindings))
 
+    def load_original_proof(_store, _events, *, expected_binding):
+        assert expected_binding == "a" * 64
+        return ()
+
+    monkeypatch.setattr(tax, "load_helium_fifo_positions", load_original_proof)
+
     with pytest.raises(ValueError, match="waehrend der Berechnung geaendert"):
         service.rebuild_fifo()
 
