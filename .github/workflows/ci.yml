@@ -109,6 +109,24 @@ jobs:
           if-no-files-found: error
 
   backend:
+    needs: [fast-checks, backend-tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require fast checks and both backend groups
+        env:
+          FAST_RESULT: ${{ needs.fast-checks.result }}
+          TEST_RESULT: ${{ needs.backend-tests.result }}
+          GROUP_ONE: ${{ needs.backend-tests.outputs.group-one }}
+          GROUP_TWO: ${{ needs.backend-tests.outputs.group-two }}
+        run: |
+          test "$FAST_RESULT" = success
+          test "$TEST_RESULT" = success
+          test "$GROUP_ONE" = yes
+          test "$GROUP_TWO" = yes
+
+  fast-checks:
+    name: Fast checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -120,29 +138,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install ruff==0.15.11
-          python -m pip install pytest-xdist==3.8.0
           python -m pip install -c requirements-runtime.lock -e '.[dev]'
       - name: Lint
         run: ruff check src tests scripts
       - name: Private account defaults
         run: python scripts/check_private_data_v2.py
-      - name: Unit tests
-        env:
-          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
-        run: >-
-          pytest tests/unit -n 4 --dist loadfile -q
-          --basetemp="${RUNNER_TEMP}/steuerreport-tests"
-          -o tmp_path_retention_policy=all
-          -o tmp_path_retention_count=1
-          --junitxml=backend-unit-results.xml
-      - name: Original backend test results
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: backend-unit-results
-          path: backend-unit-results.xml
-          if-no-files-found: error
-          retention-days: 30
       - name: OpenAPI contract drift
         run: python scripts/export_openapi_v2.py --check
       - name: Endpoint reference drift
@@ -151,6 +151,51 @@ jobs:
         run: python scripts/generate_import_format_docs_v2.py --check
       - name: AI usage guide drift
         run: python scripts/generate_ai_usage_guide_v2.py --check
+
+  backend-tests:
+    name: backend tests (${{ matrix.shard }}/2)
+    needs: fast-checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1', '2']
+    # Each runner reports only its own successful completion to the required check.
+    outputs:
+      group-one: ${{ matrix.shard == '1' && steps.completed.outputs.ok || '' }}
+      group-two: ${{ matrix.shard == '2' && steps.completed.outputs.ok || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest-xdist==3.8.0
+          python -m pip install -c requirements-runtime.lock -e '.[dev]'
+      - name: Unit tests
+        env:
+          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
+        run: >-
+          python -m pytest -p scripts.pytest_backend_shard_v2 tests/unit
+          --backend-shard "${{ matrix.shard }}" -n 4 --dist loadfile -q
+          --basetemp="${RUNNER_TEMP}/steuerreport-tests"
+          -o tmp_path_retention_policy=all
+          -o tmp_path_retention_count=1
+          --junitxml=backend-unit-results.xml
+      - name: Backend test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-unit-results-${{ matrix.shard }}
+          path: backend-unit-results.xml
+          if-no-files-found: error
+          retention-days: 30
+      - name: Record backend group success
+        id: completed
+        run: echo ok=yes >> "$GITHUB_OUTPUT"
 
   docker-layer-proof:
     name: Docker dependency layer reuse
@@ -251,7 +296,31 @@ jobs:
           retention-days: 30
 
   frontend:
+    needs: frontend-browser
+    if: ${{ always() }}
     runs-on: ubuntu-latest
+    steps:
+      - name: Require both browser groups
+        env:
+          BROWSER_RESULT: ${{ needs.frontend-browser.result }}
+          WORKFLOWS_OK: ${{ needs.frontend-browser.outputs.workflows }}
+          VALUATION_OK: ${{ needs.frontend-browser.outputs.valuation }}
+        run: |
+          test "$BROWSER_RESULT" = success
+          test "$WORKFLOWS_OK" = yes
+          test "$VALUATION_OK" = yes
+
+  frontend-browser:
+    name: frontend browser (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both groups took about six minutes of browser execution on the baseline main run.
+        group: [workflows, valuation]
+    outputs:
+      workflows: ${{ matrix.group == 'workflows' && steps.completed.outputs.ok || '' }}
+      valuation: ${{ matrix.group == 'valuation' && steps.completed.outputs.ok || '' }}
     defaults:
       run:
         working-directory: frontend
@@ -264,18 +333,21 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         run: npm ci
-      - name: Build frontend
-        run: npm run build
       - name: Dashboard valuation state checks
+        if: matrix.group == 'workflows'
         run: node tests/run-dashboard-tests.mjs
       - name: URL state and exact amount checks
+        if: matrix.group == 'workflows'
         working-directory: .
         run: |
           node scripts/check_workspace_state_v2.cjs
           TZ=Europe/Berlin node scripts/check_workspace_state_v2.cjs
       - name: Filing audit response and bounded read checks
+        if: matrix.group == 'workflows'
         working-directory: .
         run: node scripts/check_filing_audit_panel_v2.cjs
+      - name: Build frontend
+        run: npm run build
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -284,93 +356,119 @@ jobs:
           python -m pip install playwright==1.64.1
           python -m playwright install --with-deps chromium
       - name: Dashboard history navigation with synthetic data
+        if: matrix.group == 'workflows'
         run: |
           export PLAYWRIGHT_CORE="$(python -c 'from pathlib import Path; import playwright; print(Path(playwright.__file__).parent / "driver/package/index.mjs")')"
           export CHROMIUM_EXECUTABLE="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           node --test tests/dashboard-navigation.browser.mjs
       - name: Guided UX browser checks with synthetic data
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_ux_browser_v2.py
       - name: Manual correction routing and stale revision with synthetic data
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_issue17_manual_patch_browser_v2.py
       - name: Native MEXC file wizard with controlled synthetic responses
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_mexc_import_browser_v2.py --output "${RUNNER_TEMP}/mexc-import-browser"
-      - name: Install backend for isolated review browser regression
+      - name: Install backend for isolated browser checks
         working-directory: .
         run: python -m pip install -c requirements-runtime.lock -e '.[dev]'
       - name: MEXC file wizard against real isolated import backend
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_mexc_import_backend_browser_v2.py --output "${RUNNER_TEMP}/mexc-backend-browser"
       - name: Review context browser checks against actual isolated backend
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_review_backend_browser_v2.py
       - name: Lot-origin details with isolated backend and synthetic companion data
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_lot_origin_browser_v2.py --output "${RUNNER_TEMP}/lot-origin-browser"
       - name: Protected wallet setup against actual isolated backend
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_wallet_setup_browser_v2.py
       - name: Source history workflow with controlled provider responses
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_history_import_browser_v2.py
       - name: Source history approval against actual isolated backend
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_history_backend_browser_v2.py
       - name: History provider selection and detail fetch ETA with synthetic data
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_history_provider_eta_browser_v2.py --output "${RUNNER_TEMP}/history-provider-eta-browser"
       - name: Solana rate settings against isolated local coordinator
+        if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_solana_limits_browser_v2.py --output "${RUNNER_TEMP}/solana-limits-browser"
       - name: Historical EUR prices against isolated backend and mock providers
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_historical_prices_browser_v2.py --output "${RUNNER_TEMP}/historical-prices-browser"
       - name: Recent historical previews with controlled responses
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_recent_browser_v2.py --output var/price-recent-browser
       - name: Import price originals with controlled responses
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_import_evidence_browser_v2.py --output var/price-import-evidence-browser
       - name: Human price admission with controlled responses
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_admission_browser_v2.py --output var/price-admission-browser
       - name: Human price admission on actual insecure HTTP origin
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_admission_http_browser_v2.py --output var/price-admission-http-browser
       - name: Human price admission against isolated real backend
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_admission_native_browser_v2.py --output var/price-admission-native-browser
       - name: Current price job status with controlled responses
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_current_price_status_browser_v2.py --output var/current-price-status-browser
       - name: Price checkpoint status against isolated backend
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_checkpoint_backend_browser_v2.py --output var/price-checkpoint-backend-browser
       - name: Price time evidence with controlled synthetic assessments
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_time_evidence_browser_v2.py --output var/price-time-evidence-browser
       - name: Price time evidence against isolated backend
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_time_backend_browser_v2.py --output var/price-time-backend-browser
       - name: Archived valuation workflow and mixed-policy guard in actual app
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_price_time_archive_browser_v2.py --output var/price-time-archive-browser
       - name: Filing aggregate comparison with controlled responses
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_filing_comparison_browser_v2.py --output "${RUNNER_TEMP}/filing-comparison-browser"
       - name: Update settings, selection and clipboard with controlled responses
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_updates_browser_v2.py --output "${RUNNER_TEMP}/updates-browser"
       - name: Update cooldown, persistence and pinned handoff against isolated backend
+        if: matrix.group == 'valuation'
         working-directory: .
         run: python scripts/check_updates_backend_browser_v2.py --output "${RUNNER_TEMP}/updates-backend-browser"
       - name: UX browser evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ux-browser-evidence
+          name: ux-browser-evidence-${{ matrix.group }}
           path: |
             artifacts/ux-browser/
             artifacts/ux-review-fixes/
@@ -396,3 +494,6 @@ jobs:
             ${{ runner.temp }}/mexc-import-browser/
             ${{ runner.temp }}/mexc-backend-browser/
           if-no-files-found: ignore
+      - name: Record browser group success
+        id: completed
+        run: echo ok=yes >> "$GITHUB_OUTPUT"
