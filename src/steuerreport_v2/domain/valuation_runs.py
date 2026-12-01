@@ -322,7 +322,8 @@ class DivorceValuationRunService:
             return False
         cutoff = DivorceValuationRunService._naive(report.cutoff_at)
         valuation = DivorceValuationRunService._naive(report.valuation_at)
-        if (DivorceValuationRunService._naive(report.summary.cutoff_at) != cutoff
+        if (report.summary.valuation_at is None
+                or DivorceValuationRunService._naive(report.summary.cutoff_at) != cutoff
                 or DivorceValuationRunService._naive(report.summary.valuation_at) != valuation):
             return False
         for outer, inner, expected_at in ((gates[0], gates[2], cutoff), (gates[1], gates[3], valuation)):
@@ -345,16 +346,26 @@ class DivorceValuationRunService:
         if not all(gate.price_admission_state_sha256 == current[expected_at]
                    for gate, expected_at in zip(gates, (cutoff, valuation, cutoff, valuation))):
             return False
-        if any(gate.price_admission_state_sha256 is not None for gate in gates):
-            # The bound original can remain intact while a different price is
-            # now selected. Recheck the actual read-only gate, not just receipts.
+        if report.strict_ready or any(
+            gate.strict_ready or gate.price_admission_state_sha256 is not None for gate in gates
+        ):
+            # A positive gate can outlive changed holdings or price selection,
+            # even if no human price admission was needed (for example, EUR).
             try:
                 with store.read_initialized_snapshot() as snapshot:
                     portfolio = PortfolioService(snapshot)
                     service = DivorceEqualizationService(snapshot)
-                    for archived, nested, instant in ((gates[0], gates[2], cutoff), (gates[1], gates[3], valuation)):
-                        positions = portfolio.as_of_snapshot(instant).positions
-                        fresh = service._valuation_gate(positions, instant, report.materiality_threshold_eur)
+                    stages = (
+                        (gates[0], gates[2], cutoff, report.summary.cutoff_portfolio_value_eur),
+                        (gates[1], gates[3], valuation, report.summary.valuation_portfolio_value_eur),
+                    )
+                    for archived, nested, instant, archived_total_eur in stages:
+                        current_portfolio = portfolio.as_of_snapshot(instant)
+                        if archived.strict_ready and current_portfolio.total_value_eur != archived_total_eur:
+                            return False
+                        fresh = service._valuation_gate(
+                            current_portfolio.positions, instant, report.materiality_threshold_eur,
+                        )
                         expected = fresh.model_dump(exclude={"valuation_at"})
                         if any(copy.model_dump(exclude={"valuation_at"}) != expected for copy in (archived, nested)):
                             return False

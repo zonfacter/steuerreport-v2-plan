@@ -24,6 +24,7 @@ from steuerreport_v2.contracts.imports import (
 from steuerreport_v2.contracts.parity import V1ReferenceMetric, V1ReferenceMetricCreate
 from steuerreport_v2.contracts.prices import PricePoint, PricePointCreate
 from steuerreport_v2.contracts.review import ReviewDecision, ReviewDecisionCreate
+from steuerreport_v2.domain.price_policy import as_utc
 from steuerreport_v2.paths import PROJECT_ROOT
 
 SCHEMA_VERSION = 3
@@ -1469,13 +1470,15 @@ class DuckDbStore:
     def _insert_price_points(con, payloads: list[PricePointCreate]) -> list[PricePoint]:
         if not payloads:
             return []
-        created_at = datetime.now(timezone.utc)
+        # price_ledger uses UTC-naive TIMESTAMP columns. Casting aware values
+        # in DuckDB would otherwise use the connection's timezone.
+        created_at = datetime.now(timezone.utc).replace(tzinfo=None)
         rows = [
             (
                 str(uuid4()),
                 payload.asset.upper(),
                 str(payload.price_eur),
-                payload.priced_at,
+                as_utc(payload.priced_at).replace(tzinfo=None),
                 payload.source,
                 str(payload.confidence),
                 created_at,
@@ -1512,11 +1515,11 @@ class DuckDbStore:
                 price_id=row[0],
                 asset=row[1],
                 price_eur=Decimal(row[2]),
-                priced_at=row[3],
+                priced_at=payload.priced_at,
                 source=row[4],
                 confidence=Decimal(row[5]),
             )
-            for row in rows
+            for row, payload in zip(rows, payloads, strict=True)
         ]
 
     def add_v1_reference_metric(
@@ -1716,6 +1719,7 @@ class DuckDbStore:
         }
 
     def price_point_at_or_before(self, asset: str, priced_at: datetime) -> PricePoint | None:
+        cutoff = as_utc(priced_at).replace(tzinfo=None)
         with self.connect() as con:
             row = con.execute(
                 """
@@ -1725,7 +1729,7 @@ class DuckDbStore:
                 order by priced_at desc, created_at desc, price_id desc
                 limit 1
                 """,
-                [asset.upper(), priced_at],
+                [asset.upper(), cutoff],
             ).fetchone()
         if row is None:
             return None

@@ -6,44 +6,51 @@ import json
 from types import SimpleNamespace
 from zipfile import ZipFile
 
+import pytest
 from fastapi.testclient import TestClient
 
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.moonpay_receipts import MoonpayReceiptReport
 from steuerreport_v2.contracts.prices import PricePointCreate
-from steuerreport_v2.contracts.valuation_runs import DivorceValuationRunRequest
+from steuerreport_v2.contracts.valuation_runs import DivorceValuationRunReport, DivorceValuationRunRequest
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.divorce import DivorceEqualizationService
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.valuation_runs import DivorceValuationRunService
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
 
-def test_legacy_archive_query_is_explicit_read_only_and_warned(tmp_path):
-    from steuerreport_v2.contracts.valuation_runs import DivorceValuationRunReport
-    from steuerreport_v2.domain.divorce import DivorceEqualizationService
-
-    store = DuckDbStore(tmp_path / "synthetic-archive.duckdb")
-    summary = DivorceEqualizationService(store).summary()
+def _archive_fixture(store, **summary_dates):
+    summary = DivorceEqualizationService(store).summary(**summary_dates)
     service = DivorceValuationRunService(store)
-    run_id = "valuation-synthetic-legacy"
+    run_id = "valuation-synthetic-archive"
     archive_path = service.artifact_root / run_id / "valuation_run.json"
     latest_path = service.artifact_root / "latest_valuation_gate.json"
+    strict_ready = summary.cutoff_price_gate.strict_ready and summary.valuation_price_gate.strict_ready
     report = DivorceValuationRunReport(
         run_id=run_id, generated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        status="strict_ready", strict_ready=True, cutoff_at=summary.cutoff_at,
+        status="strict_ready" if strict_ready else "blocked", strict_ready=strict_ready, cutoff_at=summary.cutoff_at,
         valuation_at=summary.valuation_at, materiality_threshold_eur=Decimal("1"),
         material_delta_threshold_eur=Decimal("0.01"), cutoff_price_gate=summary.cutoff_price_gate,
         valuation_price_gate=summary.valuation_price_gate, semantic_sha256="a" * 64,
         artifact_path=str(archive_path), latest_artifact_path=str(latest_path),
-        methodology="synthetischer historischer Lauf", summary=summary,
-    ).model_dump(mode="json")
+        methodology="synthetischer Stichtagslauf", summary=summary,
+    )
+    archive_path.parent.mkdir(parents=True)
+    return report, archive_path, latest_path
+
+
+def test_legacy_archive_query_is_explicit_read_only_and_warned(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic-archive.duckdb")
+    archive_report, archive_path, latest_path = _archive_fixture(store)
+    run_id = archive_report.run_id
+    report = archive_report.model_dump(mode="json")
     for container in (report, report["summary"]):
         for key in ("cutoff_price_gate", "valuation_price_gate"):
             container[key].pop("price_time_policy_id")
             container[key].pop("price_time_policy_version")
     original = json.dumps(report, sort_keys=True).encode()
-    archive_path.parent.mkdir(parents=True)
     archive_path.write_bytes(original)
     latest_path.write_bytes(original)
     client = TestClient(create_app(store))
@@ -56,6 +63,67 @@ def test_legacy_archive_query_is_explicit_read_only_and_warned(tmp_path):
     assert explicit["data"]["strict_ready"] is True  # Nur archivierter Status, keine Neufreigabe.
     assert explicit["data"]["cutoff_price_gate"]["price_time_policy_id"] is None
     assert explicit["warnings"][0]["code"] == "valuation_price_time_policy_stale"
+    assert archive_path.read_bytes() == latest_path.read_bytes() == original
+
+
+@pytest.mark.parametrize("change", ["unpriced_asset", "balance_amount", "selected_price"])
+def test_positive_archive_gate_without_admission_is_rechecked_read_only(tmp_path, change):
+    store = DuckDbStore(tmp_path / "synthetic-archive.duckdb")
+    euro_deposit = CanonicalEventCreate(
+        source="binance", source_ref="initial-eur", event_time=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        event_type="transfer", asset="EUR", quantity=Decimal("100"), account="Spot",
+    )
+    bitcoin_deposit = CanonicalEventCreate(
+        source="binance", source_ref="initial-btc", event_time=datetime(2025, 1, 3, tzinfo=timezone.utc),
+        event_type="transfer", asset="BTC", quantity=Decimal("1"), account="Spot",
+    )
+    store.add_canonical_events([euro_deposit, bitcoin_deposit] if change == "selected_price" else [euro_deposit])
+    BalanceLedgerBuilder(store).rebuild()
+    dates = {
+        "cutoff_at": datetime(2025, 1, 2, 12, tzinfo=timezone.utc),
+        "valuation_at": datetime(2025, 1, 4, 12, tzinfo=timezone.utc),
+    }
+    report, archive_path, latest_path = _archive_fixture(store, **dates)
+    original = report.model_dump_json().encode()
+    archive_path.write_bytes(original)
+    latest_path.write_bytes(original)
+
+    assert report.cutoff_price_gate.strict_ready
+    assert report.strict_ready is (change != "selected_price")
+    assert report.cutoff_price_gate.price_admission_state_sha256 is None
+    assert report.valuation_price_gate.price_admission_state_sha256 is None
+    client = TestClient(create_app(store))
+    endpoint = "/api/v1/divorce/valuation-runs"
+    current = client.get(f"{endpoint}/latest").json()
+    assert current["status"] == "ok" and current["data"]["run_id"] == report.run_id
+
+    if change == "selected_price":
+        store.add_price_point(PricePointCreate(
+            asset="BTC", price_eur=Decimal("20"),
+            priced_at=datetime(2025, 1, 4, 10, tzinfo=timezone.utc), source="synthetic_daily_reference",
+        ))
+    else:
+        imported = bitcoin_deposit if change == "unpriced_asset" else euro_deposit.model_copy(
+            update={"source_ref": "later-imported-eur"}
+        )
+        store.add_canonical_events([imported])
+        BalanceLedgerBuilder(store).rebuild()
+    fresh = DivorceEqualizationService(store).summary(**dates)
+    if change == "unpriced_asset":
+        assert fresh.valuation_price_gate.missing_price_count == 1
+    elif change == "balance_amount":
+        assert fresh.valuation_price_gate == report.valuation_price_gate
+        assert fresh.valuation_portfolio_value_eur == Decimal("200")
+    else:
+        assert report.valuation_price_gate.missing_price_count == 1
+        assert fresh.valuation_price_gate.unverified_price_time_count == 1
+
+    latest = client.get(f"{endpoint}/latest").json()
+    explicit = client.get(f"{endpoint}/latest?include_archived=true").json()
+    archive = client.get(f"{endpoint}/{report.run_id}").json()
+    assert latest["status"] == "warning" and latest["data"] is None
+    assert explicit["status"] == archive["status"] == "warning"
+    assert explicit["data"] == archive["data"] == current["data"]
     assert archive_path.read_bytes() == latest_path.read_bytes() == original
 
 

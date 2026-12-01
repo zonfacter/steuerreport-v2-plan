@@ -14,6 +14,7 @@ from steuerreport_v2.contracts.tax_methodology import (
     TaxBmfComplianceStatus,
     TaxBmfImplementationStatus,
 )
+from steuerreport_v2.contracts.valuation_runs import DivorceValuationRunReport
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.business_inventory import (
     BusinessRewardInventoryReviewService,
@@ -31,6 +32,7 @@ from steuerreport_v2.domain.swap_valuation_parallel import (
     CryptoSwapFifoParallelPreviewService,
 )
 from steuerreport_v2.domain.tax_time import TaxTimePolicyService
+from steuerreport_v2.domain.valuation_runs import DivorceValuationRunService
 from steuerreport_v2.domain.wallet_fifo_acceptance import (
     WalletFifoMethodAcceptanceService,
 )
@@ -100,7 +102,7 @@ class BmfComplianceMatrixService:
         ).readiness()
         active_fifo = TaxMethodologyService(self.store).active_fifo_scope()
         source_registry = self._artifact_state(self.source_registry_latest)
-        stichtag_gate = self._artifact_state(self.stichtag_gate_latest)
+        stichtag_status, stichtag_ready = self._stichtag_gate_state()
         legal_research = LegalResearchService(
             artifact_root=self.legal_research_artifact_root
         ).latest()
@@ -147,20 +149,41 @@ class BmfComplianceMatrixService:
             else "satisfied"
         )
         governance_artifacts = {
-            "wallet_fifo": wallet_fifo,
-            "source_registry": source_registry,
-            "valuation_gate": stichtag_gate,
+            "wallet_fifo": wallet_fifo["status"],
+            "source_registry": source_registry["status"],
+            "valuation_gate": stichtag_status,
         }
         available_governance_artifacts = [
             name
-            for name, state in governance_artifacts.items()
-            if state["status"] not in {"missing", "invalid"}
+            for name, status in governance_artifacts.items()
+            if status not in {"missing", "invalid"}
         ]
         evidence_access_ready = (
             counts["raw_batches_count"] > 0
             and len(available_governance_artifacts) == len(governance_artifacts)
             and time_precision.reporting_policy_applied
         )
+        stichtag_evidence_refs = [
+            "/api/v1/portfolio/as-of",
+            "/api/v1/divorce/equalization-summary",
+            "/api/v1/divorce/valuation-runs/latest",
+        ]
+        if stichtag_ready:
+            stichtag_findings = ["Das versionierte Stichtagsdossier erfuellt die aktuelle Preiszeit-Regel und ist strict_ready."]
+        elif stichtag_status == "historical_only":
+            stichtag_findings = [
+                "Das Stichtagsdossier bleibt als historischer Beleg verfuegbar. "
+                "Seine Freigabe ist nach der aktuellen Preiszeit-Regel nicht bestaetigt."
+            ]
+            stichtag_evidence_refs.append("/api/v1/divorce/valuation-runs/latest?include_archived=true")
+        elif stichtag_status == "missing":
+            stichtag_findings = ["Das versionierte Stichtagsdossier fehlt."]
+        elif stichtag_status == "invalid":
+            stichtag_findings = ["Das versionierte Stichtagsdossier ist unlesbar oder ungueltig."]
+        else:
+            stichtag_findings = [
+                "Offene Same-Day-Preise, Tokenrisiken oder referenzierte FIFO-Gates bleiben blockierend sichtbar."
+            ]
 
         requirements = [
             self._requirement(
@@ -1134,10 +1157,10 @@ class BmfComplianceMatrixService:
                 ),
                 implementation_status=(
                     "implemented"
-                    if stichtag_gate["status"] not in {"missing", "invalid"}
+                    if stichtag_status not in {"missing", "invalid"}
                     else "partial"
                 ),
-                evidence_status="satisfied" if stichtag_gate["strict_ready"] else "blocked",
+                evidence_status="satisfied" if stichtag_ready else "blocked",
                 affected_years=scope_years,
                 metrics=[
                     self._metric(
@@ -1151,25 +1174,14 @@ class BmfComplianceMatrixService:
                     self._metric(
                         "valuation_gate",
                         "Versioniertes Stichtags-Gate",
-                        stichtag_gate["status"],
+                        stichtag_status,
                         "strict_ready",
-                        "satisfied" if stichtag_gate["strict_ready"] else "blocked",
+                        "satisfied" if stichtag_ready else "blocked",
                         "Veraltete Kurse und unvollstaendige Quellen duerfen nicht still im Gesamtwert wirken.",
                     ),
                 ],
-                evidence_refs=[
-                    "/api/v1/portfolio/as-of",
-                    "/api/v1/divorce/equalization-summary",
-                    "/api/v1/divorce/valuation-runs/latest",
-                ],
-                findings=(
-                    ["Das versionierte Stichtagsdossier ist vorhanden und strict_ready."]
-                    if stichtag_gate["strict_ready"]
-                    else [
-                        f"Das versionierte Stichtagsdossier ist vorhanden, aber Status ist {stichtag_gate['status']}.",
-                        "Offene Same-Day-Preise, Tokenrisiken oder referenzierte FIFO-Gates bleiben blockierend sichtbar.",
-                    ]
-                ),
+                evidence_refs=stichtag_evidence_refs,
+                findings=stichtag_findings,
                 next_action="Preis-, Quellen- und FIFO-Findings des letzten Stichtagslaufs schliessen.",
             ),
             self._requirement(
@@ -1449,6 +1461,17 @@ class BmfComplianceMatrixService:
             findings.append("Blockiert oder nicht im Snapshot: " + ", ".join(str(year) for year in filing["blocked_years"]))
         return findings
 
+    def _stichtag_gate_state(self) -> tuple[str, bool]:
+        try:
+            report = DivorceValuationRunReport.model_validate_json(self.stichtag_gate_latest.read_bytes())
+        except FileNotFoundError:
+            return "missing", False
+        except (OSError, ValueError):
+            return "invalid", False
+        if not DivorceValuationRunService.has_current_price_time_policy(report, store=self.store):
+            return "historical_only", False
+        return report.status, report.status == "strict_ready" and report.strict_ready
+
     @staticmethod
     def _artifact_state(path: Path) -> dict[str, object]:
         if not path.exists():
@@ -1467,7 +1490,9 @@ class BmfComplianceMatrixService:
             }
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            if not isinstance(payload, dict):
+                raise ValueError("artifact_not_object")
+        except (OSError, ValueError):
             return {
                 "status": "invalid",
                 "strict_ready": False,
