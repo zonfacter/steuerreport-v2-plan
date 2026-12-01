@@ -1,15 +1,22 @@
+import importlib.util
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from scripts.import_evidence_price_package_v2 import classify_existing
 from steuerreport_v2.contracts.prices import PricePoint, PricePointCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_evidence import price_point_fingerprint
 from steuerreport_v2.domain.price_policy import as_utc
 from steuerreport_v2.domain.valuation import PriceQualityService
+
+SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts/import_evidence_price_package_v2.py"
+SCRIPT_SPEC = importlib.util.spec_from_file_location("import_evidence_price_package_v2", SCRIPT_PATH)
+assert SCRIPT_SPEC is not None and SCRIPT_SPEC.loader is not None
+PRICE_PACKAGE_SCRIPT = importlib.util.module_from_spec(SCRIPT_SPEC)
+SCRIPT_SPEC.loader.exec_module(PRICE_PACKAGE_SCRIPT)
 
 UTC_MIDNIGHT = datetime(2025, 6, 13, tzinfo=UTC)
 BERLIN_MIDNIGHT_UTC = UTC_MIDNIGHT.astimezone(ZoneInfo("Europe/Berlin"))
@@ -81,5 +88,5 @@ def test_existing_price_dedup_uses_utc_naive_database_timestamp(store_in_timezon
     point = store.add_price_point(price(UTC_NAIVE))
     for instant in (UTC_MIDNIGHT, BERLIN_MIDNIGHT_UTC, OTHER_OFFSET_MIDNIGHT_UTC, UTC_NAIVE):
         assert PriceQualityService(store)._price_point_exists(asset="HNT", priced_at=instant, source=point.source)
-        missing, matched, conflicts = classify_existing(store, [price(instant)])
+        missing, matched, conflicts = PRICE_PACKAGE_SCRIPT.classify_existing(store, [price(instant)])
         assert not missing and len(matched) == 1 and not conflicts
