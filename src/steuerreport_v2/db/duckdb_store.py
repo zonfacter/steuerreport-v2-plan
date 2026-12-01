@@ -76,6 +76,9 @@ class DuckDbStore:
         con = None
         try:
             con = duckdb.connect(str(self.path))
+            # Application TIMESTAMP columns store UTC. DuckDB otherwise uses the
+            # host timezone when binding an aware audit timestamp to those columns.
+            con.execute("SET TimeZone = 'UTC'")
             if not self._schema_ready:
                 with self._schema_lock:
                     if not self._schema_ready:
@@ -117,6 +120,7 @@ class DuckDbStore:
             if not self._schema_ready:
                 raise RuntimeError("database_store_not_initialized")
             with duckdb.connect(str(self.path), read_only=True) as con:
+                con.execute("SET TimeZone = 'UTC'")
                 con.execute("BEGIN TRANSACTION READ ONLY")
                 snapshot = _ReadSnapshotStore(self, con)
                 try:
