@@ -33,7 +33,9 @@ from steuerreport_v2.domain.divorce_service_routes import (
 )
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
 from steuerreport_v2.domain.portfolio import PortfolioService
+from steuerreport_v2.domain.price_admissions import PriceAdmissionError, PriceAdmissionService
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
+from steuerreport_v2.domain.price_time import POLICY_ID, POLICY_VERSION, assess_price_time
 from steuerreport_v2.domain.stichtag_token_valuation import (
     StichtagTokenValuationService,
 )
@@ -1226,6 +1228,32 @@ class DivorceEqualizationService:
             return age_days, "prior_day"
         return age_days, "stale"
 
+    def _selected_price_admission(self, position, valuation_at):
+        price_id = getattr(position, "price_id", None)
+        value = position.price_eur
+        if (price_id is None or not isinstance(value, Decimal) or not value.is_finite() or value <= 0
+                or position.priced_at is None or not position.price_source):
+            return None
+        cutoff = self._naive(valuation_at).replace(tzinfo=timezone.utc)
+        reference = self._naive(position.priced_at).replace(tzinfo=timezone.utc)
+        if reference > cutoff or position.price_source.strip().lower().startswith("derived:"):
+            return None
+        return PriceAdmissionService(self.store).assess_selected(
+            price_id=price_id, valuation_at=cutoff, asset=position.asset,
+            price_eur=value, price_source=position.price_source, priced_at=reference,
+        )
+
+    @classmethod
+    def _price_admission_eligible(cls, report, position, valuation_at):
+        return bool(
+            report is not None and report.status == "human_approved"
+            and report.assessment.status == "human_approved" and report.assessment.strict_eligible is True
+            and report.assessment.evidence_origin == "operator_confirmed"
+            and report.decision is not None and report.revocation is None and report.can_apply is False
+            and str(report.price_id) == str(getattr(position, "price_id", None))
+            and cls._naive(report.valuation_at) == cls._naive(valuation_at)
+        )
+
     def _valuation_gate(
         self,
         positions: list[object],
@@ -1238,6 +1266,9 @@ class DivorceEqualizationService:
         prior_day = 0
         stale = 0
         missing = 0
+        unverified_time = 0
+        accepted_time = 0
+        admission_used = False
         review = 0
         accepted_review = 0
         material = 0
@@ -1245,6 +1276,9 @@ class DivorceEqualizationService:
         accepted_assets: set[str] = set()
         evidence_refs: set[str] = set()
         valuation_date = self._local_date(valuation_at)
+        cutoff = self._naive(valuation_at).replace(tzinfo=timezone.utc)
+        admissions = PriceAdmissionService(self.store)
+        admission_state = admissions.state_fingerprint(cutoff)
         for position in positions:
             value_eur = abs(position.value_eur or Decimal("0"))
             asset = str(position.asset).upper()
@@ -1253,6 +1287,19 @@ class DivorceEqualizationService:
                 price_source=position.price_source,
                 valuation_at=valuation_at,
             )
+            time_assessment = assess_price_time(
+                asset=asset, price_source=position.price_source,
+                priced_at=position.priced_at, price_eur=position.price_eur,
+                valuation_at=valuation_at,
+            )
+            if time_assessment.status == "fixed_eur_identity" and time_assessment.strict_eligible:
+                price_status = "same_day"
+            price_admission = (
+                self._selected_price_admission(position, cutoff) if not time_assessment.strict_eligible else None
+            )
+            admitted = self._price_admission_eligible(price_admission, position, cutoff)
+            admission_used = admission_used or admitted
+            time_eligible = time_assessment.strict_eligible or admitted
             if price_status == "missing":
                 if diagnostics is None:
                     diagnostics = HistoricalPriceLookup(self.store)
@@ -1266,7 +1313,8 @@ class DivorceEqualizationService:
                     )
                     if age is not None and age > 0:
                         price_status = diagnostic_status
-            if price_status == "same_day" and value_eur < materiality_threshold_eur:
+            if (price_status == "same_day" and time_eligible
+                    and value_eur < materiality_threshold_eur):
                 continue
             material += 1
             token_assessment = self.token_valuation_service.assessment(
@@ -1289,6 +1337,11 @@ class DivorceEqualizationService:
                     evidence_refs.add(token_assessment.accepted_decision.evidence_ref)
             if price_status == "same_day":
                 same_day += 1
+                if admitted:
+                    accepted_time += 1
+                if not time_eligible:
+                    unverified_time += 1
+                    affected.add(asset)
             elif price_status == "prior_day":
                 prior_day += 1
                 affected.add(asset)
@@ -1298,7 +1351,9 @@ class DivorceEqualizationService:
             elif price_status in {"stale", "derived_event_quote"}:
                 stale += 1
                 affected.add(asset)
-        strict_ready = not any((prior_day, stale, missing, review))
+        if admissions.state_fingerprint(cutoff) != admission_state or (admission_used and admission_state is None):
+            raise PriceAdmissionError("price_admission_state_changed", http_status=409)
+        strict_ready = not any((prior_day, stale, missing, review, unverified_time))
         findings: list[str] = []
         if prior_day:
             findings.append(
@@ -1310,6 +1365,12 @@ class DivorceEqualizationService:
             )
         if missing:
             findings.append(f"{missing} materielle Positionen besitzen keinen Preis.")
+        if unverified_time:
+            findings.append(
+                f"{unverified_time} Positionen haben einen Referenzwert am selben Tag, "
+                "aber keinen gebundenen Kurs-/FX-Zeitbeleg. Gespeicherte Referenzzeit "
+                "ist keine bestaetigte Beobachtungszeit; keine strenge Wertfreigabe."
+            )
         if review:
             findings.append(
                 f"{review} materielle Tokenpositionen sind als Risikopruefung markiert."
@@ -1319,13 +1380,23 @@ class DivorceEqualizationService:
                 f"{accepted_review} materielle Risikotokenpositionen besitzen eine "
                 "stichtagsbezogene, beleggebundene Bewertungsentscheidung."
             )
+        if accepted_time:
+            findings.append(
+                f"{accepted_time} Positionen besitzen eine ausdrueckliche menschliche Preiszeit-/Methodenbestaetigung "
+                "fuer die ausgewaehlte Preis-ID und diesen Bewertungszeitpunkt; keine Jahres- oder Rechtsfreigabe."
+            )
         if strict_ready:
             findings.append(
-                "Alle materiellen Positionen besitzen einen belegten Same-Day-Preis; "
-                "offene Token-Risikoflags bestehen nicht."
+                "Alle materiellen Positionen erfuellen die aktuelle Zeitbelegpruefung; "
+                "offene Token-Risikoflags bestehen nicht. Keine rechtliche Gesamtfreigabe."
+                if material else "Keine materiellen Positionen zu pruefen; keine allgemeine Abgabefreigabe."
             )
         return DivorceValuationGate(
             valuation_at=valuation_at.replace(tzinfo=timezone.utc),
+            price_time_policy_id=POLICY_ID,
+            price_time_policy_version=POLICY_VERSION,
+            price_admission_state_sha256=admission_state,
+            accepted_price_time_count=accepted_time,
             materiality_threshold_eur=materiality_threshold_eur,
             positions_count=len(positions),
             material_positions_count=material,
@@ -1333,6 +1404,7 @@ class DivorceEqualizationService:
             prior_day_price_count=prior_day,
             stale_price_count=stale,
             missing_price_count=missing,
+            unverified_price_time_count=unverified_time,
             review_asset_count=review,
             accepted_review_asset_count=accepted_review,
             strict_ready=strict_ready,
@@ -1399,12 +1471,14 @@ class DivorceEqualizationService:
         ):
             return (
                 "valued_risk_review_accepted",
-                "Exakter Mint und Same-Day-Preis wurden fuer diesen Stichtag beleggebunden angenommen.",
+                "Stichtagsbezogene Tokenentscheidung dokumentiert; sie ersetzt keinen "
+                "Kurs-/FX-Beobachtungs- oder Veroeffentlichungsbeleg.",
             )
         if abs(value_eur) < self.DUST_VALUE_EUR:
             return (
                 "dust_under_1_eur",
-                "Unter 1 EUR; fuer Anzeige/Portfolioanalyse als Staub behandeln.",
+                "Rechnerischer Referenzwert unter 1 EUR; nur Anzeige/Portfolioanalyse, "
+                "keine bestaetigte Materialitaets- oder Wertfreigabe.",
             )
         return "valued", None
 

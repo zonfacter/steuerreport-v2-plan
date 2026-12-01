@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { externalPriceBackfillError } from "./external-price-backfill-error";
+import { newRequestId } from "./request-id";
+import { CurrentPriceRequestStatus, rememberCurrentPriceRequest, rememberHistoricalPriceRequest } from "./workspace/CurrentPriceRequestStatus";
+import type { PriceTimeAssessment } from "./workspace/PriceTimeEvidence";
+import { PriceAdmissionEvidence } from "./workspace/PriceAdmissionEvidence";
+import type { PriceAdmissionReport } from "./workspace/PriceAdmission";
+import { money as exactMoney } from "./workspace/resource";
 import { InstallationSettings, DataProviderSettings } from "./InstallationSettings";
 import { UpdateIndicator, VersionUpdates } from "./VersionUpdates";
 import { ConnectorSetupSettings } from "./ConnectorSetupSettings";
@@ -158,6 +165,9 @@ type EvidenceHealth = {
 
 type DivorceValuationGate = {
   valuation_at: string;
+  price_time_policy_id?: string | null;
+  price_time_policy_version?: number | null;
+  unverified_price_time_count?: number;
   materiality_threshold_eur: string;
   positions_count: number;
   material_positions_count: number;
@@ -185,6 +195,8 @@ type AsOfPriceGateCandidate = {
   current_price_source?: string | null;
   current_price_age_days?: number | null;
   current_price_status: string;
+  price_time?: PriceTimeAssessment | null;
+  price_admission?: PriceAdmissionReport | null;
   provider_id?: string | null;
   token_mint?: string | null;
   token_verified?: boolean | null;
@@ -206,6 +218,7 @@ type AsOfPriceGateReport = {
   requirements_count: number;
   fetchable_count: number;
   review_only_count: number;
+  time_review_count?: number;
   not_configured_count: number;
   candidates: AsOfPriceGateCandidate[];
   gate: DivorceValuationGate;
@@ -461,7 +474,7 @@ type TaxFilingSnapshotRecord = {
     derivative_pnl_eur: string;
     tax_free_private_disposals_eur: string;
     tax_free_lines_count: number;
-  };
+  } | null;
   files_count: number;
   package_download_endpoint: string;
 };
@@ -482,13 +495,15 @@ type TaxFilingSnapshotComparison = {
     filed_value_eur: string;
     current_value_eur: string;
     delta_eur: string;
+    rounded_amount_delta_eur?: string | null;
     direction: "increase" | "decrease" | "unchanged";
     changed_at_cent_precision: boolean;
     requires_review: boolean;
     explanation: string;
   }>;
-  exact_change_detected: boolean;
-  declaration_change_detected: boolean;
+  comparison_scope?: { aggregate_status: "equal" | "different" | "not_compared"; explanation: string } | null;
+  exact_change_detected: boolean | null;
+  declaration_change_detected: boolean | null;
   amendment_review_required: boolean;
   submission_confirmation_required: boolean;
   submission_timestamp_required: boolean;
@@ -1153,6 +1168,10 @@ type Snapshot = {
     adjusted_gain_loss_eur: string;
     cutoff_price_gate: DivorceValuationGate;
     valuation_price_gate: DivorceValuationGate;
+    summary?: {
+      cutoff_price_gate?: DivorceValuationGate | null;
+      valuation_price_gate?: DivorceValuationGate | null;
+    };
     fifo_checkpoints: Array<Record<string, unknown>>;
     source_registry_status: string;
     source_registry_strict_ready: boolean;
@@ -3176,6 +3195,10 @@ async function fetchApiResponse<T>(
       signal: controller.signal
     });
     if (!response.ok) {
+      if (path === "/api/v1/prices/as-of-gate/backfill" && response.status === 422) {
+        const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+        if (typeof body?.detail === "string") throw new Error(body.detail);
+      }
       throw new Error(`${path}: HTTP ${response.status}`);
     }
     const body = (await response.json()) as ApiResponse<T>;
@@ -3273,6 +3296,8 @@ function App() {
     return HELP_TOPICS.some((topic) => topic.id === requested) ? requested! : "all";
   });
   const refreshRunId = useRef(0);
+  const currentBackfillInFlight = useRef(false);
+  const historicalBackfillInFlight = useRef(false);
   const [sourceRefreshLoading, setSourceRefreshLoading] = useState(false);
   const [sourceRegistryRunLoading, setSourceRegistryRunLoading] = useState(false);
   const [walletFifoRunLoading, setWalletFifoRunLoading] = useState(false);
@@ -3380,14 +3405,16 @@ function App() {
     window.localStorage.setItem("steuerreport:selected-tax-year", selectedTaxYear);
   }, [selectedTaxYear]);
 
-  async function refresh(notifyWorkspace = true) {
+  async function refresh(notifyWorkspace = true, preserveFeedback = false) {
     if (notifyWorkspace) window.dispatchEvent(new Event("steuerreport:refresh"));
     const runId = refreshRunId.current + 1;
     refreshRunId.current = runId;
     setPageLoading(true);
     setLoading(true);
-    setError(null);
-    setNotice(null);
+    if (!preserveFeedback) {
+      setError(null);
+      setNotice(null);
+    }
     try {
       const allLoaders: Record<string, SnapshotLoader> = {
         health: { key: "health", label: "Health", load: () => getApi<Record<string, unknown>>("/api/v1/health") },
@@ -3495,7 +3522,7 @@ function App() {
             `/api/v1/divorce/equalization-summary?separation_date=${encodeURIComponent(divorceCutoffDate)}&end_asset_date=${encodeURIComponent(divorceValuationDate)}&materiality_threshold_eur=${encodeURIComponent(divorceMaterialityEur || "1")}`
           )
         },
-        divorceValuationRun: { key: "divorceValuationRun", label: "Stichtags-Dossier", load: () => getApi<Snapshot["divorceValuationRun"]>("/api/v1/divorce/valuation-runs/latest") },
+        divorceValuationRun: { key: "divorceValuationRun", label: "Stichtags-Dossier", load: () => getApi<Snapshot["divorceValuationRun"]>("/api/v1/divorce/valuation-runs/latest?include_archived=true") },
         asOfCutoffPriceGate: { key: "asOfCutoffPriceGate", label: "Trennungspreise", load: () => getApi<Snapshot["asOfCutoffPriceGate"]>(`/api/v1/prices/as-of-gate?as_of_date=${encodeURIComponent(divorceCutoffDate)}&materiality_threshold_eur=${encodeURIComponent(divorceMaterialityEur || "1")}`) },
         asOfPriceGate: { key: "asOfPriceGate", label: "Endvermoegenspreise", load: () => getApi<Snapshot["asOfPriceGate"]>(`/api/v1/prices/as-of-gate?as_of_date=${encodeURIComponent(divorceValuationDate)}&materiality_threshold_eur=${encodeURIComponent(divorceMaterialityEur || "1")}`) },
         admin: { key: "admin", label: "Admin-Status", load: () => getApi<Record<string, unknown>>("/api/v1/admin/status") },
@@ -4562,9 +4589,10 @@ function App() {
   ) {
     setAsOfPriceGateLoading(true);
     setError(null);
-    setNotice(dryRun ? "Stichtagspreise werden ohne Schreibzugriff vorgeprueft." : "Belegte Stichtagspreise werden in das Price-Ledger geschrieben.");
+    setNotice(dryRun ? "Stichtagspreise werden vorgeprueft." : "Stichtags-Preiskandidaten werden verarbeitet.");
+    let receivedResult = false;
     try {
-      const asOfPriceGateBackfill = await postApi<NonNullable<Snapshot["asOfPriceGateBackfill"]>>(
+      const response = await postApiResponse<NonNullable<Snapshot["asOfPriceGateBackfill"]>>(
         "/api/v1/prices/as-of-gate/backfill",
         {
           as_of_date: targetDate,
@@ -4576,18 +4604,25 @@ function App() {
         },
         180_000
       );
+      const asOfPriceGateBackfill = response.data;
+      receivedResult = true;
+      const resultNotice = `${dryRun ? "Preis-Preview" : "Preisimport"}: ${asOfPriceGateBackfill.attempted} geprueft, `
+        + `${asOfPriceGateBackfill.imported_prices} importiert, ${asOfPriceGateBackfill.failed} fehlgeschlagen. `
+        + response.warnings.map((warning) => warning.message).join(" ");
+      setSnapshot((current) => ({ ...current, asOfPriceGateBackfill }));
+      setNotice(resultNotice);
       const refreshed = await refreshDivorcePriceGates();
       const activeGate = targetDate === divorceCutoffDate
         ? refreshed.asOfCutoffPriceGate
         : refreshed.asOfPriceGate;
-      setSnapshot((current) => ({ ...current, asOfPriceGateBackfill }));
       setNotice(
-        `${dryRun ? "Preis-Preview" : "Preisimport"}: ${asOfPriceGateBackfill.attempted} geprueft, `
-        + `${asOfPriceGateBackfill.imported_prices} importiert, ${asOfPriceGateBackfill.failed} fehlgeschlagen. `
-        + `${activeGate?.requirements_count ?? 0} Preis-/Tokenreviews bleiben offen.`
+        resultNotice + " "
+        + (activeGate ? `${activeGate.requirements_count} Preis-/Tokenreviews bleiben offen. ` : "Prüfstand nicht verfügbar. ")
       );
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Stichtagspreis-Lauf fehlgeschlagen");
+      if (!receivedResult) setNotice(null);
+      const message = caught instanceof Error ? caught.message : "Stichtagspreis-Lauf fehlgeschlagen";
+      setError(receivedResult ? `Ergebnis erhalten, aber Aktualisierung fehlgeschlagen: ${message}` : message);
     } finally {
       setAsOfPriceGateLoading(false);
     }
@@ -4814,81 +4849,105 @@ function App() {
     }
   }
 
-  async function importV1FxCache(dbPath: string, confidence: string) {
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await postApi<Record<string, unknown>>("/api/v1/prices/import/v1-fx-cache", {
-        db_path: dbPath,
-        confidence
-      });
-      setNotice(`V1-Preiscache importiert: ${String(result.imported_prices ?? 0)} Preise`);
-      await refresh();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "V1-Preiscache konnte nicht importiert werden");
-      setLoading(false);
-    }
-  }
-
   async function backfillExternalPrices(maxRequests: string, provider: string, dryRun: boolean, assets: string) {
+    if (historicalBackfillInFlight.current) return;
+    if (!dryRun && !window.confirm("Historische Kurse extern abrufen, neue Preiszeilen speichern und die Pipeline neu berechnen? Keine Jahresfreigabe. Vor einer Wiederholung den gespeicherten Auftragsstatus prüfen. Anbieterlimits und mögliche Tarifkosten beachten.")) return;
+    historicalBackfillInFlight.current = true;
     setLoading(true);
     setError(null);
     try {
+      const requestId = dryRun ? null : newRequestId();
+      if (requestId) rememberHistoricalPriceRequest(requestId);
       const assetFilter = assets
         .split(",")
         .map((asset) => asset.trim().toUpperCase())
         .filter((asset) => asset.length > 0);
-      const result = await postApi<Record<string, unknown>>(
+      const response = await postApiResponse<Record<string, unknown>>(
         "/api/v1/prices/backfill/external",
         {
           provider,
           assets: assetFilter,
           max_requests: Number(maxRequests),
           dry_run: dryRun,
+          request_id: requestId,
           confidence: "1.0"
         },
         180_000
       );
-      setNotice(
-        dryRun
+      const result = response.data;
+      const warning = response.warnings.map((item) => item.message).join(" ");
+      const resultNotice = (
+        (dryRun
           ? `Externer Preisbackfill geplant: ${String(result.planned_jobs ?? 0)} Jobs`
-          : `Externer Preisbackfill importiert: ${String(result.imported_prices ?? 0)} Preise`
+          : `Externer Preisbackfill importiert: ${String(result.imported_prices ?? 0)} Preise`) + (warning ? ` ${warning}` : "")
       );
-      await refresh();
+      if (result.pipeline_status === "failed") {
+        const ids = Array.isArray(result.stored_price_ids) ? result.stored_price_ids.join(", ") : "unbekannt";
+        const partial = `Preisbackfill: ${String(result.imported_prices ?? 0)} Preise gespeichert (IDs: ${ids}). Pipeline fehlgeschlagen; Folgen unbekannt oder teilweise. Nicht erneut starten, bevor der Zustand geprueft wurde.`;
+        setNotice(resultNotice);
+        setError((current) => current ? `${partial} ${current}` : partial);
+        try { await refresh(true, true); } finally {
+          setNotice(resultNotice);
+          setError((current) => current?.includes(partial) ? current : current ? `${partial} ${current}` : partial);
+        }
+      } else {
+        setNotice(resultNotice);
+        try { await refresh(true, true); } finally { setNotice(resultNotice); }
+      }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Externer Preisbackfill konnte nicht ausgefuehrt werden");
+      setError(externalPriceBackfillError(caught));
       setLoading(false);
+    } finally {
+      historicalBackfillInFlight.current = false;
     }
   }
 
   async function backfillCurrentPortfolioPrices(maxRequests: string, dryRun: boolean, assets: string) {
+    if (currentBackfillInFlight.current) return;
+    if (!dryRun && !window.confirm("Kurse extern abrufen, neue Preiszeilen speichern und die Pipeline neu berechnen? Keine Jahresfreigabe. Vor einer Wiederholung Preisbestand und Pipelinefolgen pruefen. Anbieterlimits und moegliche Tarifkosten beachten.")) return;
+    currentBackfillInFlight.current = true;
     setLoading(true);
     setError(null);
     try {
+      const requestId = dryRun ? null : newRequestId();
+      if (requestId) rememberCurrentPriceRequest(requestId);
       const assetFilter = assets
         .split(",")
         .map((asset) => asset.trim().toUpperCase())
         .filter((asset) => asset.length > 0);
-      const result = await postApi<Record<string, unknown>>(
+      const response = await postApiResponse<Record<string, unknown>>(
         "/api/v1/prices/backfill/current-portfolio",
         {
           provider: "coingecko",
           assets: assetFilter,
           max_requests: Number(maxRequests),
           dry_run: dryRun,
+          request_id: requestId,
           confidence: "0.95"
         },
         180_000
       );
-      setNotice(
-        dryRun
+      const result = response.data;
+      const warning = response.warnings.map((item) => item.message).join(" ");
+      const resultNotice = (
+        (dryRun
           ? `Aktuelle Portfolio-Preise geplant: ${String(result.planned_jobs ?? 0)} Jobs`
-          : `Aktuelle Portfolio-Preise importiert: ${String(result.imported_prices ?? 0)} Preise`
+          : `Aktuelle Portfolio-Preise importiert: ${String(result.imported_prices ?? 0)} Preise`) + (warning ? ` ${warning}` : "")
       );
-      await refresh();
+      setNotice(resultNotice);
+      const partial = result.pipeline_status === "failed"
+        ? `Pipeline fehlgeschlagen; Folgen unbekannt oder teilweise. Bestaetigte Preis-IDs: ${Array.isArray(result.stored_price_ids) ? result.stored_price_ids.join(", ") : "unbekannt"}. Vor Wiederholung Zustand pruefen.`
+        : null;
+      if (partial) setError(partial);
+      try { await refresh(true, true); } finally {
+        setNotice(resultNotice);
+        if (partial) setError((current) => current?.includes(partial) ? current : current ? `${partial} ${current}` : partial);
+      }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Aktuelle Portfolio-Preise konnten nicht geladen werden");
+      setError("Aktueller Preisbackfill fehlgeschlagen oder Antwort ausgeblieben. Speicher- und Pipelinezustand koennen unbekannt sein. Vor Wiederholung Preisbestand und abgeleitete Daten pruefen.");
       setLoading(false);
+    } finally {
+      currentBackfillInFlight.current = false;
     }
   }
 
@@ -5599,7 +5658,6 @@ function App() {
           onRunImportBatch={runImportBatch}
           onAddPrice={addPrice}
           onImportPriceCsv={importPriceCsv}
-          onImportV1FxCache={importV1FxCache}
           onBackfillExternalPrices={backfillExternalPrices}
           onBackfillCurrentPortfolioPrices={backfillCurrentPortfolioPrices}
           onAddPriceGapDecision={addPriceGapDecision}
@@ -5797,7 +5855,6 @@ function Content({
   onRunImportBatch,
   onAddPrice,
   onImportPriceCsv,
-  onImportV1FxCache,
   onBackfillExternalPrices,
   onBackfillCurrentPortfolioPrices,
   onAddPriceGapDecision,
@@ -5922,7 +5979,6 @@ function Content({
   onRunImportBatch: (batchId: string) => void;
   onAddPrice: (asset: string, priceEur: string, pricedAt: string, source: string, confidence: string) => void;
   onImportPriceCsv: (content: string, defaultSource: string) => void;
-  onImportV1FxCache: (dbPath: string, confidence: string) => void;
   onBackfillExternalPrices: (maxRequests: string, provider: string, dryRun: boolean, assets: string) => void;
   onBackfillCurrentPortfolioPrices: (maxRequests: string, dryRun: boolean, assets: string) => void;
   onAddPriceGapDecision: (scope: string, decisionStatus: string) => void;
@@ -6085,6 +6141,7 @@ function Content({
     if (portfolioViewMode === "prices") return <Stack>
       <div className="wsActionFooter"><button type="button" onClick={() => onPortfolioViewModeChange("overview")}>Portfolio-Übersicht</button><button type="button" onClick={() => onPortfolioViewModeChange("expert")}>Preisbelege / CSV im Expertenmodus</button></div>
       <PriceWorkspace onCurrentPrices={onBackfillCurrentPortfolioPrices} />
+      <details><summary>Historische Direktabrufe (Experten)</summary><CurrentPriceRequestStatus kind="historical" /></details>
     </Stack>;
     return (
       <Stack>
@@ -6160,6 +6217,7 @@ function Content({
           <>
             <PriceForm onAddPrice={onAddPrice} />
             <PriceCsvImportForm onImportPriceCsv={onImportPriceCsv} />
+            <V1FxCacheImportForm />
             <button type="button" onClick={() => onPortfolioViewModeChange("prices")}>Historische EUR-Preise planen und prüfen</button>
             <CurrentPortfolioPriceBackfillForm onBackfillCurrentPortfolioPrices={onBackfillCurrentPortfolioPrices} />
             <PriceCoveragePanel
@@ -6559,8 +6617,8 @@ function Content({
   );
 }
 
-function Stack({ children }: { children: React.ReactNode }) {
-  return <div className="stack">{children}</div>;
+function Stack({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <div className={className ? `stack ${className}` : "stack"}>{children}</div>;
 }
 
 function LegacyGate({ children, loading, failures }: { children: React.ReactNode; loading: boolean; failures: number }) {
@@ -11283,6 +11341,12 @@ function DivorceEqualizationPanel({
   const inheritanceOrigin = report?.inheritance_origin_gate;
   const inheritanceCredits = inheritanceOrigin?.inheritance_credits ?? [];
   const activePriceGate = priceGateMode === "cutoff" ? cutoffPriceGate : priceGate;
+  const timePolicyCurrent = (gate?: DivorceValuationGate | null) =>
+    gate?.price_time_policy_id === "stichtag-temporal-evidence" && gate.price_time_policy_version === 1;
+  const valuationTimePolicyCurrent = Boolean(valuationRun
+    && timePolicyCurrent(valuationRun.cutoff_price_gate) && timePolicyCurrent(valuationRun.valuation_price_gate)
+    && timePolicyCurrent(valuationRun.summary?.cutoff_price_gate) && timePolicyCurrent(valuationRun.summary?.valuation_price_gate));
+  const valuationStrictReady = Boolean(valuationRun?.strict_ready && valuationTimePolicyCurrent);
   const activePriceGateDate = priceGateMode === "cutoff" ? cutoffDate : valuationDate;
   const bankStatementTone = inheritanceOrigin?.bank_statement_status === "complete"
     ? "ok"
@@ -11363,15 +11427,16 @@ function DivorceEqualizationPanel({
     valuationRun?.evidence_files?.find((item) => item.kind === "evidence_package")?.download_url ?? ""
   );
   return (
-    <Stack>
+    <Stack className="valuationWorkspace">
       <section className="panel valuationControlPanel">
         <div className="panelToolbar">
           <strong>Stichtagsdossier festlegen</strong>
-          <span className={`statusPill ${valuationRun?.strict_ready ? "ok" : valuationRun?.status === "blocked" ? "blocked" : "warning"}`}>
-            {valuationRun ? valuationRun.status : "noch kein Lauf"}
+          <span className={`statusPill ${valuationStrictReady ? "ok" : valuationRun?.status === "blocked" ? "blocked" : "warning"}`}>
+            {valuationRun && !valuationTimePolicyCurrent ? "Zeitbelegprüfung veraltet" : valuationRun ? valuationRun.status : "noch kein Lauf"}
           </span>
         </div>
         <div className="valuationControlGrid">
+          {valuationRun && !valuationTimePolicyCurrent && <p className="wsInlineWarning" role="status" style={{ gridColumn: "1 / -1" }}>Archivierter Lauf vom {formatDateTime(valuationRun.generated_at)} ohne aktuelle Zeitbelegprüfung. Sein Download bleibt als historischer Stand verfügbar, nicht als aktuelle Freigabe. Ein neuer Lauf wird nur ausdrücklich erstellt.</p>}
           <label>
             Trennungsstichtag
             <input type="date" value={cutoffDate} onChange={(event) => onCutoffDateChange(event.target.value)} />
@@ -12031,8 +12096,8 @@ function DivorceEqualizationPanel({
             <span className="heroKicker">Nachweisstatus</span>
             <h3>Preis- und FIFO-Gates</h3>
           </div>
-          <span className={`statusPill ${valuationRun?.strict_ready ? "ok" : valuationRun?.status === "blocked" ? "blocked" : "warning"}`}>
-            {valuationRun?.strict_ready ? "stichtagsfest" : valuationRun?.status === "blocked" ? "Belege offen" : "fachliche Abnahme offen"}
+          <span className={`statusPill ${valuationStrictReady ? "ok" : valuationRun?.status === "blocked" ? "blocked" : "warning"}`}>
+            {valuationStrictReady ? "stichtagsfest" : valuationRun?.status === "blocked" ? "Belege offen" : "fachliche Abnahme offen"}
           </span>
         </div>
         <div className="valuationGateGrid">
@@ -12040,15 +12105,17 @@ function DivorceEqualizationPanel({
             <div className="valuationGateItem" key={index === 0 ? "cutoff-price-gate" : "valuation-price-gate"}>
               <div className="panelToolbar">
                 <strong>{index === 0 ? `Trennungspreise ${cutoffLabel}` : `Endvermoegenspreise ${valuationLabel}`}</strong>
-                <span className={`statusPill ${gate?.strict_ready ? "ok" : "blocked"}`}>{gate?.strict_ready ? "vollstaendig" : "offen"}</span>
+                <span className={`statusPill ${gate?.strict_ready && timePolicyCurrent(gate) ? "ok" : "blocked"}`}>{gate?.strict_ready && timePolicyCurrent(gate) ? "vollstaendig" : "offen"}</span>
               </div>
               <div className="valuationGateMetrics">
-                <Metric title="Same Day" value={String(gate?.same_day_price_count ?? 0)} />
+                <Metric title="Tagesreferenz / EUR-Identität" value={String(gate?.same_day_price_count ?? "Nicht ermittelt")} />
+                <Metric title="Zeitbeleg offen" value={timePolicyCurrent(gate) ? String(gate?.unverified_price_time_count ?? "Nicht ermittelt") : "Nicht geprüft"} />
                 <Metric title="Vortag" value={String(gate?.prior_day_price_count ?? 0)} />
                 <Metric title="veraltet" value={String(gate?.stale_price_count ?? 0)} />
                 <Metric title="ohne Preis" value={String(gate?.missing_price_count ?? 0)} />
               </div>
               <p>{(gate?.findings ?? []).join(" ") || "Preis-Gate wird geladen."}</p>
+              {gate && !timePolicyCurrent(gate) && <p className="wsInlineWarning">Archivierter Prüfstand ohne aktuelle Zeitbelegprüfung; kein aktueller Freigabenachweis.</p>}
               {(gate?.affected_assets ?? []).length > 0 ? <span>Betroffen: {(gate?.affected_assets ?? []).join(", ")}</span> : null}
             </div>
           ))}
@@ -12133,7 +12200,8 @@ function DivorceEqualizationPanel({
         <div className="priceGateActionMetrics">
           <Metric title="materielle Assets" value={String(activePriceGate?.material_assets_count ?? 0)} />
           <Metric title="fetchable" value={String(activePriceGate?.fetchable_count ?? 0)} />
-          <Metric title="Tokenreview offen" value={String(activePriceGate?.review_only_count ?? 0)} />
+          <Metric title="Tokenreview offen" value={String(activePriceGate ? activePriceGate.candidates.filter((candidate) => candidate.token_review_status === "pending").length : "Nicht ermittelt")} />
+          <Metric title="Kurs-/FX-Zeitbeleg offen" value={String(activePriceGate?.time_review_count ?? "Nicht ermittelt")} />
           <Metric title="Tokenreview belegt" value={String(activePriceGate?.gate.accepted_review_asset_count ?? 0)} />
           <Metric title="nicht konfiguriert" value={String(activePriceGate?.not_configured_count ?? 0)} />
         </div>
@@ -12144,7 +12212,7 @@ function DivorceEqualizationPanel({
           </button>
           <button type="button" onClick={() => onRunPriceGateBackfill(false, activePriceGateDate)} disabled={priceGateLoading || !activePriceGate?.fetchable_count}>
             <Database size={16} />
-            Belegte Preise importieren
+            Tagesreferenzen abrufen
           </button>
           <button
             type="button"
@@ -12160,8 +12228,8 @@ function DivorceEqualizationPanel({
         rows={(activePriceGate?.candidates ?? []).filter((candidate) => candidate.status !== "satisfied").map((candidate) => ({
           asset: candidate.asset,
           konten: Array.isArray(candidate.accounts) ? candidate.accounts.map(String).map(shortAccount).join(" | ") : "",
-          wert: `${formatCurrency(candidate.value_eur)} EUR`,
-          bisheriger_preisstand: candidate.current_priced_at ? formatDateTime(candidate.current_priced_at) : "fehlt",
+          wert: candidate.current_price_eur == null ? "Nicht bewertet" : `${formatCurrency(candidate.value_eur)} EUR (Referenzwert)`,
+          gespeicherte_referenzzeit: candidate.price_time?.status === "fixed_eur_identity" ? "Zeitlose EUR-Identität" : candidate.current_priced_at ? formatDateTime(candidate.current_priced_at) : "fehlt",
           preisalter_tage: candidate.current_price_age_days ?? "-",
           preisstatus: equalizationPriceStatusLabel(String(candidate.current_price_status ?? "missing")),
           provider: candidate.provider_id ?? "-",
@@ -12169,11 +12237,17 @@ function DivorceEqualizationPanel({
           aktion: candidate.status,
           grund: candidate.reason
         }))}
-        footer="Der Import schreibt ausschliesslich belegte Price-Ledger-Punkte. Eine Tokenentscheidung gilt nur fuer den ausgewaehlten Stichtag und veraendert weder FIFO noch Steuerdaten."
+        footer="Der Abruf speichert Tagesreferenzen als Kandidaten, keine bestaetigten Intraday-Kurse. Eine Tokenentscheidung ersetzt keinen Kurs-/FX-Zeitbeleg und veraendert weder FIFO noch Steuerdaten."
         compact
       />
+      <details>
+        <summary>Zeitbelege der Stichtagsreferenzen</summary>
+        {(activePriceGate?.candidates ?? []).map((candidate) => <div key={candidate.asset}><h4>{candidate.asset}</h4><PriceAdmissionEvidence
+          admission={candidate.price_admission} legacy={candidate.price_time} asset={candidate.asset} valuationAt={activePriceGate?.as_of} /></div>)}
+        {!activePriceGate && <p role="status">Zeitbelege werden noch ermittelt.</p>}
+      </details>
       <TablePanel
-        title="Freigabebereite Tokenbewertungen"
+        title="Getrennte Tokenbewertungen"
         rows={(activePriceGate?.candidates ?? [])
           .filter((candidate) => candidate.token_review_status === "pending" && candidate.current_price_status === "same_day")
           .map((candidate) => ({
@@ -12192,7 +12266,7 @@ function DivorceEqualizationPanel({
             onClick: (row) => onAcceptTokenValuation(String(row.asset ?? ""), activePriceGateDate)
           }
         ]}
-        footer="Die Annahme bestaetigt nur Mint und Same-Day-Preis fuer diesen Stichtag. Bestand, Ledger, FIFO, Steuerzeilen und Tokenmenge bleiben unveraendert."
+        footer="Die Annahme dokumentiert die stichtagsbezogene Tokenentscheidung, nicht die Beobachtungs- oder Veroeffentlichungszeit des Kurses. Ein offener Zeitbeleg bleibt offen. Bestand, Ledger, FIFO, Steuerzeilen und Tokenmenge bleiben unveraendert."
         compact
       />
 
@@ -14216,7 +14290,7 @@ function BitgetStrategyBasisDecisionPanel({
   );
 }
 
-function TaxFilingSnapshotPanel({
+export function TaxFilingSnapshotPanel({
   year,
   initialReport,
   onDownload
@@ -14364,26 +14438,29 @@ function TaxFilingSnapshotPanel({
 
   const baseline = report.baseline;
   const candidate = report.unconfirmed_reference;
+  const aggregatesCompared = report.comparison_scope?.aggregate_status === "equal" || report.comparison_scope?.aggregate_status === "different";
   const tone = report.integrity_blocked
     ? "blocked"
     : report.amendment_review_required || candidate
       ? "warning"
-      : report.status === "unchanged"
+      : report.status === "unchanged" && aggregatesCompared
         ? "ok"
         : "neutral";
-  const changedRows = report.deltas.filter((item) => item.changed_at_cent_precision);
+  const changedRows = aggregatesCompared ? report.deltas.filter((item) => item.changed_at_cent_precision) : [];
 
   return (
     <section className={`filingSnapshotPanel ${tone}`}>
       <div className="filingSnapshotHeader">
         <div>
           <span className="heroKicker">Revisionssicherer Abgabestand</span>
-          <h2>{report.headline}</h2>
+          <h2>{!aggregatesCompared && !report.integrity_blocked ? "Jahresaggregate nicht belastbar verglichen" : report.headline}</h2>
           <p>{report.next_action}</p>
         </div>
         <span className={`statusPill ${tone === "neutral" ? "warning" : tone}`}>
           {report.integrity_blocked
             ? "Integritaet blockiert"
+            : !aggregatesCompared
+              ? "Vergleich offen"
             : report.amendment_review_required
               ? "Korrektur pruefen"
               : report.submission_timestamp_required
@@ -14414,27 +14491,27 @@ function TaxFilingSnapshotPanel({
         </div>
         <div>
           <span>Eintragungsrelevante Deltas</span>
-          <strong>{report.deltas.filter((item) => item.requires_review).length}</strong>
-          <em>{report.declaration_change_detected ? "je Einkunftsart pruefen" : "keine Cent-Abweichung"}</em>
+          <strong>{aggregatesCompared ? report.deltas.filter((item) => item.requires_review).length : "Nicht verglichen"}</strong>
+          <em>{!aggregatesCompared ? "Keine Aussage zu Gleichheit oder Differenz" : report.declaration_change_detected ? "je Einkunftsart pruefen" : "keine Cent-Abweichung der deklarationsrelevanten Beträge"}</em>
         </div>
       </div>
 
       {changedRows.length > 0 ? (
         <div className="filingSnapshotDeltaTable">
           <div className="filingSnapshotDeltaHead">
-            <span>Bereich</span><span>Abgabestand</span><span>Aktuell</span><span>Delta</span>
+            <span>Bereich</span><span>Abgabestand</span><span>Aktuell</span><span>Cent-Delta</span>
           </div>
           {changedRows.map((item) => (
             <div className={item.requires_review ? "review" : ""} key={item.key}>
               <span><strong>{item.label}</strong><em>{item.category === "declaration" ? "eintragungsrelevant" : "Nachweiswert"}</em></span>
-              <span>{formatCurrency(item.filed_value_eur)} EUR</span>
-              <span>{formatCurrency(item.current_value_eur)} EUR</span>
-              <span className={parseNumber(item.delta_eur) > 0 ? "positiveDelta" : "negativeDelta"}>{formatCurrency(item.delta_eur)} EUR</span>
+              <span>{exactMoney(item.filed_value_eur)}</span>
+              <span>{exactMoney(item.current_value_eur)}</span>
+              <span title={`Exaktes Delta: ${item.delta_eur} EUR; angezeigt wird die Differenz der einzeln gerundeten Beträge.`} className={parseNumber(item.delta_eur) > 0 ? "positiveDelta" : "negativeDelta"}>{exactMoney(item.rounded_amount_delta_eur)}</span>
             </div>
           ))}
         </div>
       ) : (
-        <p className="filingSnapshotNoDelta">Keine Abweichung auf Cent-Ebene zum registrierten Vergleichsstand.</p>
+        <p className="filingSnapshotNoDelta">{aggregatesCompared ? "Keine Abweichung der Jahresaggregate auf Cent-Ebene. Ereignisse und Lots sind damit nicht abgeglichen." : "Kein belastbarer Aggregatvergleich verfügbar; keine Aussage zu Gleichheit oder Differenz."}</p>
       )}
 
       {candidate ? (
@@ -20187,32 +20264,18 @@ function PriceCsvImportForm({
   );
 }
 
-function V1FxCacheImportForm({
-  onImportV1FxCache
-}: {
-  onImportV1FxCache: (dbPath: string, confidence: string) => void;
-}) {
-  const [dbPath, setDbPath] = useState("");
-  const [confidence, setConfidence] = useState("1.0");
+function V1FxCacheImportForm() {
   return (
-    <div className="panel formPanel">
+    <section className="panel formPanel" aria-label="V1-Preiscache">
       <div className="panelToolbar">
-        <strong>V1-Preiscache importieren</strong>
-        <button type="button" onClick={() => onImportV1FxCache(dbPath, confidence)} disabled={!dbPath.trim()}>
+        <strong>V1-Preiscache</strong>
+        <button type="button" disabled aria-describedby="v1-cache-block-reason">
           Importieren
         </button>
       </div>
-      <div className="formGrid">
-        <label>
-          V1-Datenbank
-          <input value={dbPath} onChange={(event) => setDbPath(event.target.value)} />
-        </label>
-        <label>
-          Confidence
-          <input value={confidence} onChange={(event) => setConfidence(event.target.value)} />
-        </label>
-      </div>
-    </div>
+      <p id="v1-cache-block-reason">Übernahme gesperrt: Beleg, Kurszeit, Identität und unveränderlicher Snapshot sind nicht geprüft.</p>
+      <a href="#portfolio?tab=prices">Historische EUR-Preise planen und manuell belegen</a>
+    </section>
   );
 }
 
@@ -21546,4 +21609,5 @@ function isDisplayNumericColumn(column?: string): boolean {
   ].some((token) => normalized.includes(token));
 }
 
-createRoot(document.getElementById("root") as HTMLElement).render(<App />);
+const applicationRoot = document.getElementById("root");
+if (applicationRoot) createRoot(applicationRoot).render(<App />);

@@ -34,7 +34,8 @@ from steuerreport_v2.private_settings import private_profile_path, private_state
 
 DERIVED_TABLES = (
     "price_ledger", "balance_ledger", "flow_ledger", "tax_lots", "tax_lines",
-    "tax_run_summaries", "tax_unmatched_disposals", "derivative_lines", "derivative_run_summaries",
+    "tax_run_summaries", "tax_unmatched_disposals", "tax_event_valuation_evidence", "historical_price_origins",
+    "derivative_lines", "derivative_run_summaries",
 )
 CHANGE_SYSTEM_PROMPT = (
     "Du bereitest ausschliesslich Korrekturvorschlaege fuer die ausgewaehlten Zeilen vor. "
@@ -54,7 +55,7 @@ def fail(code):
     raise AiChangeError(code)
 
 
-def _fingerprint(con, *, excluded_admin_prefixes=(), excluded_tables=()):
+def _fingerprint(con, *, excluded_admin_prefixes=(), excluded_tables=(), excluded_config_inputs=()):
     checksum = hashlib.sha256(__version__.encode())
     tables = [row[0] for row in con.execute("select table_name from information_schema.tables where table_schema='main' and table_type='BASE TABLE' order by table_name").fetchall()]
     for table in tables:
@@ -72,8 +73,16 @@ def _fingerprint(con, *, excluded_admin_prefixes=(), excluded_tables=()):
                 checksum.update(json_text([encoded(value) for value in row]).encode())
                 checksum.update(b"\n")
     # Configuration files participate in the conflict check, never in model context.
-    roots = (PROJECT_ROOT / "src/steuerreport_v2", PROJECT_ROOT / "configs", Path(os.environ.get("STEUERREPORT_PRIVATE_CONFIG_DIR", private_state_root() / "configs")))
-    files = {path for root in roots for pattern in ("*.py", "*.json") for path in root.rglob(pattern) if path.is_file()}
+    source_root = PROJECT_ROOT / "src/steuerreport_v2"
+    config_roots = (PROJECT_ROOT / "configs", Path(os.environ.get(
+        "STEUERREPORT_PRIVATE_CONFIG_DIR", private_state_root() / "configs"
+    )))
+    files = {
+        path for root in (source_root, *config_roots)
+        for pattern in ("*.py", "*.json") for path in root.rglob(pattern)
+        if (root == source_root or path.relative_to(root).parts[0] not in excluded_config_inputs)
+        and path.is_file()
+    }
     profile = private_profile_path()
     if profile and profile.is_file():
         files.add(profile)

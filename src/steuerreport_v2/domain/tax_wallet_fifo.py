@@ -20,6 +20,11 @@ from uuid import uuid4
 
 import httpx
 from steuerreport_v2.domain.external_http import managed_client
+from steuerreport_v2.domain.helium_fifo import (
+    HeliumFifoPosition,
+    helium_fifo_input_binding,
+    load_helium_fifo_positions,
+)
 
 from steuerreport_v2.contracts.events import CanonicalEvent
 from steuerreport_v2.contracts.moonpay_receipts import MoonpayReceiptItem
@@ -237,7 +242,7 @@ class WalletFifoReplayState:
 
 
 class WalletFifoPreviewService:
-    METHOD_VERSION = "wallet_asset_preview_v48_fee_consumption_evidenced_conversion"
+    METHOD_VERSION = "wallet_asset_preview_v49_separate_swap_valuation"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
         {
             "binance_internal_earn_transfer",
@@ -293,7 +298,8 @@ class WalletFifoPreviewService:
         tuple[str, str, tuple[object, ...]], tuple[float, WalletFifoPreviewReport]
     ] = {}
     _PROVENANCE_CLOSURE_CACHE: dict[
-        tuple[str, int, int], tuple[float, WalletFifoYearProvenanceClosureReport]
+        tuple[str, int, int, tuple[int, int] | None, str | None],
+        tuple[float, WalletFifoYearProvenanceClosureReport],
     ] = {}
     _PREVIEW_DISK_CACHE_DIRNAME = ".steuerreport_v2_cache/wallet_fifo_preview"
     DEFAULT_CEX_SENDER_OWNERSHIP_DIR = Path(
@@ -351,8 +357,17 @@ class WalletFifoPreviewService:
         program_settlement_evidence_dir: Path | None = None,
         service_swap_evidence_dir: Path | None = None,
         service_swap_tax_mapping_config_path: Path | None = None,
+        shared_preview_cache: bool = True,
     ) -> None:
         self.store = store
+        self.shared_preview_cache = shared_preview_cache
+        self._local_previews: dict[
+            tuple[int | None, datetime | None, str | None], WalletFifoPreviewReport
+        ] = {}
+        if not shared_preview_cache:
+            self._PREVIEW_CACHE = {}
+            self._PROVENANCE_CLOSURE_CACHE = {}
+            self._SOLANA_ORIGIN_TRACE_CACHE = {}
         self._tax_service: TaxService | None = None
         self.source_registry_config_path = (
             source_registry_config_path or self.DEFAULT_SOURCE_REGISTRY_CONFIG
@@ -405,6 +420,11 @@ class WalletFifoPreviewService:
         as_of: datetime | None = None,
     ) -> WalletFifoPreviewReport:
         normalized_as_of = self._normalize_as_of(as_of)
+        if not self.shared_preview_cache:
+            key = (year, normalized_as_of, helium_fifo_input_binding())
+            if key not in self._local_previews:
+                self._local_previews[key] = self._build_preview(year, as_of=normalized_as_of)
+            return self._local_previews[key].model_copy(deep=True)
         cache_key = self._preview_cache_key(year, as_of=normalized_as_of)
         cached = self._PREVIEW_CACHE.get(cache_key)
         now = time.monotonic()
@@ -661,7 +681,10 @@ class WalletFifoPreviewService:
             fingerprint.append((str(path), True, stat.st_size, stat.st_mtime_ns,
                                 hashlib.sha256(path.read_bytes()).hexdigest()))
         from steuerreport_v2.domain.token_conversion import config_binding
-        return tuple(fingerprint) + (("token_conversion_inputs", config_binding()),)
+        return tuple(fingerprint) + (
+            ("token_conversion_inputs", config_binding()),
+            ("helium_fifo_inputs", helium_fifo_input_binding()),
+        )
 
     def _preview_disk_cache_path(
         self, cache_key: tuple[str, str, tuple[object, ...]]
@@ -879,11 +902,15 @@ class WalletFifoPreviewService:
         *,
         as_of: datetime | None = None,
         received_asset_first: bool = False,
+        split_swap_values: bool = False,
+        helium_positions: tuple[HeliumFifoPosition, ...] | None = None,
     ) -> WalletFifoReplayState:
+        """Replay wallet lots under the requested swap valuation scenario."""
         normalized_as_of = self._normalize_as_of(as_of)
-        events = self._events_with_source_timezone_utc(
-            self.store.list_canonical_events()
-        )
+        canonical_events = self.store.list_canonical_events()
+        if helium_positions is None:
+            helium_positions = load_helium_fifo_positions(self.store, canonical_events)
+        events = self._events_with_source_timezone_utc(canonical_events)
         if normalized_as_of is not None:
             events = [
                 event
@@ -927,16 +954,26 @@ class WalletFifoPreviewService:
             for anchor in redenomination_anchors.values()
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
+        helium_escrow_anchors = self._helium_position_escrow_anchors(events, helium_positions)
+        helium_event_ids = {
+            event_id for anchor in helium_escrow_anchors.values()
+            for event_id in (anchor.source_event_id, anchor.target_event_id)
+        }
+        if helium_event_ids.intersection(mapped_service_swap_event_ids):
+            raise ValueError("helium_fifo_position_conflicting_service_swap")
+        if helium_event_ids.intersection(redenomination_by_event_id):
+            raise ValueError("helium_fifo_position_conflicting_conversion")
         defi_position_anchors = self._solana_defi_position_principal_anchors(events)
         defi_position_by_event_id = {
             event_id: anchor
             for anchor in defi_position_anchors.values()
+            if not helium_event_ids.intersection((anchor.source_event_id, anchor.target_event_id))
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
         program_escrow_anchors = self._solana_program_escrow_anchors(events)
         program_escrow_by_event_id = {
             event_id: anchor
-            for anchor in program_escrow_anchors.values()
+            for anchor in (*program_escrow_anchors.values(), *helium_escrow_anchors.values())
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
         program_escrow_fee_mirror_event_ids = (
@@ -1088,6 +1125,15 @@ class WalletFifoPreviewService:
                     transfers.append(moved)
                     tax_lines.extend(fee_lines)
                     unmatched.extend(missing)
+                    if event.event_id in helium_event_ids:
+                        target = (program_escrow_anchor.target_pool_id, program_escrow_anchor.asset)
+                        lots_by_pool_asset[target] = deque(sorted(
+                            lots_by_pool_asset[target],
+                            key=lambda lot: (
+                                self._as_utc(lot.acquired_at), lot.source_event_id,
+                                lot.origin_lot_id or lot.lot_id,
+                            ),
+                        ))
                 processed_transfer_event_ids.add(event.event_id)
                 continue
             cross_cex_anchor = cross_cex_by_event_id.get(event.event_id)
@@ -1333,6 +1379,7 @@ class WalletFifoPreviewService:
                 event,
                 lots_by_pool_asset,
                 received_asset_first=received_asset_first,
+                split_swap_values=split_swap_values,
             )
             tax_lines.extend(created_lines)
             unmatched.extend(missing)
@@ -1468,6 +1515,9 @@ class WalletFifoPreviewService:
                 quantity=operation.quantity,
                 at=operation.event_time,
                 mapping_id=mapping.mapping_id,
+                event=operation.event,
+                role="service_swap_fee",
+                linked_event_id=mapping.source_event_id,
             )
             fee_event = operation.event.model_copy(
                 update={
@@ -1500,6 +1550,9 @@ class WalletFifoPreviewService:
             quantity=mapping.acquired_quantity,
             at=operation.event_time,
             mapping_id=mapping.mapping_id,
+            event=operation.event,
+            role="service_swap",
+            linked_event_id=mapping.deposit_event_id,
         )
         direct_cost_value = sum(
             (
@@ -1577,13 +1630,14 @@ class WalletFifoPreviewService:
         quantity: Decimal,
         at: datetime,
         mapping_id: str,
+        event: CanonicalEvent | None = None,
+        role: str = "service_swap",
+        linked_event_id: str | None = None,
     ) -> Decimal:
-        value = self.tax_service._asset_value_eur(asset, quantity, at)
-        if value is None:
-            raise RuntimeError(
-                f"service_swap_tax_mapping_price_missing:{mapping_id}:{asset}:{at.isoformat()}"
-            )
-        return value
+        return self.tax_service._required_asset_value_eur(
+            asset, quantity, at, mapping_id=mapping_id, event=event, role=role,
+            linked_event_id=linked_event_id,
+        )
 
     def _events_with_source_timezone_utc(
         self,
@@ -1631,7 +1685,7 @@ class WalletFifoPreviewService:
         *,
         as_of: datetime | None = None,
     ) -> WalletFifoPreviewReport:
-        state = self.replay(as_of=as_of)
+        state = self.replay(as_of=as_of, split_swap_values=True)
         return self._preview_from_state(state, year=year)
 
     def seed_preview_cache_from_state(
@@ -2433,6 +2487,33 @@ class WalletFifoPreviewService:
             source_event_id=source_event.event_id,
             target_event_id=target_event.event_id,
         ), missing
+
+    def _helium_position_escrow_anchors(
+        self,
+        events: list[CanonicalEvent],
+        positions: tuple[HeliumFifoPosition, ...],
+    ) -> dict[str, _SolanaProgramEscrowAnchor]:
+        if not positions:
+            return {}
+        events_by_id = {event.event_id: event for event in events}
+        anchors = {}
+        for position in positions:
+            deposit = events_by_id.get(position.deposit_event_id)
+            if deposit is None:
+                continue
+            pool = self._pool_id(deposit)
+            anchors[position.withdrawal_event_id] = _SolanaProgramEscrowAnchor(
+                source_event_id=position.deposit_event_id,
+                target_event_id=position.withdrawal_event_id,
+                source_pool_id=pool,
+                escrow_pool_id=f"solana_program_escrow:{position.deposit_event_id}",
+                target_pool_id=pool,
+                asset=position.asset,
+                gross_quantity=position.quantity,
+                return_quantity=position.quantity,
+                fee_quantity=Decimal("0"),
+            )
+        return anchors
 
     def _solana_program_escrow_anchors(
         self,
@@ -5521,13 +5602,24 @@ class WalletFifoPreviewService:
         self, year: int, *, limit: int = 50
     ) -> WalletFifoYearProvenanceClosureReport:
         normalized_limit = max(1, min(limit, 500))
-        cache_key = (str(self.store.path), year, normalized_limit)
+        solana_artifact = self.DEFAULT_SOLANA_PROVENANCE_BATCH_DIR / f"latest_{year}_SOL_provenance_classification.json"
+        try:
+            artifact_stat = solana_artifact.stat()
+            artifact_revision = (artifact_stat.st_mtime_ns, artifact_stat.st_size)
+        except OSError:
+            artifact_revision = None
+        cache_key = (
+            str(self.store.path), year, normalized_limit, artifact_revision,
+            helium_fifo_input_binding(),
+        )
+        solana_classifications = self._native_solana_provenance_rows(solana_artifact, year)
+        # Recheck the separately stored RPC originals even when the manifest is unchanged.
+        cache_allowed = not any(row.rpc_original_sha256 for row in solana_classifications.values())
         now = time.monotonic()
-        cached = self._PROVENANCE_CLOSURE_CACHE.get(cache_key)
+        cached = self._PROVENANCE_CLOSURE_CACHE.get(cache_key) if cache_allowed else None
         if cached is not None and now - cached[0] <= self._PREVIEW_CACHE_TTL_SECONDS:
             return cached[1].model_copy(deep=True)
         priority_report = self.provenance_priorities(year=year, limit=500)
-        solana_batch = self.solana_provenance_batch_latest(year=year, asset="SOL")
         cex_sender = self.cex_sender_ownership_latest(
             year=year, cex="binance", network="SOL"
         )
@@ -5545,6 +5637,17 @@ class WalletFifoPreviewService:
         }
         items: list[WalletFifoYearProvenanceClosureItem] = []
         canonical_events = self.store.list_canonical_events()
+        solana_group_events: dict[tuple[str, str, str | None], list[CanonicalEvent]] = defaultdict(list)
+        if solana_classifications:
+            solana_events_by_id = {
+                event.event_id: event for event in canonical_events
+                if event.source.lower() == "solana_rpc" and event.asset.upper() == "SOL"
+                and self._event_reporting_year(event) == year
+            }
+            for trace in self.preview(year=year).transfer_traces:
+                event = solana_events_by_id.get(trace.target_event_id)
+                if event is not None and trace.status in self.PROVENANCE_EVIDENCE_TRACE_STATUSES:
+                    solana_group_events[(trace.target_pool_id, event.source, event.account)].append(event)
         raw_evidence_by_id = self._raw_evidence_map(
             [
                 event.raw_object_id
@@ -5970,10 +6073,15 @@ class WalletFifoPreviewService:
                 and group.asset.upper() == "SOL"
             ):
                 category = "solana_external_or_unknown_origin"
-                if self._solana_batch_documents_moonpay_apple_pay_onramp(
-                    solana_batch=solana_batch,
-                    group=group,
-                ):
+                group_rows = self._verified_native_solana_group(
+                    events=solana_group_events[(group.pool_id, group.source, group.account)],
+                    expected_count=group.events_count,
+                    classifications=solana_classifications,
+                )
+                if group_rows and any(row.status == "own_wallet_transfer_candidate" for row in group_rows):
+                    closure_status = "tax_neutral_candidate_review_required"
+                    tax_hint = "Batch enthält Eigenwallet-Kandidaten; Review vor FIFO-Fortschreibung erforderlich."
+                elif group_rows and self._solana_batch_documents_moonpay_apple_pay_onramp(group_rows):
                     category = "fiat_onramp_purchase"
                     closure_status = "documented_moonpay_apple_pay_onramp"
                     requires_review = False
@@ -5986,17 +6094,10 @@ class WalletFifoPreviewService:
                         "MoonPay-/Apple-Pay-Zahlungsbelege als Anschaffungsnachweis beilegen; "
                         "nicht als steuerneutralen Eigenwallet-Transfer behandeln."
                     )
-                elif (
-                    solana_batch.exists
-                    and solana_batch.failed_count == 0
-                    and solana_batch.own_transfer_candidates_count == 0
-                ):
+                elif group_rows:
                     closure_status = "external_or_unknown_origin_documented"
-                    tax_hint = "Alchemy/RPC-Batch fand keine eigene Senderwallet; Herkunft bleibt extern/unklar."
+                    tax_hint = "Einzelbelege decken die Gruppe ab. Herkunft und Sender-Ownership bleiben extern oder ungeklärt."
                     action = "Programm-/Service-/Exchange-Kontext belegen; nicht automatisch als Eigenwallet-Transfer behandeln."
-                elif solana_batch.own_transfer_candidates_count > 0:
-                    closure_status = "tax_neutral_candidate_review_required"
-                    tax_hint = "Batch enthält Eigenwallet-Kandidaten; Review vor FIFO-Fortschreibung erforderlich."
                 else:
                     closure_status = "solana_batch_incomplete"
                     tax_hint = (
@@ -6155,7 +6256,8 @@ class WalletFifoPreviewService:
                 "oder Review-Entscheidungen."
             ),
         )
-        self._PROVENANCE_CLOSURE_CACHE[cache_key] = (now, report.model_copy(deep=True))
+        if cache_allowed:
+            self._PROVENANCE_CLOSURE_CACHE[cache_key] = (now, report.model_copy(deep=True))
         return report
 
     def _provenance_group_documents_fiat_purchase(
@@ -6232,59 +6334,139 @@ class WalletFifoPreviewService:
                 documented += 1
         return documented
 
-    def _solana_batch_documents_moonpay_apple_pay_onramp(
+    @staticmethod
+    def _native_solana_provenance_rows(
+        path: Path,
+        year: int,
+    ) -> dict[str, WalletFifoSolanaProvenanceClassification]:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if (not isinstance(payload, dict) or payload.get("year") != year
+                    or payload.get("asset") != "SOL" or not isinstance(payload.get("classifications"), list)):
+                return {}
+            rows = [WalletFifoSolanaProvenanceClassification.model_validate(row) for row in payload["classifications"]]
+        except (OSError, ValueError):
+            return {}
+        by_event = {row.event_id: row for row in rows}
+        if (len(by_event) != len(rows) or type(payload.get("classified_count")) is not int
+                or payload["classified_count"] != len(rows) or type(payload.get("total_events")) is not int
+                or payload["total_events"] < len(rows)):
+            return {}
+        return by_event
+
+    def _verified_native_solana_group(
         self,
         *,
-        solana_batch: WalletFifoSolanaProvenanceBatchLatest,
-        group: WalletFifoProvenancePriorityGroup,
+        events: list[CanonicalEvent],
+        expected_count: int,
+        classifications: dict[str, WalletFifoSolanaProvenanceClassification],
+    ) -> list[WalletFifoSolanaProvenanceClassification]:
+        if not events or len(events) != expected_count or len({event.event_id for event in events}) != expected_count:
+            return []
+        rows = []
+        for event in events:
+            row = classifications.get(event.event_id)
+            if (row is None or row.status not in {"external_or_unknown_origin", "own_wallet_transfer_candidate"}
+                    or row.asset.upper() != "SOL" or not event.tx_id or row.signature != event.tx_id
+                    or event.quantity <= 0 or row.expected_amount != event.quantity
+                    or row.matched_amount is None or row.wallet_delta_quantity is None
+                    or row.sender_owner == row.receiver_owner
+                    or row.receiver_owner not in {owner for owner in (event.account, event.wallet) if owner}
+                    or not row.block_time):
+                return []
+            try:
+                block_time = datetime.fromisoformat(row.block_time)
+            except ValueError:
+                return []
+            if block_time.tzinfo is None or abs((block_time - self._as_utc(event.event_time)).total_seconds()) > 1:
+                return []
+            if row.rpc_original_sha256 is not None:
+                if not self._native_solana_original_proves_amount(row, event.quantity, block_time):
+                    return []
+            elif (not row.sender_owner
+                    or abs(row.matched_amount - event.quantity) > self._transfer_match_tolerance("SOL")
+                    or abs(row.wallet_delta_quantity - event.quantity) > self._transfer_match_tolerance("SOL")):
+                return []
+            if row.status == "own_wallet_transfer_candidate":
+                if not (
+                    row.sender_is_known_own_wallet and row.receiver_is_known_own_wallet
+                    and row.sender_owner in self.KNOWN_OWN_SOLANA_WALLETS
+                    and row.receiver_owner in self.KNOWN_OWN_SOLANA_WALLETS
+                ):
+                    return []
+            elif row.sender_is_known_own_wallet or row.sender_owner in self.KNOWN_OWN_SOLANA_WALLETS:
+                return []
+            rows.append(row)
+        return rows
+
+    def _native_solana_original_proves_amount(
+        self, row: WalletFifoSolanaProvenanceClassification, canonical_quantity: Decimal, block_time: datetime
     ) -> bool:
-        if (
-            group.source.lower() != "solana_rpc"
-            or group.asset.upper() != "SOL"
-            or not solana_batch.exists
-            or solana_batch.failed_count != 0
-            or solana_batch.own_transfer_candidates_count != 0
-            or solana_batch.classified_count < group.events_count
-        ):
+        if row.status != "external_or_unknown_origin" or not row.rpc_original_sha256:
             return False
+        path = self.DEFAULT_SOLANA_PROVENANCE_BATCH_DIR / "rpc_originals" / f"{row.rpc_original_sha256}.json"
         try:
-            payload = json.loads(
-                Path(solana_batch.artifact_path).read_text(encoding="utf-8")
-            )
-        except Exception:
+            if path.is_symlink() or not path.is_file():
+                return False
+            original = path.read_bytes()
+            if hashlib.sha256(original).hexdigest() != row.rpc_original_sha256:
+                return False
+            payload = json.loads(original)
+            if not isinstance(payload, dict) or payload.get("error") is not None:
+                return False
+            result = payload.get("result", payload)
+            meta = result["meta"]
+            transaction = result["transaction"]
+            signatures = transaction["signatures"]
+            account_keys = transaction["message"]["accountKeys"]
+            pre = meta["preBalances"]
+            post = meta["postBalances"]
+            fee = meta["fee"]
+            slot = result["slot"]
+            epoch = result["blockTime"]
+        except (OSError, ValueError, KeyError, TypeError):
             return False
-        classifications = payload.get("classifications")
-        if (
-            not isinstance(classifications, list)
-            or len(classifications) < group.events_count
-        ):
+        if ("err" not in meta or meta["err"] is not None
+                or not isinstance(signatures, list) or not signatures or signatures[0] != row.signature
+                or type(slot) is not int or slot < 0 or slot != row.slot
+                or type(epoch) is not int or epoch != block_time.timestamp()
+                or not isinstance(account_keys, list) or not account_keys
+                or not isinstance(pre, list) or not isinstance(post, list) or not pre or len(pre) != len(post)
+                or type(fee) is not int or fee < 0
+                or any(type(value) is not int or value < 0 for values in (pre, post) for value in values)):
             return False
+        owners = [key.get("pubkey") if isinstance(key, dict) else key for key in account_keys]
+        if len(owners) < len(pre) and isinstance(meta.get("loadedAddresses"), dict):
+            for access in ("writable", "readonly"):
+                addresses = meta["loadedAddresses"].get(access, [])
+                if not isinstance(addresses, list):
+                    return False
+                owners.extend(addresses)
+        if (len(owners) != len(pre) or any(not isinstance(owner, str) for owner in owners)
+                or owners.count(row.receiver_owner) != 1):
+            return False
+        debits = {owner for owner, before, after in zip(owners, pre, post, strict=True) if after < before}
+        # An unrelated fee payer does not by itself prove a transfer from an owned wallet.
+        if pre[0] - post[0] == fee:
+            debits.discard(owners[0])
+        if (debits & self.KNOWN_OWN_SOLANA_WALLETS or row.sender_is_known_own_wallet
+                or (row.sender_owner is not None and row.sender_owner not in debits)):
+            return False
+        recipient_index = owners.index(row.receiver_owner)
+        recipient_delta = post[recipient_index] - pre[recipient_index]
+        net = Decimal(recipient_delta) / Decimal(10**9)
+        if net <= 0 or net != row.wallet_delta_quantity:
+            return False
+        if net == canonical_quantity:
+            return row.sender_owner in debits and row.matched_amount == net
+        gross = Decimal(recipient_delta + fee) / Decimal(10**9)
+        return recipient_index == 0 and fee > 0 and gross == canonical_quantity and row.matched_amount in {net, gross}
+
+    def _solana_batch_documents_moonpay_apple_pay_onramp(
+        self, rows: list[WalletFifoSolanaProvenanceClassification]
+    ) -> bool:
         sender = self.MOONPAY_APPLE_PAY_SOLANA_SENDER
-        matching = [
-            item
-            for item in classifications
-            if isinstance(item, dict)
-            and str(item.get("asset") or "").upper() == "SOL"
-            and str(item.get("status") or "") == "external_or_unknown_origin"
-            and str(item.get("sender_owner") or "") == sender
-        ]
-        if len(matching) < group.events_count:
-            return False
-        matched_amount_total = sum(
-            (
-                Decimal(
-                    str(
-                        item.get("matched_amount") or item.get("expected_amount") or "0"
-                    )
-                )
-                for item in matching
-            ),
-            Decimal("0"),
-        )
-        tolerance = self._transfer_match_tolerance("SOL") * Decimal(
-            str(max(1, group.events_count))
-        )
-        return abs(matched_amount_total - group.quantity_total) <= tolerance
+        return bool(sender and all(row.sender_owner == sender for row in rows))
 
     def _provenance_group_legacy_hnt_cex_deposit_count(
         self,
@@ -12308,6 +12490,7 @@ class WalletFifoPreviewService:
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
         *,
         received_asset_first: bool = False,
+        split_swap_values: bool = False,
     ) -> tuple[
         list[WalletFifoPreviewLot],
         list[WalletFifoPreviewLine],
@@ -12320,7 +12503,47 @@ class WalletFifoPreviewService:
         unmatched: list[WalletFifoPreviewUnmatched] = []
         if not self._is_tax_relevant_event(event):
             return created_lots, created_lines, unmatched
-        event_value_eur = self._wallet_event_value_eur(event)
+        swap = self.tax_service._swap_tax_values(event) if split_swap_values else None
+        if swap is not None:
+            given_asset = swap.given_asset.upper()
+            proceeds = swap.disposal_proceeds_eur or Decimal("0")
+            if event.quantity < 0:
+                proceeds = self.tax_service._net_disposal_value_eur(event, proceeds)
+            disposal_reason = (
+                "trade_quote_disposal_without_wallet_lot" if event.quantity > 0
+                else "trade_disposal_without_wallet_lot"
+            )
+            lines, missing = self._consume(
+                event=event,
+                pool_id=pool_id,
+                asset=given_asset,
+                quantity=swap.given_quantity,
+                proceeds_total=proceeds,
+                lots=lots_by_pool_asset[(pool_id, given_asset)],
+                reason=disposal_reason,
+            )
+            created_lines.extend(lines)
+            unmatched.extend(missing)
+            received_quantity = self._net_acquired_quantity(
+                event=event, acquired_asset=swap.received_asset, gross_quantity=swap.received_quantity,
+            )
+            if received_quantity > 0:
+                lot = self._lot_from_values(
+                    pool_id=pool_id,
+                    asset=swap.received_asset,
+                    acquired_at=event.event_time,
+                    quantity=received_quantity,
+                    cost_basis_eur_total=self.tax_service._trade_acquisition_cost(
+                        event, swap.acquisition_cost_eur or Decimal("0"),
+                    ),
+                    source_event_id=event.event_id,
+                )
+                lots_by_pool_asset[(pool_id, lot.asset)].append(lot)
+                created_lots.append(lot)
+            lines, missing = self._consume_trade_fee(event, pool_id, lots_by_pool_asset)
+            created_lines.extend(lines)
+            unmatched.extend(missing)
+            return created_lots, created_lines, unmatched
         if event.event_type == "trade" and event.quantity > 0:
             event_value_eur = self._wallet_event_value_eur(
                 event,
@@ -12350,6 +12573,7 @@ class WalletFifoPreviewService:
             unmatched.extend(missing)
             return created_lots, created_lines, unmatched
         if event.event_type == "trade" and event.quantity < 0:
+            event_value_eur = self._wallet_event_value_eur(event)
             lines, missing = self._consume(
                 event=event,
                 pool_id=pool_id,
@@ -12385,6 +12609,7 @@ class WalletFifoPreviewService:
             unmatched.extend(missing)
             return created_lots, created_lines, unmatched
         if event.quantity > 0 and event.event_type in LOT_ACQUISITION_EVENT_TYPES:
+            event_value_eur = self._wallet_event_value_eur(event)
             lot = self._lot_from_event(event, pool_id, event_value_eur)
             lots_by_pool_asset[(pool_id, asset)].append(lot)
             created_lots.append(lot)
@@ -12396,7 +12621,7 @@ class WalletFifoPreviewService:
         pool_id: str,
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
     ) -> tuple[list[WalletFifoPreviewLine], list[WalletFifoPreviewUnmatched]]:
-        fee = self.tax_service.trade_fee_accounting(event)
+        fee = self.tax_service.trade_fee_accounting(event, capture="consumption")
         if fee is None or not fee.separate_disposal:
             return [], []
         fee_event = event.model_copy(update={
@@ -13136,28 +13361,9 @@ class WalletFifoPreviewService:
         *,
         prefer_received_asset: bool = False,
     ) -> Decimal:
-        value = self.tax_service._eur_value(
-            event, prefer_received_asset=prefer_received_asset
-        )
-        fee = self.tax_service.trade_fee_accounting(event)
-        if fee is not None and fee.allocation == "disposal_cost":
-            return value - fee.value_eur if fee.value_eur is not None else value
-        if (
-            event.event_type == "trade"
-            and event.quantity < 0
-            and event.quote_asset
-            and event.fee_asset
-            and event.fee_quantity
-            and event.quote_asset.upper() == event.fee_asset.upper()
-        ):
-            fee_value = self.tax_service._asset_value_eur(
-                event.fee_asset,
-                abs(event.fee_quantity),
-                event.event_time,
-            )
-            if fee_value is not None:
-                return max(value - fee_value, Decimal("0"))
-        return value
+        if event.event_type == "trade" and event.quantity < 0:
+            return self.tax_service._disposal_value_eur(event)
+        return self.tax_service._eur_value(event, prefer_received_asset=prefer_received_asset, record=True)
 
     @staticmethod
     def _net_acquired_quantity(

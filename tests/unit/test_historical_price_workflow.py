@@ -28,6 +28,7 @@ from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.historical_prices import HistoricalPriceService
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.request_limits import RequestLimiter
+from steuerreport_v2.domain.tax_valuation import read_tax_valuation
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 
 
@@ -804,6 +805,53 @@ def test_tax_required_reporting_year_csv_uses_source_policy_not_utc_price_day(wo
     assert len(workflow.calls) == calls_before and not workflow.store.list_price_points()
 
 
+@pytest.mark.parametrize("unproven", [None, "missing_period", "different_batch", "mixed_source"])
+def test_manual_hnt_price_needs_original_helium_monthly_requirements(workflow, unproven):
+    workflow.mappings["HNT"] = workflow.original_mappings(workflow.service)["HNT"]
+    helium = workflow.store.create_import_batch(ImportBatchCreate(source="helium"))
+    other = workflow.store.create_import_batch(ImportBatchCreate(source="solana_rpc"))
+    monthly = {"Period Start (UTC)": "01.06.24"}
+    raw = workflow.store.add_raw_object(helium.batch_id, RawObjectCreate(payload_json=json.dumps(monthly)))
+    workflow.store.add_canonical_event(CanonicalEventCreate(
+        source="helium", asset="HNT", quantity=Decimal("2"), event_time=AT,
+        event_type="mining", raw_object_id=raw.raw_object_id, source_ref="synthetic-helium-monthly",
+    ))
+    if unproven:
+        batch = other if unproven in {"different_batch", "mixed_source"} else helium
+        raw = workflow.store.add_raw_object(batch.batch_id, RawObjectCreate(
+            payload_json=json.dumps({} if unproven == "missing_period" else monthly),
+        ))
+        workflow.store.add_canonical_event(CanonicalEventCreate(
+            source="solana_rpc" if unproven == "mixed_source" else "helium", asset="HNT",
+            quantity=Decimal("1"), event_time=AT, event_type="mining",
+            raw_object_id=raw.raw_object_id, source_ref="synthetic-unproven-hnt",
+        ))
+    before = source_snapshot(workflow)
+    query, planned = plan(workflow, scope="tax_required", year=2024, assets=["HNT"])
+    row, = planned["rows"]
+    assert row["status"] == "planned"
+    response = workflow.client.post(BASE + "/manual-previews", json={
+        "request_id": str(uuid4()), "query": query, "plan_sha256": planned["plan_sha256"],
+        "asset": "HNT", "price_date": "2024-06-02", "price_value": "3.50", "price_currency": "EUR",
+        "priced_at": "2024-06-02T11:30:00+00:00",
+        "price_evidence": manual_evidence_file(b"synthetic HNT market evidence"),
+    })
+    if unproven:
+        assert "asset_identity" not in row
+        error(response, "historical_price_manual_identity_ambiguous")
+    else:
+        assert row["asset_identity"] == {
+            "network": "solana",
+            "contract_address": "hntyVP6YFm1Hg25TN9WGLqM12b8TQmcknKrdu1oxWux",
+            "decimals": None, "basis": "helium_monthly_reward_export",
+        }
+        assert not row.get("mints")
+        preview = data(response)
+        assert preview["status"] == "ready" and preview["prices_count"] == 1
+    assert source_snapshot(workflow) == before
+    assert not workflow.calls and not workflow.store.list_price_points()
+
+
 def test_manual_eur_preview_preserves_original_and_writes_only_after_confirmed_apply(workflow):
     seed(workflow)
     request = manual_price_request(workflow)
@@ -863,6 +911,212 @@ def test_manual_eur_preview_preserves_original_and_writes_only_after_confirmed_a
     assert len(workflow.store.list_review_decisions()) == 1
 
 
+@pytest.mark.parametrize("after_apply", [False, True])
+@pytest.mark.parametrize("mutation", [
+    "preview_hash", "decision_id", "decision_type", "scope", "evidence_ref",
+    "updated_at", "updated_column", "created_at", "malformed_json", "extra_payload",
+])
+def test_apply_status_requires_exact_stored_decision_binding(workflow, after_apply, mutation):
+    seed(workflow)
+    preview = data(workflow.client.post(BASE + "/manual-previews", json=manual_price_request(workflow)))
+    decision_id = "historical-price:" + preview["id"]
+    if after_apply:
+        data(workflow.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)))
+        with workflow.store.connect() as con:
+            stored, = con.execute("select payload_json from review_decisions where id=?", [decision_id]).fetchone()
+        decision = json.loads(stored)
+    else:
+        decision = {
+            "decision_id": decision_id, "decision_type": "historical_price_import",
+            "scope": "historical_prices:" + preview["id"], "title": "Synthetic decision",
+            "rationale": "Synthetic binding regression, not an actual approval.", "actor": "synthetic-user",
+            "evidence_ref": "api:" + BASE + "/previews/" + preview["id"],
+            "payload": {"preview_sha256": preview["preview_sha256"]},
+            "created_at": AT.isoformat(),
+        }
+    if mutation == "preview_hash":
+        decision["payload"]["preview_sha256"] = "0" * 64
+    elif mutation == "updated_at":
+        decision["updated_at"] = "2026-11-15T11:00:00Z"
+    elif mutation == "created_at":
+        decision["created_at"] = "2023-01-01T00:00:00Z"
+    elif mutation == "updated_column":
+        pass
+    elif mutation == "extra_payload":
+        decision["payload"]["another_preview"] = "synthetic"
+    elif mutation != "malformed_json":
+        decision[mutation] = "synthetic-wrong-binding"
+    serialized = "{" if mutation == "malformed_json" else json.dumps(decision)
+    with workflow.store.connect() as con:
+        if after_apply:
+            con.execute("update review_decisions set payload_json=?, updated_at=? where id=?",
+                        [serialized, AT if mutation == "updated_column" else None, decision_id])
+        else:
+            con.execute("insert into review_decisions values (?, ?, ?, ?)",
+                        [decision_id, serialized, AT, AT if mutation == "updated_column" else None])
+        stored_before = con.execute("select * from review_decisions order by id").fetchall()
+    prices_before = workflow.store.list_price_points()
+    sources_before = source_snapshot(workflow)
+    callbacks_before = len(workflow.applied_callbacks)
+
+    error(workflow.client.get(BASE + f"/previews/{preview['id']}"), "historical_price_apply_decision_invalid")
+    error(workflow.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)),
+          "historical_price_apply_decision_invalid")
+    assert workflow.store.list_price_points() == prices_before
+    assert source_snapshot(workflow) == sources_before
+    with workflow.store.connect() as con:
+        assert con.execute("select * from review_decisions order by id").fetchall() == stored_before
+    assert not workflow.calls and len(workflow.applied_callbacks) == callbacks_before
+
+
+@pytest.mark.parametrize("mutation", ["decision_id", "prices_count", "applied", "symlink"])
+def test_apply_status_rejects_conflicting_local_receipt(workflow, mutation):
+    seed(workflow)
+    preview = data(workflow.client.post(BASE + "/manual-previews", json=manual_price_request(workflow)))
+    result = data(workflow.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)))
+    receipt = workflow.service._directory(preview["id"]) / "applied.json"
+    if mutation == "symlink":
+        target = receipt.with_name("synthetic-receipt-original.json")
+        receipt.rename(target)
+        receipt.symlink_to(target)
+    else:
+        damaged = dict(result)
+        damaged[mutation] = False if mutation == "applied" else 123 if mutation == "prices_count" else "other"
+        receipt.chmod(0o600)
+        receipt.write_text(json.dumps(damaged))
+    prices_before = workflow.store.list_price_points()
+    with workflow.store.connect() as con:
+        decisions_before = con.execute("select * from review_decisions order by id").fetchall()
+    error(workflow.client.get(BASE + f"/previews/{preview['id']}"), "historical_price_evidence_changed")
+    error(workflow.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)),
+          "historical_price_evidence_changed")
+    assert workflow.store.list_price_points() == prices_before
+    with workflow.store.connect() as con:
+        assert con.execute("select * from review_decisions order by id").fetchall() == decisions_before
+    assert len(workflow.applied_callbacks) == 1 and not workflow.calls
+
+
+def prepared_original(workflow, *, applied=True):
+    seed(workflow)
+    preview = data(workflow.client.post(BASE + "/manual-previews", json=manual_price_request(workflow)))
+    assert preview["price_bindings_version"] == 1
+    binding, = preview["price_bindings"]
+    assert binding["asset"] == "TOKEN000" and Decimal(binding["price_eur"]) == Decimal("125.5")
+    if applied:
+        data(workflow.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)))
+    endpoint = BASE + f"/previews/{preview['id']}/prices/{binding['price_id']}/evidence"
+    return preview, binding, endpoint
+
+
+def test_actual_import_price_id_links_original_without_admitting_time_or_method(workflow, monkeypatch):
+    from pathlib import Path
+    from steuerreport_v2.domain.price_import_evidence import PriceImportEvidenceService
+
+    preview, binding, endpoint = prepared_original(workflow)
+    before = source_snapshot(workflow)
+    prices = workflow.store.list_price_points()
+    decisions = workflow.store.list_review_decisions()
+    original = b"synthetic original price evidence"
+    sha = hashlib.sha256(original).hexdigest()
+    files = {path: path.read_bytes() for path in workflow.service.root.rglob("*") if path.is_file()}
+    reader = PriceImportEvidenceService(workflow.store)
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "read_bytes", lambda *_: pytest.fail("Unbounded reader access"))
+        guard.setattr(Path, "mkdir", lambda *_a, **_k: pytest.fail("Reader directory initialization"))
+        guard.setattr(workflow.store, "ensure_schema", lambda *_: pytest.fail("Reader schema initialization"))
+        report = reader.read(preview["id"], binding["price_id"])
+        assert reader.original(preview["id"], binding["price_id"], sha) == original
+    body = data(workflow.client.get(endpoint))
+    assert body["status"] == report.status == "verified_import_binding"
+    assert body["integrity_scope"] == "selected_price_only"
+    assert body["price_fingerprint"] == binding["price_fingerprint"]
+    assert body["strict_eligible"] is False and body["admission_status"] == "not_reviewed"
+    assert body["observed_at"] is body["price_published_at"] is body["fx_published_at"] is None
+    ref, = body["originals"]
+    assert ref["sha256"] == sha and ref["byte_length"] == len(original)
+    response = workflow.client.get(ref["download_url"])
+    assert response.status_code == 200 and response.content == original
+    assert str(workflow.store.path) not in json.dumps(body)
+    assert "source_reference" not in json.dumps(body)
+    assert source_snapshot(workflow) == before and workflow.store.list_price_points() == prices
+    assert workflow.store.list_review_decisions() == decisions
+    assert {path: path.read_bytes() for path in files} == files
+    assert not workflow.calls and len(workflow.applied_callbacks) == 1
+
+
+def test_price_binding_is_not_imported_before_explicit_apply(workflow):
+    _, _, endpoint = prepared_original(workflow, applied=False)
+    error(workflow.client.get(endpoint), "historical_price_not_applied")
+    assert not workflow.store.list_price_points() and not workflow.store.list_review_decisions()
+
+
+@pytest.mark.parametrize("field,value", [("price_eur", "999"), ("source", "synthetic-other"), ("confidence", "0.5")])
+def test_changed_live_price_cannot_reuse_original_binding(workflow, field, value):
+    _, binding, endpoint = prepared_original(workflow)
+    assert field in {"price_eur", "source", "confidence"}
+    with workflow.store.connect() as con:
+        con.execute(f"update price_ledger set {field}=? where price_id=?", [value, binding["price_id"]])
+    before = workflow.store.list_price_points()
+    error(workflow.client.get(endpoint), "historical_price_binding_invalid")
+    assert workflow.store.list_price_points() == before
+
+
+def test_another_real_price_id_cannot_claim_the_previews_original(workflow):
+    from steuerreport_v2.contracts.prices import PricePointCreate
+
+    preview, _, _ = prepared_original(workflow)
+    other = workflow.store.add_price_point(PricePointCreate(asset="TOKEN000", price_eur=Decimal("125.5"),
+        priced_at=AT, source="synthetic-other"))
+    error(workflow.client.get(BASE + f"/previews/{preview['id']}/prices/{other.price_id}/evidence"),
+          "historical_price_binding_invalid")
+
+
+@pytest.mark.parametrize("mutation", ["missing_binding", "duplicate_binding", "wrong_hash", "wrong_decision", "symlink_original", "row_without_evidence"])
+def test_import_original_reader_rejects_missing_or_corrupted_binding(workflow, mutation):
+    preview, _, endpoint = prepared_original(workflow)
+    directory = workflow.service._directory(preview["id"])
+    if mutation == "wrong_decision":
+        with workflow.store.connect() as con:
+            con.execute("update review_decisions set payload_json='{}' where id=?", ["historical-price:" + preview["id"]])
+        expected = "historical_price_apply_decision_invalid"
+    elif mutation == "symlink_original":
+        path = workflow.service._path("evidence", preview["evidence"][0]["sha256"] + ".body")
+        target = path.with_suffix(".outside-fixture")
+        path.rename(target)
+        path.symlink_to(target)
+        expected = "historical_price_evidence_changed"
+    else:
+        modified = dict(preview)
+        modified.pop("applied", None)
+        if mutation == "missing_binding":
+            modified.pop("price_bindings_version")
+            expected = "historical_price_binding_missing"
+        elif mutation == "duplicate_binding":
+            modified["price_bindings"].append(dict(modified["price_bindings"][0]))
+            expected = "historical_price_binding_invalid"
+        elif mutation == "row_without_evidence":
+            modified["rows"][0]["evidence_sha256"] = []
+            expected = "historical_price_binding_invalid"
+        else:
+            modified["price_bindings"][0]["price_fingerprint"] = "0" * 64
+            expected = "historical_price_binding_invalid"
+        modified["preview_sha256"] = module.digest({k: v for k, v in modified.items() if k != "preview_sha256"})
+        file = directory / "preview.json"
+        file.chmod(0o600)
+        file.write_text(json.dumps(modified))
+        # Bind a synthetic stored decision to the modified fixture; no real approval.
+        with workflow.store.connect() as con:
+            raw, = con.execute("select payload_json from review_decisions where id=?", ["historical-price:" + preview["id"]]).fetchone()
+            decision = json.loads(raw)
+            decision["payload"]["preview_sha256"] = modified["preview_sha256"]
+            con.execute("update review_decisions set payload_json=? where id=?", [json.dumps(decision), decision["decision_id"]])
+        receipt = directory / "applied.json"
+        receipt.unlink()
+    before = workflow.store.list_price_points()
+    error(workflow.client.get(endpoint), expected)
+    assert workflow.store.list_price_points() == before and not workflow.calls
+
+
 @pytest.mark.parametrize(
     "base,quote,rate,expected",
     [("USD", "EUR", "0.9", "90"), ("EUR", "USD", "1.25", "80")],
@@ -870,7 +1124,7 @@ def test_manual_eur_preview_preserves_original_and_writes_only_after_confirmed_a
 def test_manual_usd_price_uses_bound_fx_evidence_and_existing_fx_policy(
     workflow, base, quote, rate, expected,
 ):
-    seed(workflow)
+    [event] = seed(workflow, kind="trade")
     fx_original = b"synthetic documented FX evidence"
     request = manual_price_request(
         workflow,
@@ -916,7 +1170,22 @@ def test_manual_usd_price_uses_bound_fx_evidence_and_existing_fx_policy(
         BASE + f"/previews/{preview['id']}/apply", json=approval(preview),
     ))
     assert applied["applied"] is True
-    assert workflow.store.list_price_points()[0].price_eur == Decimal(expected)
+    [point] = workflow.store.list_price_points()
+    assert point.price_eur == Decimal(expected)
+    result = read_tax_valuation(workflow.store, event.event_id).model_dump(mode="json")
+    assert result["status"] == "recorded"
+    [valuation] = result["entries"]
+    assert valuation["price_id"] == point.price_id
+    assert valuation["price_origin"] == "import_snapshot"
+    assert Decimal(valuation["unit_price_eur"]) == Decimal(expected)
+    assert valuation["price_original_currency"] == "USD"
+    assert Decimal(valuation["price_original_value"]) == Decimal("100")
+    assert Decimal(valuation["fx_rate_to_eur"]) == Decimal(expected) / Decimal("100")
+    assert valuation["fx_source"] == "Synthetic FX source"
+    assert valuation["fx_date"] == "2024-05-31"
+    assert valuation["price_observed_at"] is None
+    assert valuation["import_preview_id"] == preview["id"]
+    assert set(valuation["source_sha256"]) == hashes
     assert not workflow.calls
 
 

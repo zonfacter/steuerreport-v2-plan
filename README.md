@@ -130,6 +130,21 @@ des Secret-Stores ersetzt weder Dateirechte noch Host-/Backup-Verschluesselung.
 Kein Schluessel, Profil oder privater Export darf in den Build-Kontext oder
 in ein Image kopiert werden. `.dockerignore` verwendet eine Positivliste.
 
+Eine einzelne Datenbankkopie ersetzt diese vollstaendige Volumesicherung nicht.
+Fuer eine bereits sauber geschlossene DuckDB steht im Entwicklungsstand ein
+explizites, nicht ueberschreibendes Offline-Werkzeug zur Verfuegung:
+`python -m steuerreport_v2.db.offline_snapshot --help`. Es prueft Kopie und
+Tabellen und verweigert vorhandene WALs oder belegte Ziele. Es stoppt keine
+Dienste und repariert keine abgestuerzte Datenbank. Anwendung, Rueckweg und
+Grenzen: [Offline-Datenbankkopie](docs/OFFLINE_DATENBANKKOPIE.md).
+
+Fuer den vollstaendigen persistenten Docker-Datenstand gibt es daneben den
+separaten Betreiberhelfer `scripts/docker_state_v2.py`: Backup einer bereits
+gestoppten Quelle, Archivpruefung und isolierte Wiederherstellung in neue
+Volumes. Er wird nicht von der Webanwendung ausgefuehrt und benoetigt keinen
+KI-Zugang. Ausfuehrung, Voraussetzungen und Grenzen:
+[Docker-Backup und Restore](docs/DOCKER_BACKUP_RESTORE.md).
+
 ### Images veroeffentlichen
 
 Der Workflow `Publish GHCR Image` startet bei veroeffentlichten Releases
@@ -249,6 +264,28 @@ Installationszahlen und private Diagnoseergebnisse werden nicht veroeffentlicht.
 Details und Pruefnachweise: [Preisablauf](docs/HISTORISCHE_EUR_PREISE.md)
 und [rc32](docs/RELEASE_0.2.0rc32.md).
 
+Unveroeffentlichte Weiterentwicklung fuer direkte Preisauftraege:
+[Speicherbeleg und Ausgang nach einem Abbruch pruefen](docs/ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md).
+Ebenfalls unveroeffentlicht: [Stichtagsreferenz und Kurs-/FX-Zeitbeleg
+auseinanderhalten](docs/STICHTAG_ZEITBELEGE.md). Ein Tagesanker oder eine
+Tokenannahme ersetzt keinen Beobachtungs- oder Veroeffentlichungsnachweis.
+Ein reiner originalgebundener Zulassungsbaustein und der korrigierte
+historische Uebernahmenachweis sind getrennt dokumentiert:
+[Belegzulassung und Nachweisgrenzen (Entwicklung)](docs/audit/ISSUE46_63_BELEGZULASSUNG_2026-11-15.md).
+Der nachfolgende Entwicklungsstand macht unpruefbare Vorschauen in der Liste
+sichtbar und verknuepft neu gebundene uebernommene Preis-IDs lesend mit ihren
+Originaldateien. Dieser Importbeleg ist keine Zeit-/Methodenzulassung.
+[Vertrag des Importbeleg-Readers](docs/audit/ISSUE46_IMPORTBELEG_READER_VERTRAG_2026-11-15.md).
+Darauf aufbauend bietet der aktuelle Entwicklungszweig eine zweistufige
+menschliche Preiszeit-/Methodenbestaetigung mit gebundenen Originalen und
+ausdruecklichem append-only Widerruf. Keine KI, automatische Zustimmung oder
+steuerliche Jahresfreigabe. Status und Grenzen:
+[Vertrag](docs/audit/ISSUE46_MENSCHLICHE_PREISBESTAETIGUNG_VERTRAG_2026-11-15.md),
+[Integrationsnachweis](docs/audit/ISSUE46_MENSCHLICHE_PREISBESTAETIGUNG_2026-11-15.md).
+Preiszeilen/Checkpoint werden gemeinsam gespeichert, die anschliessende
+Pipeline bleibt ein getrennter Schritt. Keine automatische Wiederholung und
+keine Jahresfreigabe; der moderne historische Vorschauablauf bleibt erhalten.
+
 ## KI-Einrichtung
 
 ### Zweck Und Grenzen
@@ -342,7 +379,20 @@ vorhandene Steuerstaende bleiben davon unberuehrt.
 
 ## Native Installation
 
-Python 3.11+ und Node.js werden vorausgesetzt.
+Python ab 3.11.0 und fuer den Frontendbau Node.js 22 (wie in Docker und CI)
+werden vorausgesetzt. Die Frontend-Abhaengigkeiten benoetigen mindestens
+Node.js 20.19.0; Node 18 ist keine unterstuetzte Build-Baseline. Bei Nutzung
+des fertigen Docker-Images sind Python und Node.js auf dem Host nicht erforderlich.
+Das Runtime-Lockfile
+enthaelt fuer diese Untergrenze `soupsieve==2.10`: Version 3.0.4 verlangt
+Python 3.11.5. Der aeltere Pin verzichtet auf spaetere Aenderungen von Soup
+Sieve; laut PyPI meldet 2.10 derzeit keine Advisories, waehrend 2.8.3 vier
+bekannte Sicherheitsluecken hat. Bei Updates muessen Kompatibilitaet und
+Sicherheit erneut geprueft werden. Die CI prueft Python 3.11.0; das im Dockerfile
+gepinnt referenzierte Python-Image enthaelt derzeit 3.11.17. Ein neuer
+Image-Digest oder ein Lockfile-Update erfordert eine erneute Pruefung.
+Einzelheiten und reproduzierbare Tests stehen im
+[Python-Lockfile-Audit](docs/audit/python-minimum-lock-issue47.md).
 
 ```bash
 python3 -m pip install -c requirements-runtime.lock -e '.[dev]'

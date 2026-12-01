@@ -4485,6 +4485,50 @@
         "title": "ApiResponse[CurrentPortfolioPriceBackfillResult]",
         "type": "object"
       },
+      "ApiResponse_CurrentPortfolioPriceBackfillStatus_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentPortfolioPriceBackfillStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[CurrentPortfolioPriceBackfillStatus]",
+        "type": "object"
+      },
       "ApiResponse_DemoSeedResult_": {
         "properties": {
           "data": {
@@ -5011,6 +5055,94 @@
           }
         },
         "title": "ApiResponse[ExternalPriceBackfillResult]",
+        "type": "object"
+      },
+      "ApiResponse_ExternalPriceBackfillStatus_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalPriceBackfillStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[ExternalPriceBackfillStatus]",
+        "type": "object"
+      },
+      "ApiResponse_ExternalPriceBackfillStorageUnknown_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalPriceBackfillStorageUnknown"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[ExternalPriceBackfillStorageUnknown]",
         "type": "object"
       },
       "ApiResponse_FairspotStakingReconciliationReport_": {
@@ -7257,6 +7389,50 @@
         "title": "ApiResponse[PortfolioWalletHistoryImportResult]",
         "type": "object"
       },
+      "ApiResponse_PriceAdmissionReport_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceAdmissionReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[PriceAdmissionReport]",
+        "type": "object"
+      },
       "ApiResponse_PriceCoverageReport_": {
         "properties": {
           "data": {
@@ -7475,6 +7651,50 @@
           }
         },
         "title": "ApiResponse[PriceGapDecisionResult]",
+        "type": "object"
+      },
+      "ApiResponse_PriceImportEvidenceReport_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceImportEvidenceReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[PriceImportEvidenceReport]",
         "type": "object"
       },
       "ApiResponse_PriceQualityBinanceNormalizerReport_": {
@@ -10865,6 +11085,50 @@
         "title": "ApiResponse[TaxTimePrecisionAudit]",
         "type": "object"
       },
+      "ApiResponse_TaxValuationEvidence_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaxValuationEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[TaxValuationEvidence]",
+        "type": "object"
+      },
       "ApiResponse_TaxYearAssetFifoCorrectionReviewReport_": {
         "properties": {
           "data": {
@@ -12183,6 +12447,50 @@
           }
         },
         "title": "ApiResponse[Union[LegalResearchFreshnessReport, NoneType]]",
+        "type": "object"
+      },
+      "ApiResponse_Union_PriceAdmissionReport__NoneType__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceAdmissionReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[Union[PriceAdmissionReport, NoneType]]",
         "type": "object"
       },
       "ApiResponse_Union_SourceRegistryRunReport__NoneType__": {
@@ -15581,6 +15889,54 @@
         "title": "ApiResponse[list[FlowEntry]]",
         "type": "object"
       },
+      "ApiResponse_list_HistoricalPricePreviewListItem__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HistoricalPricePreviewListItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[list[HistoricalPricePreviewListItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_ImportBatch__": {
         "properties": {
           "data": {
@@ -16061,55 +16417,6 @@
         "title": "ApiResponse[list[V1ReferenceMetric]]",
         "type": "object"
       },
-      "ApiResponse_list_dict__": {
-        "properties": {
-          "data": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Data"
-          },
-          "errors": {
-            "items": {
-              "$ref": "#/components/schemas/ApiMessage"
-            },
-            "title": "Errors",
-            "type": "array"
-          },
-          "status": {
-            "default": "ok",
-            "enum": [
-              "ok",
-              "warning",
-              "error"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "trace_id": {
-            "title": "Trace Id",
-            "type": "string"
-          },
-          "warnings": {
-            "items": {
-              "$ref": "#/components/schemas/ApiMessage"
-            },
-            "title": "Warnings",
-            "type": "array"
-          }
-        },
-        "title": "ApiResponse[list[dict]]",
-        "type": "object"
-      },
       "ApiResponse_list_dict_str__object___": {
         "properties": {
           "data": {
@@ -16479,6 +16786,19 @@
             ],
             "title": "Current Priced At"
           },
+          "price_admission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceAdmissionReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_time": {
+            "$ref": "#/components/schemas/PriceTimeAssessment"
+          },
           "provider_id": {
             "anyOf": [
               {
@@ -16579,6 +16899,7 @@
         "required": [
           "asset",
           "current_price_status",
+          "price_time",
           "status",
           "reason"
         ],
@@ -16649,6 +16970,11 @@
             "default": false,
             "title": "Strict Ready",
             "type": "boolean"
+          },
+          "time_review_count": {
+            "default": 0,
+            "title": "Time Review Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -29486,6 +29812,13 @@
       },
       "CurrentPortfolioPriceBackfillJob": {
         "properties": {
+          "additional_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Additional Reasons",
+            "type": "array"
+          },
           "asset": {
             "title": "Asset",
             "type": "string"
@@ -29589,6 +29922,19 @@
             "title": "Provider",
             "type": "string"
           },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Eindeutige Kennung fuer einen bewusst neuen Apply; Wiederholungen derselben Kennung werden blockiert.",
+            "title": "Request Id"
+          },
           "timeout_seconds": {
             "default": 20,
             "title": "Timeout Seconds",
@@ -29627,6 +29973,7 @@
             "type": "integer"
           },
           "imported_prices": {
+            "minimum": 0.0,
             "title": "Imported Prices",
             "type": "integer"
           },
@@ -29637,6 +29984,12 @@
             "title": "Jobs",
             "type": "array"
           },
+          "operation_kind": {
+            "const": "current_portfolio",
+            "default": "current_portfolio",
+            "title": "Operation Kind",
+            "type": "string"
+          },
           "pipeline": {
             "anyOf": [
               {
@@ -29646,6 +29999,26 @@
                 "type": "null"
               }
             ]
+          },
+          "pipeline_effects": {
+            "default": "not_started",
+            "enum": [
+              "not_started",
+              "completed",
+              "unknown_or_partial"
+            ],
+            "title": "Pipeline Effects",
+            "type": "string"
+          },
+          "pipeline_status": {
+            "default": "not_started",
+            "enum": [
+              "not_started",
+              "completed",
+              "failed"
+            ],
+            "title": "Pipeline Status",
+            "type": "string"
           },
           "planned_jobs": {
             "title": "Planned Jobs",
@@ -29660,9 +30033,27 @@
             "title": "Priced At",
             "type": "string"
           },
+          "result_journal_status": {
+            "default": "not_started",
+            "enum": [
+              "not_started",
+              "recorded",
+              "unknown"
+            ],
+            "title": "Result Journal Status",
+            "type": "string"
+          },
           "skipped": {
             "title": "Skipped",
             "type": "integer"
+          },
+          "stored_price_ids": {
+            "description": "Bei Rueckkehr des Speicheraufrufs bestaetigte IDs; kein spaeterer Bestandsnachweis",
+            "items": {
+              "type": "string"
+            },
+            "title": "Stored Price Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -29679,6 +30070,76 @@
           "jobs"
         ],
         "title": "CurrentPortfolioPriceBackfillResult",
+        "type": "object"
+      },
+      "CurrentPortfolioPriceBackfillStatus": {
+        "properties": {
+          "checkpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceBackfillCheckpoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkpoint_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Sha256"
+          },
+          "explanation": {
+            "title": "Explanation",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentPortfolioPriceBackfillResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "recorded",
+              "checkpointed",
+              "unknown_or_running",
+              "not_found"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "explanation"
+        ],
+        "title": "CurrentPortfolioPriceBackfillStatus",
+        "type": "object"
+      },
+      "CurrentPortfolioPriceBackfillStatusRequest": {
+        "properties": {
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "CurrentPortfolioPriceBackfillStatusRequest",
         "type": "object"
       },
       "DemoSeedResult": {
@@ -32790,6 +33251,12 @@
       },
       "DivorceValuationGate": {
         "properties": {
+          "accepted_price_time_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Accepted Price Time Count",
+            "type": "integer"
+          },
           "accepted_review_asset_count": {
             "default": 0,
             "title": "Accepted Review Asset Count",
@@ -32837,6 +33304,40 @@
             "title": "Positions Count",
             "type": "integer"
           },
+          "price_admission_state_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Admission State Sha256"
+          },
+          "price_time_policy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Time Policy Id"
+          },
+          "price_time_policy_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Time Policy Version"
+          },
           "prior_day_price_count": {
             "default": 0,
             "title": "Prior Day Price Count",
@@ -32873,6 +33374,11 @@
             },
             "title": "Token Review Evidence Refs",
             "type": "array"
+          },
+          "unverified_price_time_count": {
+            "default": 0,
+            "title": "Unverified Price Time Count",
+            "type": "integer"
           },
           "valuation_at": {
             "format": "date-time",
@@ -33647,6 +34153,19 @@
             "title": "Provider",
             "type": "string"
           },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kennung fuer einen bewusst neuen historischen Apply; Wiederholungen werden blockiert.",
+            "title": "Request Id"
+          },
           "timeout_seconds": {
             "default": 20,
             "title": "Timeout Seconds",
@@ -33690,6 +34209,7 @@
             "type": "integer"
           },
           "imported_prices": {
+            "minimum": 0.0,
             "title": "Imported Prices",
             "type": "integer"
           },
@@ -33699,6 +34219,12 @@
             },
             "title": "Jobs",
             "type": "array"
+          },
+          "operation_kind": {
+            "const": "historical",
+            "default": "historical",
+            "title": "Operation Kind",
+            "type": "string"
           },
           "pipeline": {
             "anyOf": [
@@ -33710,6 +34236,26 @@
               }
             ]
           },
+          "pipeline_effects": {
+            "default": "not_started",
+            "enum": [
+              "not_started",
+              "completed",
+              "unknown_or_partial"
+            ],
+            "title": "Pipeline Effects",
+            "type": "string"
+          },
+          "pipeline_status": {
+            "default": "not_started",
+            "enum": [
+              "not_started",
+              "completed",
+              "failed"
+            ],
+            "title": "Pipeline Status",
+            "type": "string"
+          },
           "planned_jobs": {
             "title": "Planned Jobs",
             "type": "integer"
@@ -33718,9 +34264,27 @@
             "title": "Requirements Count",
             "type": "integer"
           },
+          "result_journal_status": {
+            "default": "not_started",
+            "enum": [
+              "not_started",
+              "recorded",
+              "unknown"
+            ],
+            "title": "Result Journal Status",
+            "type": "string"
+          },
           "skipped": {
             "title": "Skipped",
             "type": "integer"
+          },
+          "stored_price_ids": {
+            "description": "Beim erfolgreichen Speichern zurueckgegebene Preis-IDs, kein spaeterer Bestandsnachweis",
+            "items": {
+              "type": "string"
+            },
+            "title": "Stored Price Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -33736,6 +34300,94 @@
           "jobs"
         ],
         "title": "ExternalPriceBackfillResult",
+        "type": "object"
+      },
+      "ExternalPriceBackfillStatus": {
+        "properties": {
+          "checkpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceBackfillCheckpoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkpoint_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Sha256"
+          },
+          "explanation": {
+            "title": "Explanation",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalPriceBackfillResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "recorded",
+              "checkpointed",
+              "unknown_or_running",
+              "not_found"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "explanation"
+        ],
+        "title": "ExternalPriceBackfillStatus",
+        "type": "object"
+      },
+      "ExternalPriceBackfillStatusRequest": {
+        "properties": {
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "ExternalPriceBackfillStatusRequest",
+        "type": "object"
+      },
+      "ExternalPriceBackfillStorageUnknown": {
+        "properties": {
+          "pipeline_status": {
+            "const": "not_started",
+            "default": "not_started",
+            "title": "Pipeline Status",
+            "type": "string"
+          },
+          "storage_status": {
+            "const": "unknown",
+            "default": "unknown",
+            "title": "Storage Status",
+            "type": "string"
+          }
+        },
+        "title": "ExternalPriceBackfillStorageUnknown",
         "type": "object"
       },
       "FairspotStakingDecisionLayer": {
@@ -34216,6 +34868,160 @@
           "confirm_external_request"
         ],
         "title": "HistoricalPriceFetch",
+        "type": "object"
+      },
+      "HistoricalPricePreviewListItem": {
+        "additionalProperties": false,
+        "description": "Integritaetszustand einer Vorschau, keine Inhalts- oder Methodenfreigabe.",
+        "properties": {
+          "applied": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied"
+          },
+          "collection_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Complete"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "historical_price_evidence_changed",
+                  "historical_price_apply_decision_invalid",
+                  "historical_price_preview_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "integrity_status": {
+            "enum": [
+              "verified",
+              "unavailable"
+            ],
+            "title": "Integrity Status",
+            "type": "string"
+          },
+          "manual": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual"
+          },
+          "open_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Count"
+          },
+          "parent_preview_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Preview Id"
+          },
+          "pending_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Count"
+          },
+          "preview_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Sha256"
+          },
+          "prices_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices Count"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "no_prices",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "integrity_status"
+        ],
+        "title": "HistoricalPricePreviewListItem",
         "type": "object"
       },
       "HistoricalPriceQuery": {
@@ -42880,6 +43686,11 @@
             "title": "Position Count",
             "type": "integer"
           },
+          "unpriced_position_count": {
+            "default": 0,
+            "title": "Unpriced Position Count",
+            "type": "integer"
+          },
           "value_eur": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Value Eur",
@@ -43031,6 +43842,7 @@
           },
           "price_status": {
             "default": "missing",
+            "description": "Alter anhand des gespeicherten Preiszeitpunkts; dieser kann eine Abrufzeit sein. Kein Nachweis der Anbieter-Kursfrische.",
             "title": "Price Status",
             "type": "string"
           },
@@ -43147,6 +43959,11 @@
           },
           "position_count": {
             "title": "Position Count",
+            "type": "integer"
+          },
+          "unpriced_position_count": {
+            "default": 0,
+            "title": "Unpriced Position Count",
             "type": "integer"
           },
           "value_eur": {
@@ -43526,6 +44343,17 @@
             ],
             "title": "Price Eur"
           },
+          "price_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Id"
+          },
           "price_source": {
             "anyOf": [
               {
@@ -43703,6 +44531,44 @@
           "status"
         ],
         "title": "PortfolioPriceQuality",
+        "type": "object"
+      },
+      "PortfolioPriceSelectionDiagnostic": {
+        "properties": {
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "candidate_count": {
+            "default": 0,
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "eligible_price_found": {
+            "default": false,
+            "title": "Eligible Price Found",
+            "type": "boolean"
+          },
+          "event_quote_count": {
+            "default": 0,
+            "title": "Event Quote Count",
+            "type": "integer"
+          },
+          "future_count": {
+            "default": 0,
+            "title": "Future Count",
+            "type": "integer"
+          },
+          "nonpositive_count": {
+            "default": 0,
+            "title": "Nonpositive Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset"
+        ],
+        "title": "PortfolioPriceSelectionDiagnostic",
         "type": "object"
       },
       "PortfolioReconciliationRefreshConnectorResult": {
@@ -44317,6 +45183,13 @@
             "title": "Positions",
             "type": "array"
           },
+          "price_selection_diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioPriceSelectionDiagnostic"
+            },
+            "title": "Price Selection Diagnostics",
+            "type": "array"
+          },
           "resolved_account_aliases": {
             "items": {
               "$ref": "#/components/schemas/PortfolioAccountAlias"
@@ -44339,12 +45212,28 @@
             "title": "Total Value Eur",
             "type": "string"
           },
+          "total_value_semantics": {
+            "default": "",
+            "title": "Total Value Semantics",
+            "type": "string"
+          },
           "unresolved_truncated_accounts": {
             "items": {
               "type": "string"
             },
             "title": "Unresolved Truncated Accounts",
             "type": "array"
+          },
+          "valuation_coverage_status": {
+            "default": "empty",
+            "description": "Abdeckung der enthaltenen Positionen mit technisch nicht ausgeschlossenen Preiszeilen, keine Aussage ueber Frische oder Marktwertfreigabe.",
+            "enum": [
+              "complete",
+              "partial",
+              "empty"
+            ],
+            "title": "Valuation Coverage Status",
+            "type": "string"
           }
         },
         "required": [
@@ -44849,6 +45738,22 @@
             "title": "Total Value Eur",
             "type": "string"
           },
+          "total_value_semantics": {
+            "default": "",
+            "title": "Total Value Semantics",
+            "type": "string"
+          },
+          "valuation_coverage_status": {
+            "default": "empty",
+            "description": "Nur Preisabdeckung der enthaltenen Positionen, keine Frische- oder Marktwertfreigabe.",
+            "enum": [
+              "complete",
+              "partial",
+              "empty"
+            ],
+            "title": "Valuation Coverage Status",
+            "type": "string"
+          },
           "value_delta_eur": {
             "anyOf": [
               {
@@ -44905,6 +45810,7 @@
             "title": "Current Price Source"
           },
           "current_price_status": {
+            "description": "Alter des gespeicherten Zeitpunkts, nicht verifizierte Anbieter-Kursfrische.",
             "title": "Current Price Status",
             "type": "string"
           },
@@ -45351,6 +46257,513 @@
         "title": "PresetWrite",
         "type": "object"
       },
+      "PriceAdmissionApply": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledge_original_verified": {
+            "title": "Acknowledge Original Verified",
+            "type": "boolean"
+          },
+          "acknowledge_scope_limited": {
+            "title": "Acknowledge Scope Limited",
+            "type": "boolean"
+          },
+          "draft_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Draft Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft_sha256",
+          "acknowledge_original_verified",
+          "acknowledge_scope_limited"
+        ],
+        "title": "PriceAdmissionApply",
+        "type": "object"
+      },
+      "PriceAdmissionDraftRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Actor",
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/PriceEvidenceIdentity"
+          },
+          "method": {
+            "$ref": "#/components/schemas/PriceEvidenceMethod"
+          },
+          "method_original": {
+            "$ref": "#/components/schemas/PriceMethodOriginal"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/PriceAdmissionObservationInput"
+          },
+          "preview_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Preview Sha256",
+            "type": "string"
+          },
+          "price_fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Price Fingerprint",
+            "type": "string"
+          },
+          "rationale": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "valuation_at": {
+            "format": "date-time",
+            "title": "Valuation At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_sha256",
+          "price_fingerprint",
+          "valuation_at",
+          "identity",
+          "observation",
+          "method",
+          "actor",
+          "rationale",
+          "request_id",
+          "method_original"
+        ],
+        "title": "PriceAdmissionDraftRequest",
+        "type": "object"
+      },
+      "PriceAdmissionFxInput": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "enum": [
+              "USD",
+              "EUR"
+            ],
+            "title": "Base",
+            "type": "string"
+          },
+          "evidence_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Sha256",
+            "type": "string"
+          },
+          "locator": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Locator",
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "quote": {
+            "enum": [
+              "USD",
+              "EUR"
+            ],
+            "title": "Quote",
+            "type": "string"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              }
+            ],
+            "title": "Rate"
+          },
+          "reference_at": {
+            "format": "date-time",
+            "title": "Reference At",
+            "type": "string"
+          },
+          "source": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "quote",
+          "rate",
+          "reference_at",
+          "published_at",
+          "evidence_sha256",
+          "locator",
+          "source"
+        ],
+        "title": "PriceAdmissionFxInput",
+        "type": "object"
+      },
+      "PriceAdmissionObservationInput": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Sha256",
+            "type": "string"
+          },
+          "fx": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceAdmissionFxInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity": {
+            "$ref": "#/components/schemas/PriceEvidenceIdentity"
+          },
+          "kind": {
+            "enum": [
+              "observed_quote",
+              "daily_reference"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locator": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Locator",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "quote_currency": {
+            "enum": [
+              "EUR",
+              "USD"
+            ],
+            "title": "Quote Currency",
+            "type": "string"
+          },
+          "source": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "identity",
+          "quote_currency",
+          "value",
+          "kind",
+          "published_at",
+          "evidence_sha256",
+          "locator",
+          "source"
+        ],
+        "title": "PriceAdmissionObservationInput",
+        "type": "object"
+      },
+      "PriceAdmissionReport": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Actor",
+            "type": "string"
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/PriceEvidenceAdmission"
+          },
+          "can_apply": {
+            "title": "Can Apply",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draft_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Draft Sha256",
+            "type": "string"
+          },
+          "explanation": {
+            "default": "Menschlich bestaetigte Zuordnung nur dieser Preis-ID, Methode und dieses Bewertungszeitpunkts. Keine automatische Echtheits-, Token-, Steuerjahres- oder Rechtsfreigabe; bestehende Preiswahl und weitere Gates bleiben getrennt.",
+            "title": "Explanation",
+            "type": "string"
+          },
+          "format_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Format Version",
+            "type": "integer"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/PriceEvidenceIdentity"
+          },
+          "method": {
+            "$ref": "#/components/schemas/PriceEvidenceMethod"
+          },
+          "method_original": {
+            "$ref": "#/components/schemas/PriceImportOriginalRef"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/PriceEvidenceObservation"
+          },
+          "originals": {
+            "items": {
+              "$ref": "#/components/schemas/PriceImportOriginalRef"
+            },
+            "title": "Originals",
+            "type": "array"
+          },
+          "preview_id": {
+            "format": "uuid",
+            "title": "Preview Id",
+            "type": "string"
+          },
+          "price_fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Price Fingerprint",
+            "type": "string"
+          },
+          "price_id": {
+            "format": "uuid",
+            "title": "Price Id",
+            "type": "string"
+          },
+          "rationale": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "revocation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "prepared",
+              "blocked",
+              "human_approved",
+              "revoked",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "validation_policy_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Validation Policy Sha256",
+            "type": "string"
+          },
+          "valuation_at": {
+            "format": "date-time",
+            "title": "Valuation At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "request_id",
+          "preview_id",
+          "price_id",
+          "draft_sha256",
+          "price_fingerprint",
+          "created_at",
+          "validation_policy_sha256",
+          "valuation_at",
+          "identity",
+          "observation",
+          "method",
+          "actor",
+          "rationale",
+          "assessment",
+          "can_apply",
+          "method_original",
+          "originals"
+        ],
+        "title": "PriceAdmissionReport",
+        "type": "object"
+      },
+      "PriceAdmissionRevoke": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledge_revocation": {
+            "title": "Acknowledge Revocation",
+            "type": "boolean"
+          },
+          "actor": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Actor",
+            "type": "string"
+          },
+          "draft_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Draft Sha256",
+            "type": "string"
+          },
+          "rationale": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft_sha256",
+          "actor",
+          "rationale",
+          "acknowledge_revocation"
+        ],
+        "title": "PriceAdmissionRevoke",
+        "type": "object"
+      },
+      "PriceBackfillCheckpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "format_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Format Version",
+            "type": "integer"
+          },
+          "operation_kind": {
+            "enum": [
+              "current_portfolio",
+              "historical"
+            ],
+            "title": "Operation Kind",
+            "type": "string"
+          },
+          "pipeline_status": {
+            "enum": [
+              "not_started",
+              "running_or_interrupted",
+              "completed",
+              "failed"
+            ],
+            "title": "Pipeline Status",
+            "type": "string"
+          },
+          "stored_at": {
+            "format": "date-time",
+            "title": "Stored At",
+            "type": "string"
+          },
+          "stored_price_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Stored Price Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "operation_kind",
+          "stored_at",
+          "stored_price_ids",
+          "pipeline_status"
+        ],
+        "title": "PriceBackfillCheckpoint",
+        "type": "object"
+      },
       "PriceCoverageReport": {
         "properties": {
           "missing": {
@@ -45566,6 +46979,400 @@
         "title": "PriceDeleteResult",
         "type": "object"
       },
+      "PriceEvidenceAdmission": {
+        "additionalProperties": false,
+        "properties": {
+          "binding_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Binding Sha256",
+            "type": "string"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          },
+          "evidence_origin": {
+            "enum": [
+              "operator_confirmed",
+              "unverified"
+            ],
+            "title": "Evidence Origin",
+            "type": "string"
+          },
+          "original_integrity_verified": {
+            "title": "Original Integrity Verified",
+            "type": "boolean"
+          },
+          "policy_id": {
+            "const": "stichtag-price-evidence-admission",
+            "default": "stichtag-price-evidence-admission",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_version": {
+            "default": 1,
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Policy Version",
+            "type": "integer"
+          },
+          "reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "human_approved",
+              "not_approved",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "strict_eligible": {
+            "title": "Strict Eligible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "strict_eligible",
+          "binding_sha256",
+          "original_integrity_verified",
+          "evidence_origin"
+        ],
+        "title": "PriceEvidenceAdmission",
+        "type": "object"
+      },
+      "PriceEvidenceFx": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "enum": [
+              "USD",
+              "EUR"
+            ],
+            "title": "Base",
+            "type": "string"
+          },
+          "captured_at": {
+            "format": "date-time",
+            "title": "Captured At",
+            "type": "string"
+          },
+          "evidence_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Sha256",
+            "type": "string"
+          },
+          "locator": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Locator",
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "quote": {
+            "enum": [
+              "USD",
+              "EUR"
+            ],
+            "title": "Quote",
+            "type": "string"
+          },
+          "rate": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Rate",
+            "type": "string"
+          },
+          "reference_at": {
+            "format": "date-time",
+            "title": "Reference At",
+            "type": "string"
+          },
+          "source": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "quote",
+          "rate",
+          "reference_at",
+          "published_at",
+          "captured_at",
+          "evidence_sha256",
+          "locator",
+          "source"
+        ],
+        "title": "PriceEvidenceFx",
+        "type": "object"
+      },
+      "PriceEvidenceIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "asset": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Asset",
+            "type": "string"
+          },
+          "contract": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Contract",
+            "type": "string"
+          },
+          "decimals": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Decimals",
+            "type": "integer"
+          },
+          "network": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Network",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "network",
+          "contract",
+          "decimals"
+        ],
+        "title": "PriceEvidenceIdentity",
+        "type": "object"
+      },
+      "PriceEvidenceMethod": {
+        "additionalProperties": false,
+        "properties": {
+          "availability_rule": {
+            "enum": [
+              "available_at_cutoff",
+              "retrospective_daily_reference"
+            ],
+            "title": "Availability Rule",
+            "type": "string"
+          },
+          "daily_statistic": {
+            "anyOf": [
+              {
+                "enum": [
+                  "daily_mean",
+                  "daily_fixed_time",
+                  "daily_close"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Statistic"
+          },
+          "daily_time": {
+            "anyOf": [
+              {
+                "format": "time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Time"
+          },
+          "evidence_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Sha256",
+            "type": "string"
+          },
+          "fx_max_age_days": {
+            "anyOf": [
+              {
+                "maximum": 7.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Max Age Days"
+          },
+          "kind": {
+            "enum": [
+              "observed_quote",
+              "daily_reference"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "method_id": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Method Id",
+            "type": "string"
+          },
+          "timezone": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Timezone",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "method_id",
+          "version",
+          "kind",
+          "timezone",
+          "availability_rule",
+          "evidence_sha256"
+        ],
+        "title": "PriceEvidenceMethod",
+        "type": "object"
+      },
+      "PriceEvidenceObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "captured_at": {
+            "format": "date-time",
+            "title": "Captured At",
+            "type": "string"
+          },
+          "evidence_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Sha256",
+            "type": "string"
+          },
+          "fx": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceEvidenceFx"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity": {
+            "$ref": "#/components/schemas/PriceEvidenceIdentity"
+          },
+          "kind": {
+            "enum": [
+              "observed_quote",
+              "daily_reference"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locator": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Locator",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "quote_currency": {
+            "enum": [
+              "EUR",
+              "USD"
+            ],
+            "title": "Quote Currency",
+            "type": "string"
+          },
+          "source": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "value": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identity",
+          "quote_currency",
+          "value",
+          "kind",
+          "published_at",
+          "captured_at",
+          "evidence_sha256",
+          "locator",
+          "source"
+        ],
+        "title": "PriceEvidenceObservation",
+        "type": "object"
+      },
       "PriceGapDecisionCreate": {
         "properties": {
           "decision_status": {
@@ -45643,6 +47450,153 @@
           "decision_status"
         ],
         "title": "PriceGapDecisionResult",
+        "type": "object"
+      },
+      "PriceImportEvidenceReport": {
+        "additionalProperties": false,
+        "properties": {
+          "admission_status": {
+            "const": "not_reviewed",
+            "default": "not_reviewed",
+            "title": "Admission Status",
+            "type": "string"
+          },
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "explanation": {
+            "default": "Die konkrete Preiszeile ist an Vorschau, Importentscheidung und die angegebenen Originalbytes gebunden. Keine bestaetigte Inhalts-, Beobachtungs-, Veroeffentlichungs- oder Methodenzulassung; keine Mengen-, Steuerjahres- oder Dossierfreigabe.",
+            "title": "Explanation",
+            "type": "string"
+          },
+          "format_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Format Version",
+            "type": "integer"
+          },
+          "fx_published_at": {
+            "title": "Fx Published At",
+            "type": "null"
+          },
+          "integrity_scope": {
+            "const": "selected_price_only",
+            "default": "selected_price_only",
+            "title": "Integrity Scope",
+            "type": "string"
+          },
+          "observed_at": {
+            "title": "Observed At",
+            "type": "null"
+          },
+          "originals": {
+            "items": {
+              "$ref": "#/components/schemas/PriceImportOriginalRef"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Originals",
+            "type": "array"
+          },
+          "preview_id": {
+            "format": "uuid",
+            "title": "Preview Id",
+            "type": "string"
+          },
+          "preview_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Preview Sha256",
+            "type": "string"
+          },
+          "price_eur": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Price Eur",
+            "type": "string"
+          },
+          "price_fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Price Fingerprint",
+            "type": "string"
+          },
+          "price_id": {
+            "format": "uuid",
+            "title": "Price Id",
+            "type": "string"
+          },
+          "price_published_at": {
+            "title": "Price Published At",
+            "type": "null"
+          },
+          "status": {
+            "const": "verified_import_binding",
+            "default": "verified_import_binding",
+            "title": "Status",
+            "type": "string"
+          },
+          "stored_reference_at": {
+            "format": "date-time",
+            "title": "Stored Reference At",
+            "type": "string"
+          },
+          "strict_eligible": {
+            "const": false,
+            "default": false,
+            "title": "Strict Eligible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "preview_id",
+          "preview_sha256",
+          "price_id",
+          "price_fingerprint",
+          "asset",
+          "price_eur",
+          "stored_reference_at",
+          "originals"
+        ],
+        "title": "PriceImportEvidenceReport",
+        "type": "object"
+      },
+      "PriceImportOriginalRef": {
+        "additionalProperties": false,
+        "properties": {
+          "byte_length": {
+            "maximum": 2097152.0,
+            "minimum": 1.0,
+            "title": "Byte Length",
+            "type": "integer"
+          },
+          "download_url": {
+            "title": "Download Url",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 180,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "byte_length",
+          "download_url"
+        ],
+        "title": "PriceImportOriginalRef",
         "type": "object"
       },
       "PriceMapping": {
@@ -45734,6 +47688,36 @@
           "asset"
         ],
         "title": "PriceMapping",
+        "type": "object"
+      },
+      "PriceMethodOriginal": {
+        "additionalProperties": false,
+        "properties": {
+          "content_base64": {
+            "maxLength": 2800000,
+            "minLength": 4,
+            "title": "Content Base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Filename",
+            "type": "string"
+          },
+          "media_type": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "media_type",
+          "content_base64"
+        ],
+        "title": "PriceMethodOriginal",
         "type": "object"
       },
       "PricePoint": {
@@ -48924,6 +50908,188 @@
           "requirements"
         ],
         "title": "PriceRequirementReport",
+        "type": "object"
+      },
+      "PriceTimeAssessment": {
+        "additionalProperties": false,
+        "properties": {
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "explanation": {
+            "title": "Explanation",
+            "type": "string"
+          },
+          "fx_evidence_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Evidence Ref"
+          },
+          "fx_published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Published At"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
+          },
+          "policy_id": {
+            "const": "stichtag-temporal-evidence",
+            "default": "stichtag-temporal-evidence",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Policy Version",
+            "type": "integer"
+          },
+          "price_evidence_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Evidence Ref"
+          },
+          "price_published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Published At"
+          },
+          "reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "reference_kind": {
+            "default": "unknown",
+            "enum": [
+              "fixed_identity",
+              "daily_reference_candidate",
+              "derived_reference_candidate",
+              "unknown"
+            ],
+            "title": "Reference Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "fixed_eur_identity",
+              "unverified_time",
+              "missing",
+              "future_reference",
+              "non_positive"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "stored_reference_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Reference At"
+          },
+          "strict_eligible": {
+            "default": false,
+            "title": "Strict Eligible",
+            "type": "boolean"
+          },
+          "valuation_method_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuation Method Id"
+          },
+          "valuation_method_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuation Method Version"
+          }
+        },
+        "required": [
+          "asset",
+          "status",
+          "explanation"
+        ],
+        "title": "PriceTimeAssessment",
         "type": "object"
       },
       "PriceWriteResult": {
@@ -56105,9 +58271,16 @@
       "TaxAuditAggregateReconciliation": {
         "properties": {
           "aggregate_delta_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Aggregate Delta Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aggregate Delta Eur"
           },
           "current_value_eur": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -56139,9 +58312,16 @@
             "type": "string"
           },
           "reference_value_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Reference Value Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Value Eur"
           },
           "residual_eur": {
             "anyOf": [
@@ -58379,7 +60559,10 @@
             "title": "Expected Latest Tax Run Id"
           },
           "scope": {
-            "const": "years_2021_2025",
+            "enum": [
+              "years_2021_2025",
+              "years_2021_2026"
+            ],
             "title": "Scope",
             "type": "string"
           }
@@ -58428,7 +60611,10 @@
             "$ref": "#/components/schemas/TaxBmfFilingReadinessReport"
           },
           "scope": {
-            "const": "years_2021_2025",
+            "enum": [
+              "years_2021_2025",
+              "years_2021_2026"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -60027,6 +62213,12 @@
           "current": {
             "$ref": "#/components/schemas/TaxAuditSnapshotMetadata"
           },
+          "current_read_binding": {
+            "const": "initialized_read_only_transaction",
+            "default": "initialized_read_only_transaction",
+            "title": "Current Read Binding",
+            "type": "string"
+          },
           "database_mutated": {
             "default": false,
             "title": "Database Mutated",
@@ -60038,6 +62230,15 @@
             },
             "title": "Deltas",
             "type": "array"
+          },
+          "detail_comparison_status": {
+            "default": "not_available",
+            "enum": [
+              "partial",
+              "not_available"
+            ],
+            "title": "Detail Comparison Status",
+            "type": "string"
           },
           "endpoints": {
             "items": {
@@ -60119,7 +62320,7 @@
             "$ref": "#/components/schemas/TaxAuditReproducibility"
           },
           "schema_version": {
-            "default": "tax-filing-audit-v2",
+            "default": "tax-filing-audit-v3",
             "title": "Schema Version",
             "type": "string"
           },
@@ -60393,7 +62594,15 @@
             "title": "Submitted At"
           },
           "values": {
-            "$ref": "#/components/schemas/TaxFilingValues"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaxFilingValues"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Nur vollstaendige, endliche Werte aus der hashgebundenen Archiv-Summary; sonst null."
           },
           "year": {
             "title": "Year",
@@ -60560,13 +62769,36 @@
             "title": "Comparison Html Endpoint",
             "type": "string"
           },
+          "comparison_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaxFilingSnapshotComparisonScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "current_values": {
-            "$ref": "#/components/schemas/TaxFilingValues"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaxFilingValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "declaration_change_detected": {
-            "default": false,
-            "title": "Declaration Change Detected",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declaration Change Detected"
           },
           "deltas": {
             "items": {
@@ -60576,9 +62808,15 @@
             "type": "array"
           },
           "exact_change_detected": {
-            "default": false,
-            "title": "Exact Change Detected",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Change Detected"
           },
           "generated_at": {
             "title": "Generated At",
@@ -60622,7 +62860,8 @@
               "submission_timestamp_required",
               "unchanged",
               "changed_review_required",
-              "integrity_blocked"
+              "integrity_blocked",
+              "comparison_unavailable"
             ],
             "title": "Status",
             "type": "string"
@@ -60675,6 +62914,96 @@
           "methodology"
         ],
         "title": "TaxFilingSnapshotComparison",
+        "type": "object"
+      },
+      "TaxFilingSnapshotComparisonScope": {
+        "properties": {
+          "aggregate_precision": {
+            "const": "exact",
+            "default": "exact",
+            "title": "Aggregate Precision",
+            "type": "string"
+          },
+          "aggregate_status": {
+            "description": "Exakter Vergleich der sechs archivgebundenen und transaktionsgebundenen gespeicherten Aggregate.",
+            "enum": [
+              "equal",
+              "different",
+              "not_compared"
+            ],
+            "title": "Aggregate Status",
+            "type": "string"
+          },
+          "current_aggregate_binding": {
+            "default": "not_verified",
+            "enum": [
+              "read_transaction",
+              "not_verified"
+            ],
+            "title": "Current Aggregate Binding",
+            "type": "string"
+          },
+          "current_detail_binding": {
+            "const": "not_verified",
+            "default": "not_verified",
+            "description": "Hashbindung der aktuellen Details nicht geprueft.",
+            "title": "Current Detail Binding",
+            "type": "string"
+          },
+          "detail_reconciliation": {
+            "const": "not_compared",
+            "default": "not_compared",
+            "description": "Einzeldeltas wurden nicht mit Aggregatdeltas abgestimmt.",
+            "title": "Detail Reconciliation",
+            "type": "string"
+          },
+          "events": {
+            "const": "not_compared",
+            "default": "not_compared",
+            "description": "Ereignisparitaet unbekannt.",
+            "title": "Events",
+            "type": "string"
+          },
+          "explanation": {
+            "title": "Explanation",
+            "type": "string"
+          },
+          "lots": {
+            "const": "not_compared",
+            "default": "not_compared",
+            "description": "Lotparitaet unbekannt.",
+            "title": "Lots",
+            "type": "string"
+          },
+          "reference_aggregate_binding": {
+            "default": "not_verified",
+            "enum": [
+              "verified_archive",
+              "not_verified"
+            ],
+            "title": "Reference Aggregate Binding",
+            "type": "string"
+          },
+          "reference_detail_binding": {
+            "const": "not_verified",
+            "default": "not_verified",
+            "description": "Hashbindung der Referenzdetails nicht geprueft.",
+            "title": "Reference Detail Binding",
+            "type": "string"
+          },
+          "tax_lines": {
+            "const": "not_compared",
+            "default": "not_compared",
+            "description": "Tax-Line-Paritaet unbekannt.",
+            "title": "Tax Lines",
+            "type": "string"
+          }
+        },
+        "required": [
+          "aggregate_status",
+          "explanation"
+        ],
+        "title": "TaxFilingSnapshotComparisonScope",
         "type": "object"
       },
       "TaxFilingSnapshotDelta": {
@@ -60731,6 +63060,19 @@
           "requires_review": {
             "title": "Requires Review",
             "type": "boolean"
+          },
+          "rounded_amount_delta_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Differenz der separat auf Cent gerundeten Werte; nicht das gerundete exakte Delta.",
+            "title": "Rounded Amount Delta Eur"
           }
         },
         "required": [
@@ -60900,13 +63242,11 @@
       "TaxFilingValues": {
         "properties": {
           "acquisition_cost_eur": {
-            "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Acquisition Cost Eur",
             "type": "string"
           },
           "derivative_pnl_eur": {
-            "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Derivative Pnl Eur",
             "type": "string"
@@ -60920,30 +63260,26 @@
             "type": "string"
           },
           "rewards_mining_staking_income_eur": {
-            "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Rewards Mining Staking Income Eur",
             "type": "string"
           },
           "tax_free_lines_count": {
-            "default": 0,
+            "minimum": 0.0,
             "title": "Tax Free Lines Count",
             "type": "integer"
           },
           "tax_free_private_disposals_eur": {
-            "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Tax Free Private Disposals Eur",
             "type": "string"
           },
           "taxable_disposal_proceeds_eur": {
-            "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Taxable Disposal Proceeds Eur",
             "type": "string"
           },
           "taxable_private_disposals_eur": {
-            "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Taxable Private Disposals Eur",
             "type": "string"
@@ -60951,7 +63287,14 @@
         },
         "required": [
           "generated_at",
-          "export_ready"
+          "export_ready",
+          "taxable_private_disposals_eur",
+          "taxable_disposal_proceeds_eur",
+          "acquisition_cost_eur",
+          "rewards_mining_staking_income_eur",
+          "derivative_pnl_eur",
+          "tax_free_private_disposals_eur",
+          "tax_free_lines_count"
         ],
         "title": "TaxFilingValues",
         "type": "object"
@@ -63184,6 +65527,17 @@
             "title": "Run Id",
             "type": "string"
           },
+          "swap_valuation_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Valuation Method"
+          },
           "tax_lines_count": {
             "title": "Tax Lines Count",
             "type": "integer"
@@ -65388,6 +67742,410 @@
           "proceeds_total_eur"
         ],
         "title": "TaxUnmatchedDisposal",
+        "type": "object"
+      },
+      "TaxValuationEntry": {
+        "properties": {
+          "allocation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allocation"
+          },
+          "amount_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Eur"
+          },
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "fx_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Date"
+          },
+          "fx_rate_to_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Rate To Eur"
+          },
+          "fx_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Source"
+          },
+          "import_preview_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Import Preview Id"
+          },
+          "linked_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Linked Event Id"
+          },
+          "method": {
+            "enum": [
+              "booked_eur",
+              "eur_identity",
+              "historical_price",
+              "missing_price",
+              "quantity_only",
+              "receipt_eur"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "price_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Id"
+          },
+          "price_observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Observed At"
+          },
+          "price_origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "import_snapshot",
+                  "source_metadata",
+                  "price_point_only"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Origin"
+          },
+          "price_original_currency": {
+            "anyOf": [
+              {
+                "enum": [
+                  "USD",
+                  "EUR"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Original Currency"
+          },
+          "price_original_value": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Original Value"
+          },
+          "price_reference_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Reference At"
+          },
+          "price_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Source"
+          },
+          "quantity": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "trade_buy",
+              "trade_sell",
+              "swap",
+              "fee",
+              "service_swap",
+              "service_swap_fee",
+              "acquisition"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "source_event_id": {
+            "title": "Source Event Id",
+            "type": "string"
+          },
+          "source_sha256": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Sha256",
+            "type": "array"
+          },
+          "swap_effect": {
+            "anyOf": [
+              {
+                "enum": [
+                  "disposal_proceeds",
+                  "acquisition_cost"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Effect"
+          },
+          "swap_price_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "received",
+                  "given",
+                  "given_fallback"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Price Basis"
+          },
+          "swap_valuation_method": {
+            "anyOf": [
+              {
+                "const": "bmf_split_swap_v1",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Valuation Method"
+          },
+          "transaction_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transaction Asset"
+          },
+          "transaction_quantity": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transaction Quantity"
+          },
+          "transaction_unit_price_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transaction Unit Price Eur"
+          },
+          "unit_price_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Price Eur"
+          },
+          "valuation_at": {
+            "format": "date-time",
+            "title": "Valuation At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "asset",
+          "quantity",
+          "method",
+          "valuation_at",
+          "source_event_id"
+        ],
+        "title": "TaxValuationEntry",
+        "type": "object"
+      },
+      "TaxValuationEvidence": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TaxValuationEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "fifo_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fifo Method"
+          },
+          "recorded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorded At"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "schema_version": {
+            "const": "tax-valuation-evidence-v1",
+            "default": "tax-valuation-evidence-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "recorded",
+              "not_recorded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "swap_valuation_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Valuation Method"
+          }
+        },
+        "required": [
+          "event_id",
+          "status",
+          "entries"
+        ],
+        "title": "TaxValuationEvidence",
         "type": "object"
       },
       "TaxYearAssetBreakdown": {
@@ -72003,11 +74761,35 @@
       },
       "V1FxCacheImportPreview": {
         "properties": {
+          "block_code": {
+            "const": "v1_fx_cache_import_blocked_unverified",
+            "default": "v1_fx_cache_import_blocked_unverified",
+            "title": "Block Code",
+            "type": "string"
+          },
+          "block_reason": {
+            "default": "V1-Cache-Uebernahme gesperrt: Beleg, Kurszeit, Identitaet und unveraenderlicher Snapshot sind nicht geprueft. Die Vorschau zeigt nur Kandidaten.",
+            "title": "Block Reason",
+            "type": "string"
+          },
+          "candidate_only": {
+            "const": true,
+            "default": true,
+            "title": "Candidate Only",
+            "type": "boolean"
+          },
           "db_path": {
             "title": "Db Path",
             "type": "string"
           },
+          "import_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Import Allowed",
+            "type": "boolean"
+          },
           "importable": {
+            "description": "Unverbindliche Kandidaten; Beleg, Zeit, Identitaet und Snapshot sind nicht geprueft",
             "items": {
               "$ref": "#/components/schemas/V1FxCacheImportRow"
             },
@@ -72015,6 +74797,7 @@
             "type": "array"
           },
           "importable_count": {
+            "description": "Anzahl unverbindlicher rechnerischer Kandidaten; keine Importfreigabe",
             "title": "Importable Count",
             "type": "integer"
           },
@@ -80554,6 +83337,18 @@
             "title": "Recommended Action",
             "type": "string"
           },
+          "rpc_original_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rpc Original Sha256"
+          },
           "sender_is_known_own_wallet": {
             "default": false,
             "title": "Sender Is Known Own Wallet",
@@ -84580,6 +87375,52 @@
           }
         },
         "summary": "Activity Detail",
+        "tags": [
+          "Transactions"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/activity/events/{event_id}/tax-valuation-evidence": {
+      "get": {
+        "description": "Activity tax valuation evidence. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "activity_tax_valuation_evidence_api_v1_activity_events__event_id__tax_valuation_evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "title": "Event Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_TaxValuationEvidence_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Activity Tax Valuation Evidence",
         "tags": [
           "Transactions"
         ],
@@ -89904,6 +92745,18 @@
       "get": {
         "description": "Divorce valuation run latest. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
         "operationId": "divorce_valuation_run_latest_api_v1_divorce_valuation_runs_latest_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Archived",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -89914,6 +92767,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Divorce Valuation Run Latest",
@@ -94349,6 +97212,67 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Auftrag bereits reserviert; keine Wiederholung ausgefuehrt"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ExternalPriceBackfillStorageUnknown_"
+                }
+              }
+            },
+            "description": "Speicherzustand unbekannt"
+          },
+          "503": {
+            "description": "Auftrag gestoppt oder Reservierung nicht nachgewiesen"
+          }
+        },
+        "summary": "Backfill Current Portfolio Prices",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": true,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/backfill/current-portfolio/status": {
+      "post": {
+        "description": "Current portfolio price request status. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "current_portfolio_price_request_status_api_v1_prices_backfill_current_portfolio_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurrentPortfolioPriceBackfillStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_CurrentPortfolioPriceBackfillStatus_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -94360,11 +97284,11 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Backfill Current Portfolio Prices",
+        "summary": "Current Portfolio Price Request Status",
         "tags": [
           "Prices"
         ],
-        "x-data-effect": "write",
+        "x-data-effect": "read-only",
         "x-long-running": true,
         "x-mobile-surface": "expert-or-internal"
       }
@@ -94394,6 +97318,67 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Historischer Auftrag bereits reserviert; keine Wiederholung"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ExternalPriceBackfillStorageUnknown_"
+                }
+              }
+            },
+            "description": "Speicherzustand unbekannt; vor Wiederholung pruefen"
+          },
+          "503": {
+            "description": "Auftrag gestoppt; Speicher- und Pipelinephase beachten"
+          }
+        },
+        "summary": "Backfill External Prices",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": true,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/backfill/external/status": {
+      "post": {
+        "description": "Historical price request status. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "historical_price_request_status_api_v1_prices_backfill_external_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalPriceBackfillStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ExternalPriceBackfillStatus_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -94405,11 +97390,11 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Backfill External Prices",
+        "summary": "Historical Price Request Status",
         "tags": [
           "Prices"
         ],
-        "x-data-effect": "write",
+        "x-data-effect": "read-only",
         "x-long-running": true,
         "x-mobile-surface": "expert-or-internal"
       }
@@ -94651,7 +97636,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_list_dict__"
+                  "$ref": "#/components/schemas/ApiResponse_list_HistoricalPricePreviewListItem__"
                 }
               }
             },
@@ -94917,6 +97902,547 @@
           }
         },
         "summary": "Evidence",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews": {
+      "post": {
+        "description": "Prepare admission. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "prepare_admission_api_v1_prices_historical_previews__request_id__prices__price_id__admission_previews_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PriceAdmissionDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PriceAdmissionReport_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare Admission",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}": {
+      "get": {
+        "description": "Get admission preview. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "get_admission_preview_api_v1_prices_historical_previews__request_id__prices__price_id__admission_previews__draft_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draft Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PriceAdmissionReport_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Admission Preview",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}/apply": {
+      "post": {
+        "description": "Apply admission. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "apply_admission_api_v1_prices_historical_previews__request_id__prices__price_id__admission_previews__draft_id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draft Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PriceAdmissionApply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PriceAdmissionReport_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply Admission",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}/method-original": {
+      "get": {
+        "description": "Admission method original. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "admission_method_original_api_v1_prices_historical_previews__request_id__prices__price_id__admission_previews__draft_id__method_original_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draft Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Admission Method Original",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admissions": {
+      "get": {
+        "description": "Get admission. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "get_admission_api_v1_prices_historical_previews__request_id__prices__price_id__admissions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "valuation_at",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "title": "Valuation At",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Union_PriceAdmissionReport__NoneType__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Admission",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admissions/{draft_id}/revoke": {
+      "post": {
+        "description": "Revoke admission. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "revoke_admission_api_v1_prices_historical_previews__request_id__prices__price_id__admissions__draft_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draft Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PriceAdmissionRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PriceAdmissionReport_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Admission",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/evidence": {
+      "get": {
+        "description": "Price evidence. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "price_evidence_api_v1_prices_historical_previews__request_id__prices__price_id__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PriceImportEvidenceReport_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Price Evidence",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/evidence/{sha}": {
+      "get": {
+        "description": "Price original. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "price_original_api_v1_prices_historical_previews__request_id__prices__price_id__evidence__sha__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "price_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Price Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sha",
+            "required": true,
+            "schema": {
+              "title": "Sha",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Price Original",
         "tags": [
           "Prices"
         ],
@@ -95221,6 +98747,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_V1FxCacheImportResult_"
+                }
+              }
+            },
+            "description": "V1-Cache-Uebernahme ohne geprueften Vertrag gesperrt"
           },
           "422": {
             "content": {
@@ -100493,6 +104029,23 @@
               "title": "Year",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "expected_report_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Report Id"
+            }
           }
         ],
         "responses": {
@@ -100536,6 +104089,23 @@
             "schema": {
               "title": "Year",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_report_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Report Id"
             }
           }
         ],

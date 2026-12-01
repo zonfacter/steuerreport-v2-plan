@@ -6,6 +6,7 @@ import { navigateView, useViewState } from "./view-state";
 import { readApi, timestamp, useDebounced, useResource } from "./resource";
 import { Badge, DetailPanel, Empty, ExactQuantity, label, ListTools, Pager, ResourceNotice, TabPanel, Tabs } from "./Ui";
 import { openManualCorrectionContext, ReviewReturn } from "./ReviewContext";
+import { TransactionValuation } from "./TransactionValuation";
 import type { ActivityDetail, ActivityPage, SourceList } from "./types";
 
 const TYPES = ["trade", "transfer", "fee", "reward", "income", "staking", "mining", "derivative", "unknown"];
@@ -104,7 +105,11 @@ function EventPanel({ id, tab, year, task, source, account, onTab, onClose }: { 
     {active === "overview" && <><dl className="wsFacts">{[["Ereignis-ID", detail.event.event_id], ["Zeitpunkt", timestamp(detail.event.event_time)], ["Quelle", detail.event.source], ["Typ", label(detail.event.event_type)], ["Asset und Menge", `${detail.event.quantity} ${detail.event.asset}`], ["Gegenwert", detail.event.quote_asset ? `${detail.event.quote_quantity} ${detail.event.quote_asset}` : "Nicht separat hinterlegt"], ["Gebühr", detail.event.fee_asset ? `${detail.event.fee_quantity} ${detail.event.fee_asset}` : "Nicht separat hinterlegt"], ["Transaktions-ID", detail.event.tx_id || "Nicht hinterlegt"]].map(([term, value]) => <div key={term}><dt>{term}</dt><dd>{value}</dd></div>)}</dl><p>{detail.transfer_relationship}</p><div className="wsActionFooter">{correctionButton}<a className="wsButton" href="#flows?tab=transfers"><ArrowRight size={16} /> Transferkandidaten separat prüfen</a></div></>}
     {active === "original" && (detail.raw ? <><dl className="wsFacts">{["filename", "file_hash", "row_number", "batch_id"].map((key) => <div key={key}><dt>{{ filename: "Importdatei", file_hash: "Datei-Hash", row_number: "Originalzeile", batch_id: "Import-ID" }[key]}</dt><dd>{String(detail.raw?.[key] ?? "Nicht hinterlegt")}</dd></div>)}</dl><pre>{String(detail.raw.payload_json)}</pre><a className="wsButton" href={`${API_BASE}/api/v1/import/batches/${encodeURIComponent(String(detail.raw.batch_id))}/trace.json`} target="_blank" rel="noreferrer"><Download size={16} /> Import-Belegspur</a></> : <Empty title="Kein zugeordneter Rohbeleg">Originalquelle prüfen; fehlender Beleg ist kein bestätigter Geschäftsvorfall.</Empty>)}
     {active === "ledger" && <><p>{detail.ledger_count} berechnete Bewegungen zu diesem Ereignis. Anzeige maximal {detail.details_limit} Zeilen; die vollständige paginierte Ledger-Ansicht bleibt separat erreichbar.</p><RecordTable rows={detail.ledger} columns={["asset", "delta_quantity", "balance_quantity", "account"]} /></>}
-    {active === "tax" && <><p>{detail.tax_lines_count} vorhandene Steuerzeilen. Keine eigene Neuberechnung oder neue fachliche Einordnung durch diese Ansicht.</p><RecordTable rows={detail.tax_lines} columns={["asset", "quantity", "acquisition_cost_eur", "disposal_proceeds_eur", "gain_loss_eur", "holding_days", "lot_id"]} /></>}
+    {active === "tax" && <>
+      <TransactionValuation eventId={id} />
+      <p>{detail.tax_lines_count} vorhandene Steuerzeilen.</p>
+      <RecordTable rows={detail.tax_lines} columns={["asset", "quantity", "acquisition_cost_eur", "disposal_proceeds_eur", "gain_loss_eur", "holding_days", "lot_id"]} />
+    </>}
     {active === "history" && <>{!detail.corrections.length && !detail.decisions.length ? <Empty title="Keine verknüpfte freigegebene Änderung gefunden">Dies ist keine Aussage über außerhalb der Anwendung erfolgte Änderungen.</Empty> : <><RecordTable rows={detail.decisions} columns={["created_at", "title", "rationale", "evidence_ref"]} />{detail.corrections.map((correction, index) => <details key={index}><summary>Freigegebene Korrektur · {String(correction.change_set_id)}</summary><pre>{JSON.stringify(correction, null, 2)}</pre><a href={`${API_BASE}/api/v1/ai/changes/${encodeURIComponent(String(correction.change_set_id))}/audit.json`} target="_blank" rel="noreferrer">Audit-JSON öffnen</a></details>)}</>}{correctionButton}</>}
   </TabPanel></>}</DetailPanel>;
 }

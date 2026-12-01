@@ -29,6 +29,7 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.business_inventory import (
     BusinessRewardInventoryReviewService,
 )
+from steuerreport_v2.contracts.tax_valuation import BMF_SPLIT_SWAP_VALUATION_METHOD
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService
@@ -96,12 +97,14 @@ class BmfCombinedFifoStagingService:
         productive_before = self._productive_tax_sha256()
 
         tax_service = TaxService(self.store)
-        active_global_result = tax_service.preview_global_fifo()
+        summary = tax_service.latest_summary()
+        split = summary is not None and summary.swap_valuation_method == BMF_SPLIT_SWAP_VALUATION_METHOD
+        active_global_result = tax_service.preview_global_fifo(split_swap_values=split)
         received_global_result = tax_service.preview_global_fifo(
             received_asset_first=True
         )
         wallet_service = WalletFifoPreviewService(self.store)
-        active_wallet_state = wallet_service.replay(as_of=as_of)
+        active_wallet_state = wallet_service.replay(as_of=as_of, split_swap_values=split)
         received_wallet_state = wallet_service.replay(
             as_of=as_of,
             received_asset_first=True,

@@ -14,6 +14,7 @@
 .wsPage button:disabled, .wsDetailPanel button:disabled { opacity: .55; cursor: default; }
 .wsPage button:hover:not(:disabled), .wsDetailPanel button:hover:not(:disabled), .wsButton:hover { background: #edf4ef; }
 .wsPage button.wsPrimary, .wsDetailPanel button.wsPrimary { color: #fff; background: #245b45; border-color: #245b45; }
+.wsPage button.wsPrimary:hover:not(:disabled), .wsDetailPanel button.wsPrimary:hover:not(:disabled) { color: #fff; background: #1d4c3a; border-color: #1d4c3a; }
 .wsPage svg, .wsDetailPanel svg { flex-shrink: 0; }
 .wsPage .helpTipAnchor .helpTipButton, .wsDetailPanel .helpTipAnchor .helpTipButton { padding: 0; border: 0; background: transparent; width: 30px; min-height: 30px; }
 .wsPage .helpTipAnchor .helpTipButton:hover, .wsDetailPanel .helpTipAnchor .helpTipButton:hover { background: #dfede5; }
@@ -229,3 +230,9 @@
   .lotOriginDetails { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .lotOriginDetails dd { margin-bottom: 12px; }
 }
+.wsPriceImportOriginals { min-width: 0; padding-inline-start: 20px; }
+.wsPriceImportOriginals li { min-width: 0; margin-block: 8px; }
+.wsPriceImportOriginals .wsButton { max-width: 100%; white-space: normal; }
+.wsPriceImportOriginals .wsButton span { min-width: 0; overflow-wrap: anywhere; }
+.wsPriceImportOriginals .wsButton svg { flex-shrink: 0; }
+.wsPriceImportOriginals small { display: block; overflow-wrap: anywhere; }

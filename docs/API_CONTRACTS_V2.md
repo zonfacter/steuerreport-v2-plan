@@ -1454,6 +1454,53 @@ Zeitpunkt, Akteur, Belegreferenz und demselben semantischen Evidence-Hash ein.
 
 ## Preise
 
+### Menschliche Preiszeitbestaetigung (Entwicklungsstand)
+
+Root: `/api/v1/prices/historical/previews/{preview_id}/prices/{price_id}`.
+Diese Routen greifen weder auf Anbieter noch auf KI zu. Sie berechnen keine
+Steuern neu und aendern weder Preise noch Canonical Events oder Ledger.
+
+| Methode / Suffix | Wirkung |
+| --- | --- |
+| `POST /admission-previews` | Gebundene Vorlage und Methodendokument vorbereiten, noch keine Zustimmung |
+| `GET /admission-previews/{request_id}` | Vorlage und Originalbindung erneut lesend pruefen |
+| `POST /admission-previews/{request_id}/apply` | Zwei ausdrueckliche Bestaetigungen validieren, append-only Review speichern |
+| `GET /admissions?valuation_at=...` | Zustimmung fuer genau Preis-ID und UTC-Zeitpunkt lesen |
+| `POST /admissions/{request_id}/revoke` | Gegenentscheidung anhaengen, alte Entscheidung erhalten |
+| `GET /admission-previews/{request_id}/method-original` | Hashgepruefte Methodendokumentbytes als Download |
+
+Vorbereiten verlangt Request-UUID, Vorschau-SHA, Preisfingerprint,
+offsetbewusstes `valuation_at`, Netzwerk-/Contract-/Dezimalstellenidentitaet,
+Beobachtung oder Tagesperiode, Publikationszeit, gebundenen Originalhash,
+Fundstelle und Methode. USD verlangt gesonderte historische FX-Fakten mit
+Richtung und Referenz-/Publikationszeit. Decimal-Werte werden als Strings
+transportiert. `method_original` enthaelt Dateiname, MIME-Typ und Base64-Inhalt
+(1 Byte bis 2 MiB). Das Gesamtbudget der Originale betraegt 6 MiB.
+`captured_at` und Zustimmungszeit vergibt ausschliesslich der Server.
+
+Apply verlangt `draft_sha256`, `acknowledge_original_verified=true` und
+`acknowledge_scope_limited=true` als echte Pflichtbooleans. Widerruf verlangt
+Draft-SHA, Person, Begruendung und `acknowledge_revocation=true`. Leere,
+fehlende, numerische oder textuelle Zustimmungen sind kein Ersatz.
+Reservierte Entscheidungstypen sind im generischen Review-POST gesperrt.
+
+`PriceAdmissionReport` trennt `prepared`, `blocked`, `human_approved`,
+`revoked` und `rejected`, `can_apply`, reine Belegbewertung, Originalverweise,
+Entscheidung/Widerruf und `validation_policy_sha256`. Kein Status ist eine
+Jahres- oder Rechtsfreigabe. Fehler sind geheimnisfreie API-Fehler, etwa
+HTTP 409 bei veraenderter Bindung und 422 bei ungueltigen Eingaben.
+
+Stichtagskandidaten erhalten ein additives `price_admission` neben der
+unveraenderten Legacy-Zeitdiagnose. `PortfolioPosition.price_id` bindet im
+Stichtagssnapshot den tatsaechlich ausgewaehlten Preis. Gate-Felder
+`price_admission_state_sha256` und `accepted_price_time_count` binden den
+Entscheidungs-/Belegzustand. Alte archivierte Laeufe bleiben unveraendert;
+veraenderte Inputs oder Widerrufe duerfen nicht als aktueller positiver
+Nachweis erscheinen. Token-, Mengen-, FIFO- und Jahresgates bleiben getrennt.
+
+Details: [Vertrag](audit/ISSUE46_MENSCHLICHE_PREISBESTAETIGUNG_VERTRAG_2026-11-15.md),
+[Bedienung](STICHTAG_ZEITBELEGE.md).
+
 `GET /api/v1/prices/as-of-gate?as_of_date=YYYY-MM-DD&materiality_threshold_eur=1`
 
 Prueft alle materiellen Portfolio-Positionen an einem historischen Stichtag.
@@ -1473,7 +1520,12 @@ Der Request enthaelt bevorzugt `as_of_date`, alternativ einen expliziten
 Provider, Confidence und `dry_run`. `as_of_date` wird als deutsches Tagesende
 nach UTC normalisiert. Standard ist `dry_run=true`. Fuer alte
 Stichtage nutzt der produktive Pfad DefiLlama fuer den USD-Preis und den
-vorhandenen V1-FX-Cache fuer den belegten USD/EUR-Tageskurs. Apply schreibt nur
+vorhandenen V1-FX-Cache fuer den USD/EUR-Tageskurs. Ein fehlendes originales
+`source_rate_date`, ein leeres Quelllabel oder eine nach der bestehenden
+Sieben-Tage-Regel ungueltige Referenz blockiert den Abruf mit `422`. Der
+Quelltag muss vor dem Bewertungstag liegen. Die zeitlich begrenzte Referenz
+hat keinen geprueften Originalbeleg; Quelltag und Quelllabel belegen weder
+Veroeffentlichungszeit noch Snapshot-Integritaet. Apply schreibt nur
 neue Price-Ledger-Punkte. Es startet bewusst keinen automatischen Ledger- oder
 Steuer-FIFO-Rebuild. Ein unverified Risikotoken bleibt trotz Preis blockiert,
 bis der nachfolgende Review-Endpunkt fuer genau Datum, Asset und Mint eine
@@ -1523,17 +1575,36 @@ ist fuer belegte historische Preisquellen gedacht und schaetzt keine Preise.
 
 `POST /api/v1/prices/import/v1-fx-cache/preview`
 
-Prueft, welche offenen V2-Preisbedarfe aus dem V1-`fx_cache` belegt werden
-koennen. V1 speichert Asset/USD und USD/EUR getrennt; V2 importiert daraus nur
-dann einen EUR-Preis, wenn fuer den konkreten Asset-Tag ein Asset/USD-Kurs und
-ein USD/EUR-Kurs am selben Tag oder davor vorhanden ist.
+Zeigt unverbindliche Kandidaten fuer offene V2-Preisbedarfe aus dem V1-`fx_cache`.
+Die historischen Feldnamen `importable` und `importable_count` bezeichnen nur
+rechnerische Kandidaten, keine gepruefte Beleg- oder Identitaetsfreigabe. Die
+Antwort traegt immer `status=warning`, `candidate_only=true`,
+`import_allowed=false` sowie einen Blockierungsgrund. V1 speichert Asset/USD
+und USD/EUR getrennt; die Vorschau ersetzt weder einen gebundenen Snapshot noch
+die Pruefung von Kurszeit, Asset-Identitaet und Originalbelegen.
+Nach Storeinitialisierung erfolgen keine Finanzdaten-Schreibvorgaenge; ein
+kalter Store kann beim ersten Zugriff jedoch Schema anlegen oder migrieren.
 
 `POST /api/v1/prices/import/v1-fx-cache`
 
-Importiert die aus V1 belegbaren historischen Preise in das V2-Price-Ledger
-und berechnet die Pipeline neu. Der Standardpfad ist
-`/root/.local/share/steuerreport/steuerreport.db`. Nicht im V1-Cache
-vorhandene Preisbedarfe bleiben offen.
+Ist bis zu einem geprueften Beleg-, Zeit-, Identitaets- und Snapshot-Vertrag
+gesperrt und antwortet mit HTTP 409 und Fehlercode
+`v1_fx_cache_import_blocked_unverified`. Es werden weder Preiszeilen angelegt
+noch die Pipeline neu berechnet. Der interne Legacy-Rechenkern bleibt fuer
+Referenztests vorhanden; seine Preisobjekte sind keine Uebernahmefreigabe.
+Dies sperrt nicht andere eigenstaendige Backfill- oder Importpfade. Insbesondere
+koennen `scripts/run_hnt_legacy_reward_price_repair_20260626.py` und
+`scripts/apply_ready_income_price_repairs_20260626.py` im Dry-run V1-Asset/USD
+als ungepruefte, nicht importierbare Kandidaten anzeigen. Ihr `--execute` wird
+vor Datenbank-, Netzwerk- und Artefaktzugriff immer gesperrt, auch mit
+`--exclude-v1-asset-usd`. Dieser Schalter beeinflusst nur die Auswahl im
+Dry-run; andere Quellen und V1-FX bleiben gesondert zu pruefen und sind nicht
+automatisch belegt oder steuerlich freigegeben. Trockenlaeufe
+koennen Berichte, Provider-Caches oder ein Store-Schema schreiben.
+Externe und Stichtags-Backfills nutzen ebenfalls V1-FX-Daten und werden durch
+diesen Guard nicht abgesichert. Die interne Verwendung der Legacy-Hilfsfunktionen
+aus anderen Programmen ist nicht generell gesperrt. Eine manuelle beleggebundene
+Preisvorschau ist davon nicht betroffen.
 
 `POST /api/v1/prices/backfill/external`
 
@@ -1542,8 +1613,12 @@ Endpunkt baut aus den offenen V2-Preisbedarfen eine Jobliste, nutzt das
 Asset-Mapping aus `configs/crypto_price_sources.json`, fragt je nach Provider
 CoinGecko und/oder DefiLlama fuer `Asset/USD` ab und kombiniert den Wert mit
 `USD/EUR` aus dem V1-`fx_cache`. Mit `dry_run=true` wird nur geplant; mit
-`dry_run=false` werden belegte EUR-Preise in das V2-Price-Ledger geschrieben
+`dry_run=false` werden EUR-Preiskandidaten in das V2-Price-Ledger geschrieben
 und die Pipeline neu berechnet. `max_requests` begrenzt externe Abrufe.
+Ohne originalen FX-Quelltag vor dem Bewertungstag, nichtleeres Quelllabel oder gueltige Sieben-Tage-
+Referenz bleibt die betroffene Zeile offen (`usd_eur_source_date_or_source_invalid`);
+die API gibt auch bei begrenzter Jobliste eine Warnung aus. Die zeitlich
+begrenzte Referenz hat keinen geprueften Originalbeleg oder intrataeglichen Zeitpunkt.
 Optional kann `assets` als Liste von Asset-Symbolen gesetzt werden, damit
 problematische Quellen getrennt von anderen Preisbedarfen verarbeitet werden,
 zum Beispiel `["BTTC", "VTHO", "NFT"]`.
@@ -1553,6 +1628,23 @@ Blockpit-Preflight, unter anderem `IOT`, `ZEUS`, `JUPSOL`, `MANEKI`, `POPCAT`,
 Provider technisch bekannt ist; ein steuerlicher Preis gilt erst nach
 konkretem historischen Backfill oder manuellem Beleg im Price-Ledger.
 
+Der Ergebnisvertrag enthaelt `stored_price_ids`, `pipeline_status` und
+`pipeline_effects`. Die IDs sind die beim erfolgreichen Ruecksprung des
+Speichervorgangs zurueckgegebenen IDs, kein spaeterer Bestandsnachweis.
+Ohne Pipeline-Lauf sind beide Statuswerte `not_started`; bei erfolgreichem
+Lauf sind beide `completed`. Bei abgefangener Pipeline-Ausnahme antwortet der
+Endpunkt mit HTTP 200 und `status=warning`, `pipeline_status=failed`,
+`pipeline_effects=unknown_or_partial` und den gespeicherten IDs. Eine am
+Speicheraufruf abgefangene Exception ergibt HTTP 500, `status=error`, Fehlercode
+`price_backfill_storage_unknown` und `data` mit `storage_status=unknown` und
+`pipeline_status=not_started`. Es werden weder IDs noch eine gespeicherte Anzahl
+behauptet. Bei einer verlorenen Antwort ist der Zustand ebenfalls unbekannt;
+ein HTTP-Fehler allgemein beweist keinen bestimmten Speicherzustand. Keine
+Aussage impliziert einen Rollback oder
+eine steuerliche Freigabe. Vor einem erneuten Aufruf Bestand und abgeleitete
+Daten pruefen; Abrufe und neue Preiszeilen koennen wiederholt werden. Weitere
+Grenzen und Testnachweise: `docs/ISSUE_49_BACKFILL_TEILZUSTAND.md`.
+
 `POST /api/v1/prices/backfill/current-portfolio`
 
 Laedt aktuelle EUR-Marktpreise fuer positive Portfolio-Assets. Der Endpoint
@@ -1561,9 +1653,57 @@ nutzt dasselbe Asset-Mapping aus `configs/crypto_price_sources.json`, kann per
 `dry_run=false` neue Price-Ledger-Eintraege mit Quelle
 `coingecko:simple-price:eur`. Solana-Mint-Quellen werden, wenn im Mapping als
 `solana:<mint>` hinterlegt, ueber DefiLlama in USD und den aktuellen
-USD/EUR-Referenzkurs bewertet. Diese aktuellen Preise gewinnen im
-Portfolio-Snapshot gegen alte `derived:event_quote`-Preise, ohne historische
-Steuerbewertungen rueckwirkend zu ersetzen.
+USD/EUR-Referenzkurs bewertet. Diese aktuellen Preise koennen im
+Portfolio-Snapshot gegen alte `derived:event_quote`-Preise gewinnen. Der
+gemeinsame Preis-Ledger und die Pipeline werden geschrieben beziehungsweise
+neu berechnet; Auswirkungen auf Bewertungen muessen gesondert geprueft werden.
+Bei USD/EUR via Frankfurter werden USD-Basis, Einheitsbetrag und ein vor dem
+Bewertungstag liegender, hoechstens sieben Kalendertage alter Quelltag verlangt.
+Ein unabhaengiger direkter EUR-Preis kann dennoch verwendet werden. Ein
+fehlender oder ungueltiger FX-Bezug wird auch bei erfolgreichem EUR-Fallback als Jobgrund und API-Warnung gemeldet.
+Diese Pruefung belegt nicht den genauen Provider-Kurszeitpunkt oder die
+Originalantwort; auch der gemeinsame Preis-Ledger-/Pipeline-Pfad bleibt zu
+pruefen.
+
+Fuer `dry_run=false` wird vor Anbieter- und Preisschreibzugriff dauerhaft eine
+Auftragskennung reserviert. `request_id` ist eine optionale UUID: dieselbe UUID
+wird auch nach Neustart und bei anderen Parametern mit HTTP 409 blockiert. Alte
+Aufrufer ohne UUID verwenden einen stabilen Hash ihrer Anfrageparameter und
+werden bei identischer Wiederholung ebenfalls blockiert. Eine bewusst neue UUID
+erlaubt einen neuen Lauf und ist kein Nachweis, dass eine Wiederholung richtig
+ist. Reservierungen bleiben auch bei Abbruch oder verlorenem Ergebnis bestehen;
+es gibt kein automatisches Aufraeumen oder erneutes Ausfuehren.
+Vor einem neuen Auftrag muessen Preisbestand, Pipelinefolgen und Providerkosten
+geprueft werden. Andere geaenderte Parameter bei Aufrufen ohne UUID sind eine
+neue Kennung; Wiederholungen ueber andere Wege werden nicht verhindert.
+
+Providerfehler liefern feste Warnungen und koennen unabhaengige erfolgreiche
+Preise erhalten. Abbruch und Deadline stoppen vor dem Preisschreiben. Nach
+bestaetigter Speicherung nennt `stored_price_ids` die zurueckgegebenen IDs;
+`pipeline_status=failed` und `pipeline_effects=unknown_or_partial` zeigen eine
+fehlgeschlagene Pipeline an und erfordern eine Zustandspruefung. Ein Fehler im
+Speicheraufruf liefert HTTP 500 mit unbekanntem Speicherzustand und ohne IDs;
+HTTP 409 bedeutet nur, dass der Auftrag bereits reserviert ist, nicht ob er
+geschrieben hat. Ein Fehler bei der Reservierung oder ein frueher Abbruch
+liefert HTTP 503; fuer diesen Aufruf hat das Preisschreiben nicht begonnen.
+Keine dieser Aussagen belegt Rollback, spaeteren Bestand oder Steuerfreigabe.
+
+`POST /api/v1/prices/backfill/current-portfolio/status` ist lesend mit UUID-
+`request_id` im JSON-Body. Keine Provideranfrage, Reservierung, Preisoperation
+oder Pipelineausfuehrung. `recorded` liefert die gespeicherte Antwort, nicht
+den heutigen Finanzbestand. `unknown_or_running` bedeutet Reservierung ohne
+dokumentiertes Ergebnis: laufender, abgebrochener oder vollendeter Lauf mit
+fehlender Journalbestaetigung sind nicht unterscheidbar. `not_found` beweist
+keine Ausfuehrung. Ein Lesefehler liefert HTTP 500 und
+`current_backfill_status_unknown`, keine ungepruefte Antwort.
+
+`result_journal_status=recorded|unknown|not_started` trennt Dokumentation vom
+Speicher-/Pipelinezustand. Ein Journalfehler gibt eine Warnung aus; keine
+automatische Wiederholung oder Ruecknahme bereits gespeicherter Preise.
+Die Dokumentation ist nicht atomar mit Preis-/Pipelineoperationen. Alte
+Reservierungen bleiben ohne erfundenes Ergebnis. Die UI merkt genau eine UUID
+im Sitzungsspeicher und bietet eine ausdrueckliche Statusabfrage; kein
+automatisches Polling oder Finanzdaten-Cache im Browser.
 
 `GET /api/v1/prices`
 
@@ -1693,13 +1833,22 @@ wird nichts erzeugt.
 
 `POST /api/v1/tax-methodology/bmf-filing-readiness-snapshot` erzeugt den
 gespeicherten Pruefstand nach ausdruecklicher Aktion. Die Anfrage muss den
-Umfang `years_2021_2025`, den erwarteten SHA-256 der Eingangsbindung und die
+Umfang `years_2021_2025` oder `years_2021_2026`, den erwarteten SHA-256 der Eingangsbindung und die
 erwartete letzte Steuerlauf-ID (auch explizit `null`) enthalten. Bei einer
 geaenderten Eingabe oder parallelen Erzeugung wird der Vorgang mit einem
 Konfliktcode abgewiesen. Eine Aenderung waehrend des Schreibens liefert
 `status=stale`; sie wird nicht als aktuell ausgewiesen. Die Antwort bindet den
 Bericht an den Eingangshash und Lauf, erteilt keine finale Jahresfreigabe,
 aendert keine Steuerdaten und startet weder Import, Providerabfrage noch KI.
+Der Bericht kann ein laufendes Jahr ausweisen. Vor Ende des Kalenderjahres
+in `Europe/Berlin` blockiert `filing_year_open` dessen Abgabefreigabe. Ein
+nach dem Jahreswechsel neu erzeugter Bericht prüft die Freigabe erneut.
+Eine rein kalenderbedingte Sperre wird bei anderen Jahren nicht als fachlicher
+Blocker gewertet.
+Offizielle aktuelle Solana-Herkunftsberichte und die darin referenzierten
+RPC-Originale sind mit ihrer relativen Dateikennung und den gespeicherten
+Bytes an den Prüfstand gebunden. Fehlt ein referenziertes Original, bleibt
+der Nachweis inhaltlich offen.
 
 `GET /api/v1/tax-methodology/bmf-compliance-matrix`
 
@@ -2068,32 +2217,138 @@ Archivinhalt blockiert die Bestaetigung.
 
 `GET /api/v1/tax-years/{year}/filing-snapshot-comparison`
 
-Vergleicht vorrangig die neueste bestaetigte Abgabe, danach ein ausdruecklich
-als verwendet bestaetigtes Referenzpaket und erst sonst die neueste reine
-Referenz mit der aktuellen Jahresberechnung. Private Veraeusserungen,
-Rewards/Mining/Staking und Derivate bleiben getrennte deklarationsrelevante
-Kategorien. Erloese, Anschaffungskosten und steuerfreie Veraeusserungen werden
-als Nachweiswerte separat ausgewiesen. `amendment_review_required=true` ist
-eine Korrekturpruefung, keine automatische rechtliche Feststellung und keine
-automatische Aenderung von Steuerdaten.
+Waehlt vorrangig die neueste bestaetigte Abgabe, danach ein ausdruecklich als
+verwendet bestaetigtes Referenzpaket und erst sonst die neueste reine Referenz.
+Der gespeicherte Summary-Inhalt wird mit dem manifestierten Summary im anhand
+des Paket-SHA-256 verifizierten ZIP verglichen; fehlende, ungueltige oder
+abweichende Referenzwerte ergeben `baseline.values=null`, keine Nullwerte.
+Das ZIP selbst bleibt unveraendert. Die Pruefung bindet nicht die historischen
+Eingaben oder Methoden an die aktuelle Berechnung.
+Die Werte stammen aus denselben einmal gelesenen ZIP-Bytes, deren Paket-Hash
+geprueft wurde, nicht aus den numerischen Registerspalten. Zusaetzlich muessen
+Manifest-Hash und Summary-Inhalt zum Register passen. Summary-Jahr und
+Manifest-Jahr muessen exakt dem angefragten ganzzahligen Steuerjahr entsprechen;
+die Summary muss genau einmal manifestiert und mit Dateihash und Groesse
+abgesichert sein. Mehrdeutige JSON-Schluessel und Manifestpfade werden abgewiesen.
+Alle sechs Geldwerte und `tax_free_lines_count` sind explizit erforderlich;
+fehlend ist nicht Null. Neue Pakete mit unvollstaendigen oder ungueltigen
+Werten werden vor Archiv-/Registerschreibzugriffen abgelehnt. Bei bereits
+registrierten Altarchiven werden die Werte stattdessen als `null` ausgegeben.
+Dezimalzahlen werden ohne Float-Zwischenschritt gelesen, nicht endliche Zahlen
+und ungueltige Zaehler abgewiesen. `integrity_status=verified` bezeichnet
+weiterhin nur die Paket-Hashpruefung und kann mit `values=null` zusammentreffen.
+Die im Register gespeicherten Hashes sind keine externe Signatur; gleichzeitige
+Manipulation von Archiv und allen Register-Ankern wird dadurch nicht bewiesen
+oder ausgeschlossen. Neue ZIP-Ressourcenlimits sind nicht Teil dieses Fixes.
+
+Der aktuelle Vergleich liest die sechs gespeicherten Jahresaggregate mit
+einem frischen Service innerhalb derselben DuckDB-READ-ONLY-Transaktion wie
+das Referenzregister. Er verwendet keinen 60-Sekunden-Summarycache und keine
+Erklaerungsbeilage oder Wallet-Preview-Dateicaches. Die Aggregatberechnung
+verwendet den bestehenden `_status_for_year`-Rechenweg; keine neue Fachmethode.
+`current_aggregate_binding=read_transaction` und
+`reference_aggregate_binding=verified_archive` kennzeichnen diese Grenzen.
+`aggregate_status=equal|different` und sechs Deltazeilen bezeichnen nur diese
+Zahlen. Die Aktualitaet der gespeicherten Berechnung zu allen Ursprungsdaten
+und die Vollstaendigkeit der Daten sind damit nicht nachgewiesen.
+`current_values.export_ready` ist keine finale Jahresfreigabe.
+
+Zugereichte externe/cached Summaries bleiben ungebunden. Bei fehlender
+Vergleichsvoraussetzung gilt `not_compared`, leere Deltas und nullable
+Aenderungsflags statt `false`. Ein Summary mit falschem Jahr oder fehlenden
+Geldfeldern ergibt `current_values=null`. Bei bestaetigter Abgabe bleibt dann
+manuelle Pruefung erforderlich, ohne eine Abweichung oder Korrekturentscheidung
+zu behaupten. `comparison_unavailable` muss von Clients konservativ behandelt
+werden. `comparison_scope` ist fuer alte Antworten optional; fehlend ist nicht
+gleichbedeutend mit Paritaet.
+
+`comparison_scope.events`, `lots`, `tax_lines` und `detail_reconciliation`
+stehen derzeit immer auf `not_compared`; `reference_detail_binding` und
+`current_detail_binding` auf `not_verified`. Das Paket kann hashverifiziert
+sein, ohne dass die Einzelpositionen oder die Bindung aktueller Detaildaten
+geprueft wurden. Es werden keine Positionsdeltas erfunden. Ein vollstaendiger
+hashgebundener Detailabgleich inklusive exakter Abstimmung und
+`reconciliation_failed` bleibt offen. Der separate Auditdienst ist kein
+Nachweis der Bindung des aktuellen Datenbankstands; ein ungueltiges Referenz-
+Summary blockiert ihn. Bestaetigte Referenzen mit ungebundenen Werten sperren
+im Methodikdienst konservativ das betroffene Jahr; ein aelterer Stand wird
+nicht still als Ersatz verwendet.
+
+Die Cent-Pruefung vergleicht separat mit ROUND_HALF_UP gerundete alte und neue
+Betraege. `delta_eur` bleibt das exakte Delta; `rounded_amount_delta_eur`
+ist die Differenz der einzeln gerundeten Betraege und kann davon abweichen.
+Der technische Praezisionsbereich des Deltaabgleichs betraegt maximal 256
+Stellen; darueber bleibt der Vergleich mit Erklaerung offen. Neue Referenz-
+Geldwerte muessen in DECIMAL(38,18) exakt speicherbar sein; keine stille Rundung.
+
+JSON, HTML und CSV verwenden den transaktionsgebundenen Aggregatpfad. CSV
+ergaenzt `Comparison_Status`, `Aggregate_Status`, `Detail_Reconciliation` und
+`Rounded_Amount_Delta_EUR`;
+bei fehlendem Vergleich wird eine explizite Statuszeile mit leeren Geldfeldern
+statt einer erfundenen Null geschrieben. HTML und Webansicht kennzeichnen
+unbekannte Vergleiche statt fehlender Cent-Abweichung. Der bisherige CSV-
+Gegenfall ist kein xfail mehr. Browserabnahme der gesamten UI bleibt erforderlich.
 
 `submission_timestamp_required=true` kennzeichnet eine bestaetigte
 Paketnutzung ohne belegten ELSTER-Zeitpunkt. `baseline_selection` lautet in
 diesem Fall `confirmed_used_reference`. Dieser Zustand aktiviert bei
-deklarationsrelevanten Deltas die Korrekturpruefung, behauptet aber noch keine
+unbekanntem Vergleich die manuelle Pruefung, behauptet aber noch keine
 vollstaendig verifizierte Uebermittlung.
 
 `GET /api/v1/tax-years/{year}/filing-snapshot-comparison.html`
 
-Liefert dieselbe Korrekturpruefungsakte als lesbare, druckbare Webseite.
+Liefert die Korrekturpruefungsakte als lesbare, druckbare Webseite, mit der oben
+dokumentierten offenen Statusdarstellung.
 `GET /api/v1/export/tax-years/{year}/filing-snapshot-comparison.csv` liefert
-die Deltas verlustfrei als CSV.
+die bisherigen Deltaspalten; ein expliziter Nichtvergleichsstatus fehlt noch.
 
 `GET /api/v1/tax-filing-snapshots/{snapshot_id}/package.zip`
 
 Prueft den Paket-Hash erneut und liefert nur bei intakter SHA-256-Bindung das
 archivierte ZIP. Bei fehlender oder veraenderter Datei antwortet der Endpunkt
 mit HTTP `409` statt einen scheinbar gueltigen Beleg auszugeben.
+
+### Historischer EUR-Kursnachweis je Ereignis
+
+`GET /api/v1/activity/events/{event_id}/tax-valuation-evidence` liefert
+`tax-valuation-evidence-v1` zum zuletzt gespeicherten Steuerlauf.
+`status=not_recorded` bezeichnet ein vorhandenes Ereignis ohne Nachweis
+in diesem Lauf. Ein unbekanntes Ereignis liefert 404. Die Antwort wird mit
+`Cache-Control: no-store` ausgeliefert. Die Route startet weder einen
+Bewertungslauf noch einen Anbieterabruf.
+
+`entries` unterscheidet Kauf, Verkauf, Swap, Anschaffung und Gebühren. Ein
+Eintrag zeigt bewertetes Asset, Menge, EUR-Betrag, EUR pro Einheit,
+Bewertungszeit und Methode. `transaction_unit_price_eur` ist ein rechnerischer
+Bruttowert je gehandelter Einheit, wenn die Bewertung auf dem Gegenasset
+basiert. Die verwendete Preis-ID steht im selben Eintrag. `allocation`
+beschreibt separat die Behandlung der Gebühr. Dezimalwerte sind Strings.
+Fehlende Kurse und Gebühren ohne eigene EUR-Bewertung liefern null.
+Für eigenständige Netzwerkgebühren ohne Bewertung im Steuerlauf kann
+`not_recorded` erscheinen. Ein vorhandener Kurs im Preisbestand genügt
+allein nicht als Nachweis seiner Verwendung.
+
+Bei `swap_valuation_method=bmf_split_swap_v1` enthält ein gewöhnlicher
+Krypto-Swap zwei Einträge. `swap_effect=disposal_proceeds` bezeichnet
+den Bruttoerlös des abgegebenen Tokens, bewertet mit dem erhaltenen Token.
+`swap_price_basis=given_fallback` dokumentiert den Ersatzkurs, wenn kein
+zulässiger Kurs für den erhaltenen Token vorliegt. `swap_effect=acquisition_cost`
+verwendet den Kurs des abgegebenen Tokens für die erhaltene Position.
+Eine fehlende Anschaffungsbewertung erscheint mit `method=missing_price`
+und null als Betrag. Gebührenbelege und ihre Zuordnung stehen separat.
+Die zusätzlichen Felder können bei älteren Läufen und anderen Rollen null
+sein. `GET /api/v1/tax/summary` führt die Methodenkennung des Laufs ebenfalls.
+
+`price_reference_at` ist der gespeicherte Kurspunktzeitstempel.
+`price_observed_at` ist die beim Import erfasste Beobachtungszeit, sofern
+der Anbieter diese zum verwendeten Preis geliefert hat. Bei neueren
+Importen verbindet `import_snapshot` die exakte Preiszeile mit Originalwert,
+Originalwährung, gegebenenfalls FX-Rate und Referenztag sowie den erfassten
+SHA-256-Belegen. `source_metadata` bezeichnet Angaben aus dem ausgewählten
+Legacy-Kurspunkt. `price_point_only` zeigt die Preiszeile ohne belegte
+Originalumrechnung. Die Anzeige dokumentiert die Verwendung im Steuerlauf.
+Die fachliche Zulassung eines Kurses und die Jahresfreigabe folgen den
+bestehenden Prüfungen.
 
 ### Steuerjahr-Auditvergleich
 
@@ -2155,6 +2410,28 @@ denselben Report-ID-/Inhaltsfingerprint und ueberschreibt kein Artefakt. Die
 JSON-Datei enthaelt eine leere menschliche Freigabeliste sowie
 `human_approvals_required=true`; wesentliche Aenderungen bleiben manuell zu
 pruefen.
+
+Die drei erfolgreichen Auditantworten senden `Cache-Control: no-store`. Die Berichtantwort
+liefert `X-Steuerreport-Audit-Report-ID` und
+`X-Steuerreport-Audit-JSON-SHA256`; Letzterer bezeichnet die exakten Bytes der
+archivierten JSON-Datei, nicht den fachlichen Inhaltsfingerprint. Beide Header
+sind fuer erlaubte CORS-Origins sichtbar. Erfolgreiche Dateidownloads liefern
+ebenfalls die Bericht-ID.
+
+Die Dateirouten akzeptieren optional `expected_report_id` im Format
+`tax-filing-audit-JJJJ-` mit 24 kleinen Hexzeichen. Der Server berechnet den
+aktuellen Bericht aus einem lesenden Datenbanksnapshot und prueft die ID vor
+der Archivmaterialisierung. Ein abweichender Stand liefert HTTP 409 mit
+`detail.code=filing_audit_report_changed`; ungueltige Parameter liefern 422.
+Ohne Parameter bleibt der bisherige aktuelle Download verfuegbar. Die Bindung
+ist kein Abruf beliebiger alter Archivstaende.
+
+Die Jahresansicht zeigt den bestehenden Teilvergleich erst nach bewusstem
+Start. Ihre Downloads verwenden die angezeigte ID und verifizieren die
+JSON-Bytes gegen den beim Anzeigen gelieferten Hash bzw. Markdown gegen den
+angezeigten Markdown-Hash. Geaenderte oder unpruefbare Antworten sperren den
+Download bis zu einer neuen Berichtserstellung. Ein erfolgreicher Teilvergleich
+erteilt keine Jahresfreigabe und beweist keine vollstaendige Belegparitaet.
 
 `GET /api/v1/tax/wallet-fifo-runs/latest`
 

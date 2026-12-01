@@ -29,6 +29,25 @@ PUBLIC_DOCUMENTS = {
     )),
 }
 DOCUMENTS = {
+    "docs/DOCKER_BACKUP_RESTORE.md",
+    "docs/OFFLINE_DATENBANKKOPIE.md",
+    "docs/audit/ISSUE53_OFFLINE_INTEGRATION_2026-11-15.md",
+    "docs/audit/PORTABLE_STATE_INTEGRATION_2026-11-15.md",
+    "docs/audit/ISSUE49_CHECKPOINT_VERTRAG_2026-11-15.md",
+    "docs/audit/ISSUE49_CHECKPOINT_INTEGRATION_2026-11-15.md",
+    "docs/audit/ISSUE46_ZEITBELEG_VERTRAG_2026-11-15.md",
+    "docs/audit/ISSUE46_ZEITBELEG_INTEGRATION_2026-11-15.md",
+    "docs/audit/ISSUE46_POSITIVER_BELEGPFAD_VERTRAG_2026-11-15.md",
+    "docs/audit/ISSUE46_63_BELEGZULASSUNG_2026-11-15.md",
+    "docs/audit/ISSUE63_RECENT_VERTRAG_2026-11-15.md",
+    "docs/audit/ISSUE46_IMPORTBELEG_READER_VERTRAG_2026-11-15.md",
+    "docs/audit/ISSUE46_63_IMPORTBELEGE_RECENT_2026-11-15.md",
+    "docs/audit/ISSUE46_MENSCHLICHE_PREISBESTAETIGUNG_VERTRAG_2026-11-15.md",
+    "docs/audit/ISSUE46_MENSCHLICHE_PREISBESTAETIGUNG_2026-11-15.md",
+    "docs/audit/2026-11-15/price_admission_acceptance_original.py",
+    "docs/audit/2026-11-15/price_admission_readonly_review_original.py",
+    "docs/STICHTAG_ZEITBELEGE.md",
+    "docs/ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md",
     "docs/RELEASE_0.2.0rc40.md",
     "docs/RELEASE_0.2.0rc39.md",
     "docs/STORAGE_DIAGNOSE.md",
@@ -112,7 +131,7 @@ def software_path(name: str) -> bool:
         return False
     if name in PUBLIC_DOCUMENTS:
         return True
-    if path.suffix.lower() in {".db", ".duckdb", ".wal", ".sqlite", ".sqlite3", ".msg", ".eml", ".pdf", ".xlsx", ".csv", ".key", ".pem", ".token", ".pyc"}:
+    if path.suffix.lower() in {".db", ".duckdb", ".wal", ".sqlite", ".sqlite3", ".msg", ".eml", ".pdf", ".xlsx", ".csv", ".key", ".pem", ".token", ".pyc", ".zip", ".tar", ".gz", ".tgz", ".zst"}:
         return False
     if name in ROOT_FILES or name in DOCUMENTS:
         return True

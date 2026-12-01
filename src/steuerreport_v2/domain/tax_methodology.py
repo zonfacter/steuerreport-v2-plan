@@ -22,6 +22,7 @@ from steuerreport_v2.contracts.tax_methodology import (
     TaxBmfFinalizationRequirement,
     TaxBmfFinalizationYear,
     TaxBmfFilingReadinessReport,
+    TaxBmfFilingReadinessScope,
     TaxBmfFilingReadinessSnapshot,
     TaxBmfFilingReadinessYear,
     TaxBmfPriorFilingComparison,
@@ -75,6 +76,7 @@ class TaxMethodologyService:
     )
     PRIOR_FILING_DECLARED_AMOUNTS_SETTING = "tax.prior_filing.declared_amounts"
     PRIOR_FILING_DELTA_TOLERANCE_EUR = Decimal("0.01")
+    FILING_READINESS_SCOPE_END = {"years_2021_2025": 2025, "years_2021_2026": 2026}
     CONSERVATIVE_REVIEW_ONLY_CODES = {
         "asset_fifo_quote_attribution_documented",
         "gain_evidence_event_level_reconciled",
@@ -309,19 +311,23 @@ class TaxMethodologyService:
         return "info"
 
     def bmf_filing_readiness(
-        self, year: int | None = None
+        self,
+        year: int | None = None,
+        *,
+        scope: TaxBmfFilingReadinessScope = "years_2021_2025",
     ) -> TaxBmfFilingReadinessReport:
         from steuerreport_v2.domain.filing_binding import BINDING_VERSION, current_filing_binding
 
         binding, run_id = current_filing_binding(self.store)
         generated_at = self._now()
+        as_of = datetime.fromisoformat(generated_at)
         available_years = (
             [year]
             if year is not None
             else [
                 item_year
                 for item_year in self._available_years()
-                if 2021 <= item_year <= 2025
+                if 2021 <= item_year <= self.FILING_READINESS_SCOPE_END[scope]
             ]
         )
         payment_rows = {
@@ -330,7 +336,7 @@ class TaxMethodologyService:
         }
         rows = [
             self._bmf_filing_readiness_year(
-                item_year, payment_row=payment_rows.get(item_year)
+                item_year, payment_row=payment_rows.get(item_year), as_of=as_of
             )
             for item_year in available_years
         ]
@@ -974,8 +980,13 @@ class TaxMethodologyService:
     def _confirmed_filing_snapshot_amounts(self) -> dict[int, dict[str, object]]:
         snapshots = TaxFilingSnapshotService(self.store).list().snapshots
         selected: dict[int, tuple[int, int, dict[str, object]]] = {}
+        invalid_years = {
+            snapshot.year for snapshot in snapshots
+            if (snapshot.state == "submitted" or snapshot.filing_usage_confirmed)
+            and (snapshot.integrity_status != "verified" or snapshot.values is None)
+        }
         for snapshot in snapshots:
-            if snapshot.integrity_status != "verified":
+            if snapshot.year in invalid_years or snapshot.values is None:
                 continue
             if snapshot.state != "submitted" and not snapshot.filing_usage_confirmed:
                 continue
@@ -1579,11 +1590,13 @@ class TaxMethodologyService:
         *,
         output_dir: Path | None = None,
         expected_binding: tuple[str, str | None] | None = None,
+        scope: TaxBmfFilingReadinessScope = "years_2021_2025",
     ) -> Path:
         with self.store.exclusive_access():
             return self._write_bmf_filing_readiness_snapshot(
                 output_dir=output_dir,
                 expected_binding=expected_binding,
+                scope=scope,
             )
 
     def _write_bmf_filing_readiness_snapshot(
@@ -1591,13 +1604,19 @@ class TaxMethodologyService:
         *,
         output_dir: Path | None,
         expected_binding: tuple[str, str | None] | None,
+        scope: TaxBmfFilingReadinessScope,
     ) -> Path:
-        from steuerreport_v2.domain.filing_binding import current_filing_binding
+        from steuerreport_v2.domain.filing_binding import (
+            current_filing_binding,
+            helium_fifo_tax_run_status,
+        )
 
         binding_before = current_filing_binding(self.store)
         if expected_binding is not None and binding_before != expected_binding:
             raise ValueError("filing_readiness_inputs_changed")
-        report = self.bmf_filing_readiness()
+        if helium_fifo_tax_run_status(self.store, expected_run_id=binding_before[1]) == "stale":
+            raise ValueError("helium_fifo_recalculation_required")
+        report = self.bmf_filing_readiness(scope=scope)
         report_binding = (
             report.input_binding_sha256,
             report.latest_tax_run_id,
@@ -1612,9 +1631,9 @@ class TaxMethodologyService:
         out = output_dir or self._default_bmf_filing_readiness_dir()
         out.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        artifact = out / (
-            f"{timestamp}_{uuid4().hex[:8]}_bmf_filing_readiness_2021_2025.json"
-        )
+        years = scope.removeprefix("years_")
+        artifact = out / f"{timestamp}_{uuid4().hex[:8]}_bmf_filing_readiness_{years}.json"
+        # Existing package readers share this compatibility path; the report lists its actual years.
         latest = out / "latest_bmf_filing_readiness_2021_2025.json"
         content = json.dumps(
             report.model_dump(mode="json"), indent=2, ensure_ascii=False
@@ -2028,9 +2047,11 @@ class TaxMethodologyService:
         )
 
     def _bmf_filing_readiness_year(
-        self, year: int, *, payment_row
+        self, year: int, *, payment_row, as_of: datetime | None = None
     ) -> TaxBmfFilingReadinessYear:
         report = self.report(year, include_gain_evidence=False)
+        active_calendar_year = reporting_tax_year(as_of or datetime.fromisoformat(self._now()))
+        year_open = report.status != "empty" and year >= active_calendar_year
         blocking_codes = [
             gap.code
             for gap in report.gaps
@@ -2047,7 +2068,7 @@ class TaxMethodologyService:
         )
         appendix = self.tax_years.bmf_closure_appendix(year) if needs_appendix else None
         can_file_with_conservative_appendix = bool(
-            appendix is not None and appendix.can_file_with_conservative_appendix
+            appendix is not None and appendix.can_file_with_conservative_appendix and not year_open
         )
         can_file_with_documented_review_only = (
             bool(review_codes)
@@ -2062,6 +2083,11 @@ class TaxMethodologyService:
             next_action = (
                 "Kein Eintrag aus V2-Werten; Jahresbeleg optional archivieren."
             )
+        elif year_open:
+            filing_status = "blocked"
+            label = "Steuerjahr noch nicht abgeschlossen"
+            next_action = "Jahresvorschau pruefen und den Abschlussstand nach Ende des Steuerjahres erneuern."
+            blocking_codes.append("filing_year_open")
         elif report.bmf_ready:
             filing_status = "bmf_ready"
             label = "BMF-ready"
@@ -2096,7 +2122,7 @@ class TaxMethodologyService:
             filing_status=filing_status,
             status_label=label,
             methodology_status=report.status,
-            bmf_ready=report.bmf_ready,
+            bmf_ready=report.bmf_ready and not year_open,
             can_file_with_conservative_appendix=can_file_with_conservative_appendix,
             appendix_status=appendix.status if appendix is not None else None,
             appendix_items_count=appendix.items_count if appendix is not None else 0,
@@ -2485,14 +2511,14 @@ class TaxMethodologyService:
         return self._status_from_report(self.report(year))
 
     def report(
-        self, year: int, *, include_gain_evidence: bool = True
+        self, year: int, *, include_gain_evidence: bool = True, shared_preview_cache: bool = True,
     ) -> TaxMethodologyReport:
         generated_at = self._now()
         policy = self.policy()
         detail = self.tax_years.detail(year)
         external = self.tax_years.external_inflow_report(year, limit=1)
         counts = self._year_counts(year)
-        wallet_fifo_service = WalletFifoPreviewService(self.store)
+        wallet_fifo_service = WalletFifoPreviewService(self.store, shared_preview_cache=shared_preview_cache)
         wallet_fifo = wallet_fifo_service.preview(year=year)
         (
             wallet_fifo_exchange_sequencing_count,

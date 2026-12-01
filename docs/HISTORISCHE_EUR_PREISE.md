@@ -4,6 +4,13 @@ Stand: 28.10.2026, Bedienablauf fuer 0.2.0rc32 (Releasekandidat).
 Keine steuerliche oder rechtliche Freigabe. Lokale Ergebnisse und gesonderte
 Releasebelege sind in den rc32-Releasehinweisen getrennt ausgewiesen.
 
+Entwicklungshinweis vom 15.11.2026: Dieser Vorschau-/Uebernahmeablauf bleibt
+vom Journal der aelteren direkten Preisbackfills getrennt. Die neue lesende
+Auskunft fuer historische **Direktabrufe** ist im Expertenbereich und unter
+`/api/v1/prices/backfill/external/status` vorgesehen. Ihre Kennung ist nicht
+die UUID einer hier beschriebenen Sammlung/Vorschau. Details und Grenzen:
+[Preisauftraege und Speicherbelege](ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md).
+
 ## Ohne KI Bedienen
 
 Der komplette Ablauf liegt unter **Portfolio & Haltefristen -> EUR-Preise
@@ -198,6 +205,16 @@ Methoden-, Konfigurations- oder Belegwechsel sperrt die veraltete Uebernahme.
 Dateirechte und SHA256 sind kein WORM-Speicher oder qualifizierter Zeitstempel;
 der Betreiber muss Backups, Zugriffsschutz und Aufbewahrung sicherstellen.
 
+Die `evidence_sha256`-Verweise einer Zeile identifizieren Antwortbytes, nicht
+einen einzelnen Request. Bei identischem Body koennen mehrere Eintraege in
+`evidence` denselben Hash haben, obwohl Provider, URL, Parameter, HTTP-Status
+oder Abrufzeit abweichen. Aus dem Zeilen-Hash allein laesst sich dann nicht
+eindeutig bestimmen, welcher Metadatensatz zu diesem Versuch gehoert; auch
+der aus Hashes gebildete Quellenbezug schafft keine Request-Identitaet. Die
+gespeicherte Vorschau enthaelt die Request-Metadaten, loest diese Mehrdeutigkeit
+aber nicht in allen Faellen auf. Dies ist eine bestehende Vertragsgrenze, keine
+neue Identitaets- oder Schemaaenderung.
+
 Nach Softwarewechsel: Quellen -> Transaktionen abrufen -> Vorschau erneut
 berechnen. Gespeicherte Originale werden geprueft, die alte Vorschau wird
 hashgebunden archiviert; keine neuen Exchange-/RPC-Anfragen. Bestehende
@@ -264,7 +281,9 @@ Metainformation und kein bestaetigter Zeitstempel des Anbieters.
 - `GET/PUT /api/v1/prices/historical/mappings`: lesen / privat speichern.
 - `POST /api/v1/prices/historical/previews`: bestaetigter Abruf mit
   Request-UUID und Planhash; speichert private Belege und isolierte Vorschau.
-- `GET /api/v1/prices/historical/previews`: letzte 20 fertige Vorschauen.
+- `GET /api/v1/prices/historical/previews`: letzte 20 kanonische Vorschau-
+  Kandidaten. `integrity_status` unterscheidet pruefbar/nicht verfuegbar;
+  unpruefbare Eintraege bleiben mit unbekannten Metadaten sichtbar.
 - `GET /api/v1/prices/historical/previews/{id}`: pruefbare Vorschau.
 - `GET /api/v1/prices/historical/previews/{id}/status`: rein lesender
   Abrufstatus und zuletzt gespeicherter Fortschritt; keine neue Anbieterabfrage.
@@ -287,6 +306,55 @@ Der bisherige `/prices/backfill/external`-Pfad bleibt als Legacy-Schnittstelle
 erhalten, einschliesslich seiner expliziten V1-FX-Eingabe. Die neue gefuehrte
 Oberflaeche verwendet ihn nicht. CSV-Preisbelege bleiben im Expertenmodus
 verfuegbar: `asset,price_eur,priced_at,source`, Zeitpunkt mit Zeitzone.
+
+## Gebundener Uebernahmenachweis (Entwicklung)
+
+Ein gespeicherter Importstatus wird nur dann als uebernommen angezeigt, wenn
+das unveraenderte Entscheidungsdokument zu Vorschau-ID, Vorschauhash, Typ,
+Scope, Belegreferenz und Zeitmetadaten passt. Eine vorhandene Entscheidungs-ID
+allein genuegt nicht. Eine vorhandene lokale Quittung muss denselben Vorgang
+und dieselbe Anzahl bestaetigen; sie wird bei Widerspruch nicht still ersetzt.
+Fehlt nur die Quittung nach einem bestaetigten DB-Commit, bleibt der bestehende
+Wiederanlauf ohne erneute Preisuebernahme moeglich.
+
+Bei `historical_price_apply_decision_invalid` oder geaenderten Originalbelegen
+keinen weiteren Apply versuchen. Originale, Vorschau und Review-Entscheidung
+administrativ pruefen. Die Oberflaeche zeigt einen zuvor geladenen Stand nur
+noch als nicht erneut bestaetigt und sperrt Uebernahme und Berichtslinks.
+Sie korrigiert oder loescht keine gespeicherten Belege.
+
+Der Importnachweis ist weder eine heutige Vollstaendigkeitsaussage noch eine
+Zulassung der Bewertungsmethode. Die menschliche Methodenannahme und ihre
+Gate-Anbindung werden weiterhin getrennt entwickelt.
+
+### Originale einer konkreten uebernommenen Preis-ID (Entwicklung)
+
+Neue Vorschauen enthalten `price_bindings_version=1` und eine gespeicherte
+Preis-ID mit semantischem Fingerprint. Alte Archive bleiben unveraendert;
+ohne diese Bindung gibt es keine ersatzweise Symbol-/Wertzuordnung.
+Nach ausdruecklicher Uebernahme: Vorschau oeffnen, Bereich
+**Originalzuordnung der uebernommenen Preise** aufklappen, Preiszeile waehlen
+und **Importbelege pruefen** ausloesen. Auswahl/Oeffnen startet keinen Abruf.
+Erfolgreiche Pruefung bestaetigt ausschliesslich diese konkrete Importbindung.
+Beobachtungs-/Veroeffentlichungszeit und Methodenfreigabe bleiben ungeprueft.
+
+- `GET /api/v1/prices/historical/previews/{id}/prices/{price_id}/evidence`:
+  Vorschauhash, Importentscheidung, aktuellen Preisfingerprint und zugeordnete
+  Originalbytes gemeinsam pruefen; `strict_eligible=false` bleibt gesetzt.
+- Derselbe Pfad mit `/{sha}` liefert ausschliesslich ein dazugehoeriges,
+  erneut geprueftes Original. Keine beliebige Datei aus derselben Vorschau.
+- Grenzen: 32 MiB Vorschau, 2 MiB je Original, insgesamt 6 MiB. Ueberschreitung
+  ist ein expliziter Lesefehler, keine fachliche Ablehnung der Quelle.
+- Der Reader verwendet nur einen bereits initialisierten App-Store und eine
+  Read-only-Transaktion ohne Schema- oder Verzeichnisinitialisierung. Das ist
+  keine allgemeine physisch schreibgeschuetzte Oeffnung unbekannter DB-Dateien.
+- Die Datenbankpraezision wird mit demselben DECIMAL-Cast nachvollzogen;
+  Originalbytes und unquantisierte Eingaben werden nicht umgeschrieben.
+
+Die gespeicherte Vorschau-Liste trennt Laden, Fehler, leeren Erfolg und
+unpruefbare Eintraege. Nach erneutem Listenfehler bleibt ein vorheriger Stand
+sichtbar, aber nicht aktuell bestaetigt. **Liste aktualisieren** startet keine
+Anbieterabfrage oder Uebernahme.
 
 ## Anbieterquellen
 

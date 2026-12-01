@@ -16,6 +16,7 @@ from steuerreport_v2.contracts.swap_valuation import (
 )
 from steuerreport_v2.contracts.tax import TaxLine
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.contracts.tax_valuation import BMF_SPLIT_SWAP_VALUATION_METHOD
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_time import private_disposal_within_year, reporting_tax_year
 
@@ -85,7 +86,9 @@ class CryptoSwapFifoParallelPreviewService:
         limit: int = 100,
     ) -> CryptoSwapFifoParallelPreviewReport:
         tax_service = TaxService(self.store)
-        current = tax_service.preview_global_fifo()
+        summary = tax_service.latest_summary()
+        split = summary is not None and summary.swap_valuation_method == BMF_SPLIT_SWAP_VALUATION_METHOD
+        current = tax_service.preview_global_fifo(split_swap_values=split)
         received_first = tax_service.preview_global_fifo(received_asset_first=True)
         current_lines = self._selected_lines(current.tax_lines, year)
         preview_lines = self._selected_lines(received_first.tax_lines, year)
@@ -198,7 +201,10 @@ class CryptoSwapFifoParallelPreviewService:
                 if status != "matched"
                 else []
             ),
-            current_policy="Produktive globale Asset-FIFO mit bestehender V2-Preisrangfolge.",
+            current_policy=(
+                "Globale Asset-FIFO mit getrenntem Swap-Erlös und getrennten Anschaffungskosten."
+                if split else "Globale Asset-FIFO mit der früheren V2-Preisrangfolge."
+            ),
             preview_policy=(
                 "Globale Asset-FIFO im Speicher; bei Krypto-zu-Krypto zuerst Marktwert des "
                 "erhaltenen Tokens, bei fehlendem Preis Fallback auf den hingegebenen Token."

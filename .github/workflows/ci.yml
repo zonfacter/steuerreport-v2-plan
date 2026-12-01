@@ -10,6 +10,22 @@ permissions:
   contents: read
 
 jobs:
+  python-minimum:
+    name: Locked installation on Python 3.11.0
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11.0"
+      - name: Install every runtime pin and the project
+        run: |
+          python -m pip install --no-deps -r requirements-runtime.lock
+          python -m pip install -c requirements-runtime.lock -e '.[dev]'
+          python -m pip check
+      - name: Dependency smoke tests
+        run: python -m pytest tests/unit/test_python_dependency_compatibility.py tests/unit/test_dockerfile_dependency_cache.py -q
+
   reference-acceptance:
     name: Mandatory independent reference gate
     runs-on: ubuntu-latest
@@ -32,6 +48,16 @@ jobs:
           PYTHONPATH: src
           STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
         run: python -m pytest tests/acceptance -q --basetemp="${RUNNER_TEMP}/reference-additional" --junitxml=reference-additional.xml
+      - name: Immutable independent price checkpoint probes
+        env:
+          PYTHONPATH: src
+          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
+        run: python -m pytest tests/unit/test_price_backfill_checkpoint_acceptance.py tests/unit/test_price_backfill_checkpoint_review.py -q --basetemp="${RUNNER_TEMP}/reference-checkpoint" --junitxml=reference-checkpoint.xml
+      - name: Immutable independent as-of time evidence probes
+        env:
+          PYTHONPATH: src
+          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
+        run: python -m pytest tests/unit/test_as_of_temporal_evidence_acceptance.py -q --basetemp="${RUNNER_TEMP}/reference-time-evidence" --junitxml=reference-time-evidence.xml
       - name: Unchanged public Bitget reproducer
         env:
           PYTHONPATH: src
@@ -39,6 +65,39 @@ jobs:
           python docs/audit/2026-10-28/issues/issue2-original.py
           --expected-version "$(python -c 'from steuerreport_v2 import __version__; print(__version__)')"
           > bitget-original-reference.json
+      - name: Immutable independent bound price evidence probes
+        env:
+          PYTHONPATH: src
+        run: python -m pytest tests/unit/test_price_evidence_acceptance.py tests/unit/test_price_evidence_review.py -q --junitxml=reference-bound-price-evidence.xml
+      - name: Immutable independent recent price probes
+        env:
+          PYTHONPATH: src
+          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
+        run: python -m pytest tests/unit/test_historical_price_recent_acceptance.py -q --basetemp="${RUNNER_TEMP}/reference-recent-price" --junitxml=reference-recent-price.xml
+      - name: Immutable independent import price evidence probes
+        env:
+          PYTHONPATH: src
+          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
+        run: python -m pytest tests/unit/test_price_import_evidence_acceptance.py -q --basetemp="${RUNNER_TEMP}/reference-import-price" --junitxml=reference-import-price.xml
+      - name: Immutable independent human price admission probes
+        env:
+          PYTHONPATH: src
+          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
+        run: |
+          set -euo pipefail
+          status=0
+          python -m pytest tests/unit/test_price_admission_acceptance_v2.py -q --basetemp="${RUNNER_TEMP}/reference-price-admission-v2" --junitxml=reference-price-admission-v2.xml || status=1
+          python -m pytest tests/unit/test_price_admission_identity_acceptance.py -q --basetemp="${RUNNER_TEMP}/reference-price-admission-identity" --junitxml=reference-price-admission-identity.xml || status=1
+          python scripts/check_reference_baseline_v2.py --admission-results . || status=1
+          exit "$status"
+      - name: Immutable independent filing audit probes
+        env:
+          PYTHONPATH: src
+          STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
+        run: |
+          python scripts/check_reference_baseline_v2.py --audit-probes
+          python -m pytest tests/unit/test_tax_filing_audit_independent_review.py tests/unit/test_tax_filing_audit_identity_review.py tests/unit/test_tax_filing_audit_additional_review.py tests/unit/test_tax_filing_audit_io_review.py -q --basetemp="${RUNNER_TEMP}/reference-filing-audit" --junitxml=reference-filing-audit.xml
+          python scripts/check_reference_baseline_v2.py --audit-results .
       - name: Original reference results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -75,6 +134,15 @@ jobs:
           --basetemp="${RUNNER_TEMP}/steuerreport-tests"
           -o tmp_path_retention_policy=all
           -o tmp_path_retention_count=1
+          --junitxml=backend-unit-results.xml
+      - name: Original backend test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-unit-results
+          path: backend-unit-results.xml
+          if-no-files-found: error
+          retention-days: 30
       - name: OpenAPI contract drift
         run: python scripts/export_openapi_v2.py --check
       - name: Endpoint reference drift
@@ -131,13 +199,14 @@ jobs:
             python scripts/container_release_v2.py verify --local --inspect "$proof/image-$suffix.raw.json" \
               --image "ghcr.io/$owner/steuerreport-v2" --version "$version" --sha "$revision" \
               --repository "$GITHUB_REPOSITORY" --output "$proof/image-$suffix.json"
-            docker run --detach --name "$name" --read-only --network none --cap-drop ALL \
+            docker run --detach --name "$name" --label "steuerreport.ci.synthetic=$GITHUB_RUN_ID" --read-only --network none --cap-drop ALL \
               --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,mode=1777 \
               --mount type=volume,destination=/state "sr-cache-proof:$suffix"
             python scripts/container_release_v2.py smoke --container "$name" --version "$version" \
               --output "$proof/smoke-$suffix.json"
             python scripts/check_container_user_path_v2.py --container "$name" --version "$version" \
               --source-sha "$revision" --output "$proof/user-path-$suffix.json"
+            docker exec "$name" python -m steuerreport_v2.db.offline_snapshot --help > "$proof/offline-clone-help-$suffix.txt"
             docker exec "$name" python -c 'import json,sys,urllib.request; payload=json.dumps({"connector_id":"binance","api_key":"synthetic-key","api_secret":"synthetic-secret"}).encode(); req=urllib.request.Request("http://127.0.0.1:8010/api/v1/admin/cex-credentials",data=payload,headers={"Content-Type":"application/json"},method="POST"); response=json.load(urllib.request.urlopen(req,timeout=30)); sys.exit(0 if response.get("status") == "ok" else 1)'
             volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/state"}}{{.Name}}{{end}}{{end}}' "$name")"
             [[ "$volume" =~ ^[a-f0-9]{64}$ ]]
@@ -158,6 +227,8 @@ jobs:
               "sr-cache-proof:$suffix" - < scripts/check_vault_fixture_offline_v2.py)"
             test "$first_key" = "$second_key"
             printf 'synthetic encrypted vault and restart verified\n' > "$proof/vault-$suffix.txt"
+            python scripts/check_portable_state_ci_v2.py --container "$name" --run-id "$GITHUB_RUN_ID" \
+              --output "$RUNNER_TEMP/portable-state-$suffix"
             docker rm --force --volumes "$name" >/dev/null
           done
       - name: Archive sanitized layer proof
@@ -173,6 +244,9 @@ jobs:
             ${{ runner.temp }}/docker-layer-proof/smoke-*.json
             ${{ runner.temp }}/docker-layer-proof/user-path-*.json
             ${{ runner.temp }}/docker-layer-proof/vault-*.txt
+            ${{ runner.temp }}/docker-layer-proof/offline-clone-help-*.txt
+            ${{ runner.temp }}/portable-state-a/result.json
+            ${{ runner.temp }}/portable-state-b/result.json
           if-no-files-found: warn
           retention-days: 30
 
@@ -185,18 +259,23 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         run: npm ci
       - name: Build frontend
         run: npm run build
+      - name: Dashboard valuation state checks
+        run: node tests/run-dashboard-tests.mjs
       - name: URL state and exact amount checks
         working-directory: .
         run: |
           node scripts/check_workspace_state_v2.cjs
           TZ=Europe/Berlin node scripts/check_workspace_state_v2.cjs
+      - name: Filing audit response and bounded read checks
+        working-directory: .
+        run: node scripts/check_filing_audit_panel_v2.cjs
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -204,6 +283,11 @@ jobs:
         run: |
           python -m pip install playwright==1.64.1
           python -m playwright install --with-deps chromium
+      - name: Dashboard history navigation with synthetic data
+        run: |
+          export PLAYWRIGHT_CORE="$(python -c 'from pathlib import Path; import playwright; print(Path(playwright.__file__).parent / "driver/package/index.mjs")')"
+          export CHROMIUM_EXECUTABLE="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          node --test tests/dashboard-navigation.browser.mjs
       - name: Guided UX browser checks with synthetic data
         working-directory: .
         run: python scripts/check_ux_browser_v2.py
@@ -243,6 +327,39 @@ jobs:
       - name: Historical EUR prices against isolated backend and mock providers
         working-directory: .
         run: python scripts/check_historical_prices_browser_v2.py --output "${RUNNER_TEMP}/historical-prices-browser"
+      - name: Recent historical previews with controlled responses
+        working-directory: .
+        run: python scripts/check_price_recent_browser_v2.py --output var/price-recent-browser
+      - name: Import price originals with controlled responses
+        working-directory: .
+        run: python scripts/check_price_import_evidence_browser_v2.py --output var/price-import-evidence-browser
+      - name: Human price admission with controlled responses
+        working-directory: .
+        run: python scripts/check_price_admission_browser_v2.py --output var/price-admission-browser
+      - name: Human price admission on actual insecure HTTP origin
+        working-directory: .
+        run: python scripts/check_price_admission_http_browser_v2.py --output var/price-admission-http-browser
+      - name: Human price admission against isolated real backend
+        working-directory: .
+        run: python scripts/check_price_admission_native_browser_v2.py --output var/price-admission-native-browser
+      - name: Current price job status with controlled responses
+        working-directory: .
+        run: python scripts/check_current_price_status_browser_v2.py --output var/current-price-status-browser
+      - name: Price checkpoint status against isolated backend
+        working-directory: .
+        run: python scripts/check_price_checkpoint_backend_browser_v2.py --output var/price-checkpoint-backend-browser
+      - name: Price time evidence with controlled synthetic assessments
+        working-directory: .
+        run: python scripts/check_price_time_evidence_browser_v2.py --output var/price-time-evidence-browser
+      - name: Price time evidence against isolated backend
+        working-directory: .
+        run: python scripts/check_price_time_backend_browser_v2.py --output var/price-time-backend-browser
+      - name: Archived valuation workflow and mixed-policy guard in actual app
+        working-directory: .
+        run: python scripts/check_price_time_archive_browser_v2.py --output var/price-time-archive-browser
+      - name: Filing aggregate comparison with controlled responses
+        working-directory: .
+        run: python scripts/check_filing_comparison_browser_v2.py --output "${RUNNER_TEMP}/filing-comparison-browser"
       - name: Update settings, selection and clipboard with controlled responses
         working-directory: .
         run: python scripts/check_updates_browser_v2.py --output "${RUNNER_TEMP}/updates-browser"
@@ -263,6 +380,17 @@ jobs:
             ${{ runner.temp }}/history-provider-eta-browser/
             ${{ runner.temp }}/solana-limits-browser/
             ${{ runner.temp }}/historical-prices-browser/
+            var/current-price-status-browser/
+            var/price-checkpoint-backend-browser/
+            var/price-recent-browser/
+            var/price-import-evidence-browser/
+            var/price-admission-browser/
+            var/price-admission-http-browser/
+            var/price-admission-native-browser/
+            var/price-time-evidence-browser/
+            var/price-time-backend-browser/
+            var/price-time-archive-browser/
+            ${{ runner.temp }}/filing-comparison-browser/
             ${{ runner.temp }}/updates-browser/
             ${{ runner.temp }}/updates-backend-browser/
             ${{ runner.temp }}/mexc-import-browser/

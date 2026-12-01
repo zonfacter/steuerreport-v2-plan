@@ -8,6 +8,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import csv
 import io
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -45,6 +46,7 @@ def main():
         from steuerreport_v2.db.duckdb_store import DuckDbStore
         from steuerreport_v2.domain import historical_prices as module
         from steuerreport_v2.domain.external_http import managed_client
+        from steuerreport_v2.domain.external_price_backfill import FX_REFERENCE_INVALID, FX_REFERENCE_INVALID_MESSAGE
         from steuerreport_v2.domain.historical_prices import HistoricalPriceService
         from steuerreport_v2.domain.request_limits import RequestLimiter
         from ux_workspace_fixtures import WorkspaceFixture
@@ -136,6 +138,12 @@ def main():
                     assert response.status_code == 200, response.text
                     collected.append(response.json()["data"])
                 route.fulfill(status=response.status_code, body=response.content, content_type="application/json")
+            elif parsed.path == "/api/v1/prices/backfill/current-portfolio" and request.method == "POST":
+                calls.append({"method": request.method, "path": parsed.path, "body": json.loads(request.post_data)})
+                route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                    "status": "warning", "data": {"imported_prices": 0, "planned_jobs": 0}, "errors": [],
+                    "warnings": [{"code": FX_REFERENCE_INVALID, "message": FX_REFERENCE_INVALID_MESSAGE}],
+                }))
             elif parsed.path.startswith("/api/"):
                 if not fixture.handle(route):
                     fixture.send(route, {})
@@ -148,9 +156,29 @@ def main():
             context.route("**/*", respond)
             page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
+            for width in (1440, 390):
+                page.set_viewport_size({"width": width, "height": 1000})
+                page.goto(origin + "/#portfolio?tab=expert", wait_until="domcontentloaded")
+                cache_panel = page.get_by_role("region", name="V1-Preiscache", exact=True)
+                expect(cache_panel).to_be_visible()
+                expect(cache_panel.get_by_text("Übernahme gesperrt:", exact=False)).to_be_visible()
+                blocked_button = cache_panel.get_by_role("button", name="Importieren", exact=True)
+                expect(blocked_button).to_be_disabled()
+                blocked_button.evaluate("button => button.click()")
+                cache_panel.get_by_role("link", name="Historische EUR-Preise planen und manuell belegen").click()
+                expect(page.get_by_role("region", name="EUR-Preise ermitteln", exact=True)).to_be_visible()
+                assert not [call for call in fixture.calls if call[0] == "POST" and call[1] == "/api/v1/prices/import/v1-fx-cache"]
+            page.set_viewport_size({"width": 1440, "height": 1000})
             page.goto(origin + "/#portfolio?tab=prices&year=all", wait_until="domcontentloaded")
             region = page.get_by_role("region", name="EUR-Preise ermitteln", exact=True)
             expect(region).to_be_visible()
+            expect(region.get_by_role("heading", name="Manueller Portfolio-Kursabruf", exact=True)).to_be_visible()
+            expect(region.get_by_text("Ein heutiger Abruf belegt keinen heutigen Kurs.", exact=False)).to_be_visible()
+            expect(region.get_by_text("Der Abruf speichert Preise im gemeinsamen Preis-Ledger", exact=False)).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            region.get_by_role("button", name="Kurse abrufen und neu berechnen", exact=True).click()
+            expect(page.locator(".notice").filter(has_text=FX_REFERENCE_INVALID_MESSAGE)).to_be_visible()
+            assert not provider_calls and service._revision() == before
             expect(region.get_by_role("combobox", name="Preisumfang", exact=True)).to_have_value("all_observed")
             region.get_by_label("HTTP-Anfragen pro Abschnitt", exact=True).fill("2")
             expect(region.get_by_label("Gesamtes HTTP-Budget", exact=True)).to_have_value("200")
@@ -221,6 +249,37 @@ def main():
             expect(region.get_by_role("heading", name="Preisübernahme abgeschlossen")).to_be_visible()
             assert any(price.price_eur == Decimal("138") for price in store.list_price_points())
             assert len(provider_calls) == 4
+            # Echter preis-ID-gebundener Originalreader nach synthetischem Apply.
+            applied_preview = service.get(next(item["id"] for item in service.recent() if item["applied"]))
+            bound = applied_preview["price_bindings"][0]
+            import_start, import_provider_start = len(calls), len(provider_calls)
+            import_prices = store.list_price_points()
+            import_decisions = store.list_review_decisions()
+            region.locator("summary").filter(has_text="Originalzuordnung der übernommenen Preise").click()
+            binding_select = region.get_by_role("combobox", name="Übernommene Preiszeile", exact=True)
+            binding_select.select_option(bound["price_id"])
+            assert not [call for call in calls[import_start:] if "/prices/" in call["path"]]
+            region.get_by_role("button", name="Importbelege prüfen", exact=True).click()
+            original_group = region.get_by_role("group", name="Originalbindung der Preiszeile", exact=True)
+            expect(original_group.get_by_text("Importbindung dieser Preis-ID bestätigt.", exact=False)).to_be_visible()
+            expect(original_group.get_by_text("Beobachtungs- und Veröffentlichungszeiten: nicht geprüft.", exact=True)).to_be_visible()
+            original_href = original_group.get_by_role("link").first.get_attribute("href")
+            response = client.get(original_href)
+            assert response.status_code == 200
+            sha = original_href.rsplit("/", 1)[1]
+            assert hashlib.sha256(response.content).hexdigest() == sha
+            with page.expect_download() as downloaded:
+                original_group.get_by_role("link").first.click()
+            assert Path(downloaded.value.path()).read_bytes() == response.content
+            for width in (390, 768, 1280, 1440):
+                page.set_viewport_size({"width": width, "height": 1000})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+                original_group.scroll_into_view_if_needed()
+                page.screenshot(path=str(args.output / f"import-original-{width}.png"), full_page=True)
+            assert not [call for call in calls[import_start:] if call["method"] != "GET"]
+            assert len(provider_calls) == import_provider_start and store.list_price_points() == import_prices
+            assert store.list_review_decisions() == import_decisions
+            page.set_viewport_size({"width": 1440, "height": 1000})
             page.reload(wait_until="domcontentloaded")
             expect(region.get_by_role("combobox", name="Jahr", exact=True)).to_have_value("all")
             region.locator("summary").filter(has_text="Gespeicherte Preisvorschauen").click()
@@ -352,6 +411,142 @@ def main():
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), ("auto-fallback", width)
                 page.evaluate("window.scrollTo(0, 0)")
                 page.screenshot(path=str(args.output / f"auto-fallback-{width}.png"), full_page=True)
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            saved = region.locator("summary").filter(has_text="Gespeicherte Preisvorschauen")
+            if not saved.evaluate("node => node.parentElement.open"):
+                saved.click()
+            saved_applied = region.get_by_role("button", name=re.compile("übernommen")).first
+            saved_applied.click()
+            expect(region.get_by_role("heading", name="Preisübernahme abgeschlossen", exact=True)).to_be_visible()
+            with store.connect() as con:
+                decision_id, raw_decision = con.execute(
+                    "select id, payload_json from review_decisions where starts_with(id, 'historical-price:')"
+                ).fetchone()
+                damaged = json.loads(raw_decision)
+                damaged["payload"]["preview_sha256"] = "0" * 64
+                con.execute("update review_decisions set payload_json=? where id=?", [json.dumps(damaged), decision_id])
+                decision_before = con.execute("select * from review_decisions order by id").fetchall()
+            prices_before = store.list_price_points()
+            calls_before, provider_before = len(calls), len(provider_calls)
+            saved_applied.click()
+            expect(region.get_by_role("alert")).to_contain_text("Übernahmenachweis passt nicht unverändert")
+            integrity_heading = region.get_by_role("heading", name="Prüfstand nicht mehr bestätigt", exact=True)
+            expect(integrity_heading).to_be_visible()
+            expect(region.get_by_role("heading", name="Preisübernahme abgeschlossen", exact=True)).to_have_count(0)
+            expect(region.get_by_role("button", name=re.compile("Nachweis ungeklärt"))).to_be_visible()
+            expect(region.get_by_role("link", name="Jahres-CSV und Belege als ZIP", exact=True)).to_have_count(0)
+            assert all(call["method"] == "GET" for call in calls[calls_before:])
+            assert len(provider_calls) == provider_before and store.list_price_points() == prices_before
+            with store.connect() as con:
+                assert con.execute("select * from review_decisions order by id").fetchall() == decision_before
+            for width in (390, 768, 1280, 1440):
+                page.set_viewport_size({"width": width, "height": 1000})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), ("apply-binding", width)
+                integrity_heading.scroll_into_view_if_needed()
+                page.screenshot(path=str(args.output / f"apply-binding-{width}.png"), full_page=True)
+            # Only the disposable fixture is restored; the application must re-read, not repair it.
+            with store.connect() as con:
+                con.execute("update review_decisions set payload_json=? where id=?", [raw_decision, decision_id])
+            region.get_by_role("button", name=re.compile("Nachweis ungeklärt")).click()
+            expect(region.get_by_role("heading", name="Preisübernahme abgeschlossen", exact=True)).to_be_visible()
+            expect(region.get_by_role("link", name="Jahres-CSV und Belege als ZIP", exact=True)).to_be_visible()
+            region.get_by_role("button", name=re.compile(rf" · {final['prices_count']} Preise · Vorschau$")).first.click()
+            expect(region.get_by_role("heading", name="Gespeicherte Preisvorschau", exact=True)).to_be_visible()
+            region.get_by_label("Freigebende Person", exact=True).fill("Synthetische Bindungspruefung")
+            region.get_by_role("checkbox", name="Die ausgewiesenen EUR-Preise", exact=False).check()
+            region.get_by_role("checkbox", name="Die gezeigte Neuberechnung", exact=False).check()
+            apply_button = region.get_by_role("button", name="Preise und Neuberechnung übernehmen", exact=True)
+            expect(apply_button).to_be_enabled()
+            fake_id = "historical-price:" + final["id"]
+            damaged.update(decision_id=fake_id, scope="historical_prices:" + final["id"],
+                           evidence_ref="api:/api/v1/prices/historical/previews/" + final["id"])
+            with store.connect() as con:
+                con.execute("insert into review_decisions values (?, ?, ?, ?)",
+                            [fake_id, json.dumps(damaged), datetime.fromisoformat(damaged["created_at"]), None])
+                decision_before = con.execute("select * from review_decisions order by id").fetchall()
+            calls_before = len(calls)
+            apply_button.click()
+            expect(region.get_by_role("heading", name="Prüfstand nicht mehr bestätigt", exact=True)).to_be_visible()
+            expect(apply_button).to_be_disabled()
+            expect(region.get_by_label("Freigebende Person", exact=True)).to_be_disabled()
+            expect(region.get_by_role("checkbox", name="Die ausgewiesenen EUR-Preise", exact=False)).not_to_be_checked()
+            assert sum(call["method"] == "POST" for call in calls[calls_before:]) == 1
+            assert len(provider_calls) == provider_before and store.list_price_points() == prices_before
+            with store.connect() as con:
+                assert con.execute("select * from review_decisions order by id").fetchall() == decision_before
+            # Recent-Proben erst nach den unveraenderten Workflow- und Bindungsfaellen.
+            # Diese Faelle benoetigen den integrierten Listenvertrag, nicht den alten Backendstand.
+            recent = region.get_by_role("region", name="Gespeicherte Preisvorschauen", exact=True)
+            recent_calls_start, recent_provider_start = len(calls), len(provider_calls)
+            recent_prices_before = store.list_price_points()
+            recent_sources_before = source_snapshot()
+            with store.connect() as con:
+                recent_decisions_before = con.execute("select * from review_decisions order by id").fetchall()
+            broken_id = "00000000-0000-4000-8000-000000000063"
+            missing_id = "00000000-0000-4000-8000-000000000064"
+            broken_directory = service._directory(broken_id)
+            broken_directory.mkdir(mode=0o700)
+            (broken_directory / "preview.json").write_bytes(b"{")
+            service._directory(missing_id).mkdir(mode=0o700)
+
+            def recent_row(identifier):
+                return recent.get_by_role("listitem", name="Preisvorschau " + identifier, exact=True)
+
+            recent.get_by_role("button", name="Liste aktualisieren", exact=True).click()
+            expect(recent.get_by_text("Ein Teil der gespeicherten Vorschauen ist derzeit nicht prüfbar.", exact=False)).to_be_visible()
+            for identifier in (final["id"], broken_id, missing_id):
+                row = recent_row(identifier)
+                expect(row.get_by_text("Preisanzahl unbekannt", exact=False)).to_be_visible()
+                expect(row.get_by_text("Übernahme nicht bestätigt", exact=False)).to_be_visible()
+                expect(row.get_by_role("button", name="Erneut prüfen", exact=False)).to_be_visible()
+                assert "0 Preise" not in row.inner_text()
+            expect(recent_row(first["id"]).get_by_role("button", name=re.compile(r" · 0 Preise · Vorschau$"))).to_be_visible()
+
+            # Ausschliesslich die disponible Fixture beschaedigen und spaeter exakt wiederherstellen.
+            recent_originals = {path: path.read_bytes() for path in service.root.glob("*/preview.json")}
+            for path in recent_originals:
+                path.chmod(0o600)
+                path.write_bytes(b"{")
+            recent.get_by_role("button", name="Liste aktualisieren", exact=True).click()
+            expect(recent.get_by_text("Keine der gespeicherten Vorschauen ist derzeit prüfbar.", exact=False)).to_be_visible()
+            expect(recent.get_by_text("Noch keine gespeicherte Preisvorschau.", exact=True)).to_have_count(0)
+            expect(recent.get_by_text("Integrität und Importbindung geprüft.", exact=True)).to_have_count(0)
+            for path, content in recent_originals.items():
+                path.write_bytes(content)
+                path.chmod(0o400)
+            recent_row(first["id"]).get_by_role("button", name="Erneut prüfen", exact=False).click()
+            expect(recent_row(first["id"]).get_by_role("button", name=re.compile(r" · 0 Preise · Vorschau$"))).to_be_visible()
+            expect(region.get_by_role("heading", name="Prüfstand nicht mehr bestätigt", exact=True)).to_be_visible()
+
+            # Globaler GET-Fehler darf den vorigen Mischbestand nicht als leere Liste ersetzen.
+            previous_count = recent.get_by_role("listitem").count()
+
+            def fail_recent(route):
+                calls.append({"method": route.request.method, "path": "/api/v1/prices/historical/previews", "body": None})
+                route.fulfill(status=503, content_type="application/json", body='{"status":"error","data":null,"errors":[]}')
+
+            page.route("**/api/v1/prices/historical/previews", fail_recent)
+            recent.get_by_role("button", name="Liste aktualisieren", exact=True).click()
+            expect(recent.get_by_role("alert")).to_contain_text("konnten nicht gelesen werden")
+            expect(recent.get_by_text("Vorheriger Listenstand", exact=False)).to_be_visible()
+            expect(recent.get_by_role("listitem")).to_have_count(previous_count)
+            expect(recent.get_by_text("Integrität und Importbindung geprüft.", exact=True)).to_have_count(0)
+            expect(recent.get_by_text("Noch keine gespeicherte Preisvorschau.", exact=True)).to_have_count(0)
+            page.unroute("**/api/v1/prices/historical/previews", fail_recent)
+            recent.get_by_role("button", name="Liste aktualisieren", exact=True).click()
+            expect(recent.get_by_role("alert")).to_have_count(0)
+            expect(recent_row(first["id"]).get_by_role("button", name=re.compile(r" · 0 Preise · Vorschau$"))).to_be_visible()
+            assert page.url.endswith("#portfolio?tab=prices&year=2024&asset=SOL")
+            assert all(call["method"] == "GET" for call in calls[recent_calls_start:])
+            assert len(provider_calls) == recent_provider_start and store.list_price_points() == recent_prices_before
+            assert source_snapshot() == recent_sources_before
+            with store.connect() as con:
+                assert con.execute("select * from review_decisions order by id").fetchall() == recent_decisions_before
+            for width in (390, 768, 1280, 1440):
+                page.set_viewport_size({"width": width, "height": 1000})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), ("recent", width)
+                recent.scroll_into_view_if_needed()
+                page.screenshot(path=str(args.output / f"recent-{width}.png"), full_page=True)
             page.wait_for_load_state("networkidle")
             assert not external and not errors, (external, errors)
             context.close()
@@ -362,7 +557,19 @@ def main():
                   "initial_events": 29, "additional_native_sol_fee_events": fee_count,
                   "automatic_fallback": {"scope": "tax_required", "strategy": "automatic", "section_budget": 2, "total_budget": 10,
                       "sections": 2, "http_requests": 3, "fx_requests": 1, "resolved_provider_id": "coingecko:solana", "auto_applied": False},
-                  "viewports": [390, 768, 1280, 1440], "screenshots": 12,
+                  "viewports": [390, 768, 1280, 1440], "screenshots": 24,
+                  "import_original_guard": {"explicit_get_only": True, "exact_original_download": True,
+                      "price_and_review_rows_unchanged": True, "time_and_method_not_admitted": True,
+                      "four_widths_no_overflow": True},
+                  "recent_guard": {"mixed_and_all_unavailable_visible": True, "missing_and_invalid_json_visible": True,
+                      "verified_zero_distinguished_from_unknown": True, "global_error_keeps_stale_list": True,
+                      "read_only_revalidation_recovers_row": True, "previous_preview_context_preserved": True,
+                      "post_requests": 0, "provider_requests": 0, "source_and_decision_rows_unchanged": True},
+                  "apply_binding_guard": {"read_error_visible": True, "previous_success_label_removed": True,
+                      "read_case_post_requests": 0, "provider_requests": 0,
+                      "reads_preserve_test_decisions": True, "price_rows_unchanged": True,
+                      "successful_revalidation_restores_status": True, "unapplied_controls_blocked": True,
+                      "unapplied_case_rejected_post_requests": 1},
                   "checks": ["loading_not_empty", "all_observed_transfers_and_fee_independent", "planning_and_pagination_read_only", "collection_not_limited_to_visible_page", "three_years", "fixed_eur_coverage", "original_mint_binding", "explicit_external_consent", "preview_isolated", "manual_sections_opt_out", "limited_section_and_cumulative_continue", "two_approvals_required", "complete_year_zip", "reload_status_no_refetch", "atomic_apply", "reload_year_and_saved_preview", "mapping_ui_roundtrip_preserves_original_mint", "year_url_roundtrip", "automatic_tax_required_pending_continue", "primary_missing_nearby_native_sol_fallback", "actual_resolved_provider_visible", "continue_reuses_fx", "no_automatic_apply", "raw_and_canonical_preserved", "auto_fallback_four_widths_no_overflow"], "browser_errors": errors}
         (args.output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report))

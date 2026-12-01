@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
-from decimal import Decimal, localcontext
+from decimal import Decimal
 import json
+import logging
 from pathlib import Path
+import sqlite3
 
-import httpx
 from steuerreport_v2.domain.external_http import managed_client
+from steuerreport_v2.domain.request_limits import RequestCancelled, RequestDeadlineExceeded
 
 from steuerreport_v2.contracts.prices import (
     AsOfPriceGateBackfillJob,
@@ -21,14 +24,22 @@ from steuerreport_v2.contracts.prices import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.divorce import DivorceEqualizationService
-from steuerreport_v2.domain.external_price_backfill import ExternalPriceBackfillService
+from steuerreport_v2.domain.external_price_backfill import (
+    FX_REFERENCE_UNVERIFIED,
+    ExternalPriceBackfillService,
+    checked_eur_price,
+)
 from steuerreport_v2.domain.portfolio import PortfolioService
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
+from steuerreport_v2.domain.price_admissions import PriceAdmissionError, PriceAdmissionService
+from steuerreport_v2.domain.price_time import assess_price_time
 from steuerreport_v2.domain.stichtag_token_valuation import (
     StichtagTokenValuationService,
 )
 from steuerreport_v2.paths import PROJECT_ROOT as DEFAULT_PROJECT_ROOT
 from steuerreport_v2.paths import resolve_project_path
+
+logger = logging.getLogger(__name__)
 
 
 class AsOfPriceGateService:
@@ -67,9 +78,24 @@ class AsOfPriceGateService:
         valuation_date = divorce_service._local_date(valuation_at)
         provider_sources = self._provider_sources(resolve_project_path(config_path))
         positions_by_asset: defaultdict[str, list[object]] = defaultdict(list)
+        position_admissions = {}
         for position in portfolio.positions:
             value = abs(position.value_eur or Decimal("0"))
-            if position.price_eur is None or value >= materiality_threshold_eur:
+            time_assessment = assess_price_time(
+                asset=position.asset, price_source=position.price_source,
+                priced_at=position.priced_at, price_eur=position.price_eur,
+                valuation_at=valuation_at,
+            )
+            admission = (
+                divorce_service._selected_price_admission(position, valuation_at)
+                if not time_assessment.strict_eligible else None
+            )
+            position_admissions[id(position)] = admission
+            time_eligible = time_assessment.strict_eligible or divorce_service._price_admission_eligible(
+                admission, position, valuation_at,
+            )
+            if (position.price_eur is None or value >= materiality_threshold_eur
+                    or not time_eligible):
                 positions_by_asset[str(position.asset).upper()].append(position)
         candidates: list[AsOfPriceGateCandidate] = []
         for asset, positions in sorted(positions_by_asset.items()):
@@ -93,6 +119,18 @@ class AsOfPriceGateService:
                 price_source=price_source,
                 valuation_at=divorce_service._naive(valuation_at),
             )
+            price_time = assess_price_time(
+                asset=asset, price_source=price_source, priced_at=priced_at,
+                price_eur=price_eur, valuation_at=valuation_at,
+            )
+            price_admission = position_admissions.get(id(latest)) if latest is not None and not diagnostic_only else None
+            admitted = (
+                latest is not None and not diagnostic_only
+                and divorce_service._price_admission_eligible(price_admission, latest, valuation_at)
+                and all(divorce_service._price_admission_eligible(
+                    position_admissions.get(id(position)), position, valuation_at,
+                ) for position in positions)
+            )
             value_eur = sum(
                 (position.value_eur or Decimal("0") for position in positions),
                 Decimal("0"),
@@ -114,14 +152,19 @@ class AsOfPriceGateService:
             if price_status != "same_day" and provider_id:
                 status = "fetchable"
                 reason = (
-                    "Historischer Provider und USD/EUR-Tageskurs koennen den "
-                    "Stichtagspreis belegen."
+                    "Historischer Provider und USD/EUR-Referenz koennen weitere "
+                    "Bewertungskandidaten liefern, aber keine belegte Intraday-Uhrzeit ersetzen."
                 )
                 if token_review_status == "pending":
                     reason += " Danach bleibt eine stichtagsbezogene Tokenpruefung erforderlich."
             elif price_status != "same_day":
                 status = "not_configured"
                 reason = "Kein historischer Provider-Identifier konfiguriert."
+            elif not (price_time.strict_eligible or admitted):
+                status = "time_review"
+                reason = price_time.explanation
+                if token_review_status == "pending":
+                    reason += " Die Tokenpruefung ist davon getrennt weiterhin offen."
             elif token_review_status == "pending":
                 status = "review_only"
                 reason = (
@@ -131,9 +174,11 @@ class AsOfPriceGateService:
             else:
                 status = "satisfied"
                 reason = (
-                    "Materielle Position besitzt einen Preis am Stichtag."
+                    "Menschliche Preiszeit-/Methodenbestaetigung fuer die ausgewaehlte Preis-ID und diesen Stichtag; "
+                    "keine Token-, Jahres- oder Rechtsfreigabe."
+                    if admitted else price_time.explanation
                     if token_review_status == "not_required"
-                    else "Same-Day-Preis und stichtagsbezogene Tokenentscheidung sind belegt."
+                    else "Zeitbelegpruefung und getrennte stichtagsbezogene Tokenentscheidung liegen vor."
                 )
             if diagnostic_only:
                 reason += " Letzter Kurs nur zur Altersdiagnose; kein zugelassener Portfolio- oder Steuerwert."
@@ -148,6 +193,8 @@ class AsOfPriceGateService:
                     current_price_source=price_source,
                     current_price_age_days=age_days,
                     current_price_status=price_status,
+                    price_time=price_time,
+                    price_admission=price_admission,
                     provider_id=provider_id,
                     token_mint=token_assessment.mint,
                     token_verified=token_assessment.token_verified,
@@ -172,13 +219,16 @@ class AsOfPriceGateService:
                 {
                     "fetchable": 0,
                     "not_configured": 1,
-                    "review_only": 2,
-                    "satisfied": 3,
+                    "time_review": 2,
+                    "review_only": 3,
+                    "satisfied": 4,
                 }.get(item.status, 4),
                 -abs(item.value_eur),
                 item.asset,
             )
         )
+        if PriceAdmissionService(self.store).state_fingerprint(valuation_at) != gate.price_admission_state_sha256:
+            raise PriceAdmissionError("price_admission_state_changed", http_status=409)
         return AsOfPriceGateReport(
             generated_at=datetime.now(timezone.utc),
             as_of=valuation_at,
@@ -190,13 +240,17 @@ class AsOfPriceGateService:
             requirements_count=sum(item.status != "satisfied" for item in candidates),
             fetchable_count=sum(item.status == "fetchable" for item in candidates),
             review_only_count=sum(item.status == "review_only" for item in candidates),
+            time_review_count=sum(item.status == "time_review" for item in candidates),
             not_configured_count=sum(
                 item.status == "not_configured" for item in candidates
             ),
             candidates=candidates,
             methodology=(
                 "Read-only Stichtagspreis-Gate aus historischen Portfolio-Positionen. Materielle Assets "
-                "benoetigen einen Preis am selben UTC-Kalendertag. Vortags-, veraltete oder aus Event-"
+                "benoetigen einen Preis am selben UTC-Kalendertag und einen davon getrennten "
+                "gebundenen Zeitbeleg. Ein gespeicherter Zeitwert oder Quellenlabel beweist keine "
+                "Beobachtungs- oder Veroeffentlichungszeit. Unbestaetigte Tagesreferenzen bleiben Vorschaukandidaten. "
+                "Vortags-, veraltete oder aus Event-"
                 "Quotes abgeleitete Preise werden nicht still akzeptiert. Tokenrisiken werden mintgenau "
                 "aus dem Jupiter-Metadatenbeleg bestimmt und benoetigen pro Stichtag eine explizite "
                 "Bewertungsentscheidung. Fetchable bedeutet nur, dass Provider-ID und FX-Pfad "
@@ -299,19 +353,28 @@ class AsOfPriceGateService:
             resolve_project_path(request.config_path)
         )
         price_date = valuation_at.date()
-        fx_reference = backfill_service._usd_eur_reference(
-            request.v1_fx_db_path, price_date.isoformat()
-        )
-        if fx_reference is None:
-            raise ValueError(
-                f"Kein belegter USD/EUR-Kurs fuer {price_date.isoformat()} vorhanden."
+        try:
+            fx_reference = (
+                backfill_service._timed_usd_eur_reference(request.v1_fx_db_path, price_date.isoformat())
+                if candidates else None
             )
-        usd_eur = fx_reference.rate_eur_per_usd
-        with managed_client(
+        except (sqlite3.DatabaseError, OSError):
+            raise ValueError("Die FX-Quelle konnte nicht gelesen werden; keine Preise wurden importiert.") from None
+        if candidates and fx_reference is None:
+            raise ValueError(
+                f"Kein belegter USD/EUR-Kurs wird durch Quelltag und Quelllabel nachgewiesen; "
+                f"fuer {price_date.isoformat()} fehlt eine zulaessige Referenz eines frueheren Quelltags. "
+                "Auch eine zeitlich begrenzte Referenz ist ohne geprueften Originalbeleg; "
+                "eine intrataegliche Kurs- oder Veroeffentlichungszeit wurde nicht geprueft."
+            )
+        usd_eur = fx_reference.rate_eur_per_usd if fx_reference else None
+        client_context = managed_client(
             timeout=request.timeout_seconds,
             headers={"user-agent": "steuerreport-v2/0.1"},
-        ) as client:
+        ) if candidates else nullcontext(None)
+        with client_context as client:
             for candidate in candidates:
+                assert fx_reference is not None and usd_eur is not None
                 coingecko_id, defillama_id = provider_sources.get(
                     candidate.asset, (None, None)
                 )
@@ -322,6 +385,7 @@ class AsOfPriceGateService:
                             price_date=price_date,
                             provider_id=candidate.provider_id,
                             status="planned",
+                            reason=FX_REFERENCE_UNVERIFIED,
                             usd_eur=usd_eur,
                             source=("defillama_coingecko_history:usd_eur:v1_fx_cache:as_of_gate:"
                                     + fx_reference.source_suffix()),
@@ -336,13 +400,16 @@ class AsOfPriceGateService:
                         date_str=price_date.isoformat(),
                         provider=provider,
                     )
-                except httpx.HTTPError as exc:
+                except (RequestCancelled, RequestDeadlineExceeded):
+                    raise
+                except Exception:
+                    logger.error("As-of price backfill provider request failed")
                     price_usd = Decimal("0")
                     source = ""
-                    reason = f"provider_error:{type(exc).__name__}"
+                    reason = "provider_error"
                 else:
                     reason = None
-                if price_usd <= 0:
+                if not price_usd.is_finite() or price_usd <= 0:
                     failed += 1
                     jobs.append(
                         AsOfPriceGateBackfillJob(
@@ -354,9 +421,15 @@ class AsOfPriceGateService:
                         )
                     )
                     continue
-                with localcontext() as arithmetic:
-                    arithmetic.prec = 60
-                    price_eur = (price_usd * usd_eur).quantize(Decimal("0.000000000000000001"))
+                price_eur = checked_eur_price(price_usd, usd_eur)
+                if price_eur is None:
+                    failed += 1
+                    jobs.append(AsOfPriceGateBackfillJob(
+                        asset=candidate.asset, price_date=price_date,
+                        provider_id=candidate.provider_id, status="failed",
+                        reason="price_out_of_range",
+                    ))
+                    continue
                 source_label = (
                     f"{source}:usd_eur:v1_fx_cache:as_of_gate:{price_date.isoformat()}:{fx_reference.source_suffix()}"
                 )
@@ -377,6 +450,7 @@ class AsOfPriceGateService:
                         price_date=price_date,
                         provider_id=candidate.provider_id,
                         status="imported",
+                        reason=FX_REFERENCE_UNVERIFIED,
                         price_usd=price_usd,
                         usd_eur=usd_eur,
                         price_eur=price_eur,
@@ -409,9 +483,12 @@ class AsOfPriceGateService:
             jobs=jobs,
             artifact_path=self._display_path(artifact_path),
             methodology=(
+                "Keine passenden fetchable Stichtagspositionen; kein FX- oder Providerabruf."
+                if not candidates else
                 "Historischer Preisbackfill nur fuer materielle, fetchable Stichtagspositionen. "
                 "DefiLlama liefert den historischen USD-Preis anhand der konfigurierten CoinGecko- oder Chain-ID; "
-                "der vorhandene V1-FX-Cache liefert den belegten USD/EUR-Tageskurs. Apply schreibt nur "
+                "der vorhandene V1-FX-Cache liefert eine zeitlich begrenzte USD/EUR-Referenz mit Quelllabel "
+                "und frueherem Quelltag, ohne geprueften Originalbeleg oder intrataegliche Kurszeit. Apply schreibt nur "
                 "neue Price-Ledger-Punkte und baut weder Ledger noch Steuer-FIFO automatisch neu."
             ),
         )
@@ -421,12 +498,13 @@ class AsOfPriceGateService:
                 result.model_dump(mode="json"), indent=2, ensure_ascii=False
             ).encode("utf-8"),
         )
-        self._atomic_write(
-            self.artifact_root / "latest_as_of_price_gate_run.json",
-            json.dumps(
-                result.model_dump(mode="json"), indent=2, ensure_ascii=False
-            ).encode("utf-8"),
-        )
+        if candidates:
+            self._atomic_write(
+                self.artifact_root / "latest_as_of_price_gate_run.json",
+                json.dumps(
+                    result.model_dump(mode="json"), indent=2, ensure_ascii=False
+                ).encode("utf-8"),
+            )
         return result
 
     @staticmethod

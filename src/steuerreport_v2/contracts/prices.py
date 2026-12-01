@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from steuerreport_v2.paths import configured_import_path
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from steuerreport_v2.contracts.divorce import DivorceValuationGate
+from steuerreport_v2.contracts.price_admissions import PriceAdmissionReport
+from steuerreport_v2.contracts.price_time import PriceTimeAssessment
 from steuerreport_v2.contracts.pipeline import PipelineResult
 from steuerreport_v2.contracts.review import ReviewDecision
 
@@ -86,6 +89,13 @@ class PriceCsvImportResult(BaseModel):
     pipeline: PipelineResult | None = None
 
 
+V1_FX_CACHE_BLOCK_CODE = "v1_fx_cache_import_blocked_unverified"
+V1_FX_CACHE_BLOCK_MESSAGE = (
+    "V1-Cache-Uebernahme gesperrt: Beleg, Kurszeit, Identitaet und "
+    "unveraenderlicher Snapshot sind nicht geprueft. Die Vorschau zeigt nur Kandidaten."
+)
+
+
 class V1FxCacheImportRequest(BaseModel):
     db_path: str = str(configured_import_path("v1_fx_db_file", "reference/legacy-prices.db"))
     confidence: Decimal = Decimal("1.0")
@@ -104,11 +114,15 @@ class V1FxCacheImportRow(BaseModel):
 
 class V1FxCacheImportPreview(BaseModel):
     db_path: str
+    candidate_only: Literal[True] = True
+    import_allowed: Literal[False] = False
+    block_code: Literal["v1_fx_cache_import_blocked_unverified"] = V1_FX_CACHE_BLOCK_CODE
+    block_reason: str = V1_FX_CACHE_BLOCK_MESSAGE
     requirements_count: int
-    importable_count: int
+    importable_count: int = Field(description="Anzahl unverbindlicher rechnerischer Kandidaten; keine Importfreigabe")
     missing_asset_usd_count: int
     missing_usd_eur_count: int
-    importable: list[V1FxCacheImportRow]
+    importable: list[V1FxCacheImportRow] = Field(description="Unverbindliche Kandidaten; Beleg, Zeit, Identitaet und Snapshot sind nicht geprueft")
     missing: list[dict[str, str]]
 
 
@@ -127,6 +141,7 @@ class ExternalPriceBackfillRequest(BaseModel):
     timeout_seconds: int = 20
     confidence: Decimal = Decimal("1.0")
     dry_run: bool = True
+    request_id: UUID | None = Field(default=None, description="Kennung fuer einen bewusst neuen historischen Apply; Wiederholungen werden blockiert.")
 
 
 class ExternalPriceBackfillJob(BaseModel):
@@ -142,17 +157,27 @@ class ExternalPriceBackfillJob(BaseModel):
 
 
 class ExternalPriceBackfillResult(BaseModel):
+    operation_kind: Literal["historical"] = "historical"
     requirements_count: int
     configured_assets: list[str]
     asset_filter: list[str]
     planned_jobs: int
     attempted: int
-    imported_prices: int
+    imported_prices: int = Field(ge=0, strict=True)
     skipped: int
     failed: int
     dry_run: bool
     jobs: list[ExternalPriceBackfillJob]
     pipeline: PipelineResult | None = None
+    stored_price_ids: list[str] = Field(default_factory=list, description="Beim erfolgreichen Speichern zurueckgegebene Preis-IDs, kein spaeterer Bestandsnachweis")
+    pipeline_status: Literal["not_started", "completed", "failed"] = "not_started"
+    pipeline_effects: Literal["not_started", "completed", "unknown_or_partial"] = "not_started"
+    result_journal_status: Literal["not_started", "recorded", "unknown"] = "not_started"
+
+
+class ExternalPriceBackfillStorageUnknown(BaseModel):
+    storage_status: Literal["unknown"] = "unknown"
+    pipeline_status: Literal["not_started"] = "not_started"
 
 
 class CurrentPortfolioPriceBackfillRequest(BaseModel):
@@ -163,6 +188,7 @@ class CurrentPortfolioPriceBackfillRequest(BaseModel):
     timeout_seconds: int = 20
     confidence: Decimal = Decimal("0.95")
     dry_run: bool = True
+    request_id: UUID | None = Field(default=None, description="Eindeutige Kennung fuer einen bewusst neuen Apply; Wiederholungen derselben Kennung werden blockiert.")
 
 
 class CurrentPortfolioPriceBackfillJob(BaseModel):
@@ -170,23 +196,106 @@ class CurrentPortfolioPriceBackfillJob(BaseModel):
     provider_id: str | None = None
     status: str
     reason: str | None = None
+    additional_reasons: list[str] = Field(default_factory=list)
     price_eur: Decimal | None = None
     source: str | None = None
 
 
 class CurrentPortfolioPriceBackfillResult(BaseModel):
+    operation_kind: Literal["current_portfolio"] = "current_portfolio"
     portfolio_assets_count: int
     configured_assets: list[str]
     asset_filter: list[str]
     planned_jobs: int
     attempted: int
-    imported_prices: int
+    imported_prices: int = Field(ge=0, strict=True)
     skipped: int
     failed: int
     dry_run: bool
     priced_at: datetime
     jobs: list[CurrentPortfolioPriceBackfillJob]
     pipeline: PipelineResult | None = None
+    stored_price_ids: list[str] = Field(default_factory=list, description="Bei Rueckkehr des Speicheraufrufs bestaetigte IDs; kein spaeterer Bestandsnachweis")
+    pipeline_status: Literal["not_started", "completed", "failed"] = "not_started"
+    pipeline_effects: Literal["not_started", "completed", "unknown_or_partial"] = "not_started"
+    result_journal_status: Literal["not_started", "recorded", "unknown"] = "not_started"
+
+
+class CurrentPortfolioPriceBackfillStatusRequest(BaseModel):
+    request_id: UUID
+
+
+class PriceBackfillCheckpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format_version: Literal[1] = 1
+    operation_kind: Literal["current_portfolio", "historical"]
+    stored_at: datetime
+    stored_price_ids: list[str] = Field(max_length=1000)
+    pipeline_status: Literal["not_started", "running_or_interrupted", "completed", "failed"]
+
+    @field_validator("format_version", mode="before")
+    @classmethod
+    def strict_version(cls, value):
+        if type(value) is not int or value != 1:
+            raise ValueError("checkpoint_format_version_invalid")
+        return value
+
+    @field_validator("stored_at")
+    @classmethod
+    def utc_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None or value.utcoffset().total_seconds() != 0:
+            raise ValueError("checkpoint_timestamp_not_utc")
+        return value.astimezone(UTC)
+
+    @field_validator("stored_at", mode="before")
+    @classmethod
+    def timestamp_type(cls, value):
+        if not isinstance(value, (str, datetime)):
+            raise ValueError("checkpoint_timestamp_invalid")
+        return value
+
+    @field_validator("stored_price_ids")
+    @classmethod
+    def canonical_unique_ids(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("checkpoint_price_ids_not_unique")
+        for value in values:
+            try:
+                canonical = str(UUID(value))
+            except ValueError:
+                raise ValueError("checkpoint_price_id_invalid") from None
+            if value != canonical:
+                raise ValueError("checkpoint_price_id_not_canonical")
+        return values
+
+    @model_validator(mode="after")
+    def operation_limit(self):
+        if self.operation_kind == "current_portfolio" and len(self.stored_price_ids) > 250:
+            raise ValueError("current_checkpoint_price_limit_exceeded")
+        if not self.stored_price_ids and self.pipeline_status != "not_started":
+            raise ValueError("empty_checkpoint_pipeline_invalid")
+        return self
+
+
+class CurrentPortfolioPriceBackfillStatus(BaseModel):
+    status: Literal["recorded", "checkpointed", "unknown_or_running", "not_found"]
+    result: CurrentPortfolioPriceBackfillResult | None = None
+    checkpoint: PriceBackfillCheckpoint | None = None
+    checkpoint_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    explanation: str
+
+
+class ExternalPriceBackfillStatusRequest(BaseModel):
+    request_id: UUID
+
+
+class ExternalPriceBackfillStatus(BaseModel):
+    status: Literal["recorded", "checkpointed", "unknown_or_running", "not_found"]
+    result: ExternalPriceBackfillResult | None = None
+    checkpoint: PriceBackfillCheckpoint | None = None
+    checkpoint_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    explanation: str
 
 
 class AsOfPriceGateCandidate(BaseModel):
@@ -199,6 +308,8 @@ class AsOfPriceGateCandidate(BaseModel):
     current_price_source: str | None = None
     current_price_age_days: int | None = None
     current_price_status: str
+    price_time: PriceTimeAssessment
+    price_admission: PriceAdmissionReport | None = None
     provider_id: str | None = None
     token_mint: str | None = None
     token_verified: bool | None = None
@@ -221,6 +332,7 @@ class AsOfPriceGateReport(BaseModel):
     requirements_count: int = 0
     fetchable_count: int = 0
     review_only_count: int = 0
+    time_review_count: int = 0
     not_configured_count: int = 0
     candidates: list[AsOfPriceGateCandidate] = Field(default_factory=list)
     methodology: str

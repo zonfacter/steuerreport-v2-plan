@@ -13,22 +13,29 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from uuid import UUID
+
+from pydantic import ValidationError
 
 from steuerreport_v2 import __version__
 from steuerreport_v2.contracts.admin import AdminSettingWrite
 from steuerreport_v2.contracts.historical_prices import (
+    HistoricalPricePreviewListItem,
     HistoricalPriceQuery,
     ManualHistoricalPricePreviewRequest,
     PriceMapping,
 )
-from steuerreport_v2.contracts.prices import PricePointCreate
+from steuerreport_v2.contracts.prices import PricePoint, PricePointCreate
 from steuerreport_v2.contracts.review import ReviewDecision
+from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.domain.ai_changes import DERIVED_TABLES, _fingerprint, _summary, _tax_delta, _tax_groups, encoded
 from steuerreport_v2.domain.connections import ConnectionService
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.external_price_backfill import ExternalPriceBackfillService
 from steuerreport_v2.domain.pipeline import PipelineService
+from steuerreport_v2.domain.price_evidence import price_point_fingerprint
+from steuerreport_v2.domain.price_policy import as_utc
 from steuerreport_v2.domain.request_limits import RequestLimitError
 from steuerreport_v2.domain.valuation import PriceCoverageService
 from steuerreport_v2.domain.tax_time import event_reporting_year_sql, reporting_tax_year
@@ -36,6 +43,8 @@ from steuerreport_v2.importers.source_history_importer import canonical_json
 
 MAPPING_PREFIX = "price.mapping."
 METHOD = "historical-eur-daily-v2"
+# Official token since Helium's Solana migration: https://docs.helium.com/tokens/hnt-token/
+HELIUM_HNT_MINT = "hntyVP6YFm1Hg25TN9WGLqM12b8TQmcknKrdu1oxWux"
 
 
 class HistoricalPriceError(ValueError):
@@ -127,7 +136,7 @@ class HistoricalPriceService:
             from steuerreport_v2.domain.observed_price_requirements import observed_requirements
             rows = observed_requirements(self.store, query, mappings, risks)
             return self._finish_plan(query, rows)
-        year_context = self._required_year_context()
+        year_context, helium_monthly_hnt_days = self._required_year_context()
         combined = {}
         for item in PriceCoverageService(self.store).requirements().requirements:
             counts = year_context.get((item.asset, item.price_date, item.source, item.event_type, item.role), {})
@@ -167,19 +176,34 @@ class HistoricalPriceService:
                 if identity["reason"] in {"asset_mint_conflict", "solana_mint_invalid", "solana_mint_identity_mismatch", "price_mapping_mint_mismatch", "token_risk_spam_review"}:
                     row.update(status="blocked", reason=identity["reason"])
         rows = sorted(combined.values(), key=lambda row: (row["status"] != "planned", row["price_date"], row["asset"]))
-        return self._finish_plan(query, rows)
+        return self._finish_plan(query, rows, helium_monthly_hnt_days=helium_monthly_hnt_days)
 
     def _required_year_context(self):
         year = f"(select {event_reporting_year_sql('e', 'r')} from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id where e.event_id=req.event_id)"
+        issuer_monthly_requirement = """
+            req.asset = 'HNT' and req.source = 'helium' and req.event_type = 'mining'
+            and req.role = 'asset' and req.event_time >= date '2023-04-18'
+            and exists (
+                select 1 from canonical_events e
+                join raw_objects r on r.raw_object_id = e.raw_object_id
+                join raw_import_batches b on b.batch_id = r.batch_id
+                where e.event_id = req.event_id and b.source = 'helium'
+                  and nullif(trim(json_extract_string(r.payload_json, '$."Period Start (UTC)"')), '') is not null
+            )
+        """
         sql = PriceCoverageService(self.store)._missing_price_query(
-            f"req.asset, cast(req.event_time as date), req.source, req.event_type, req.role, {year} as reporting_year, count(*)",
+            f"req.asset, cast(req.event_time as date), req.source, req.event_type, req.role, "
+            f"{year} as reporting_year, count(*), bool_and({issuer_monthly_requirement})",
             "1,2,3,4,5,6", "1,2,3,4,5,6")
         with self.store.connect() as con:
             rows = con.execute(sql).fetchall()
         result = {}
-        for asset, day, source, event_type, role, reporting_year, count in rows:
+        issuer_days = {}
+        for asset, day, source, event_type, role, reporting_year, count, issuer_monthly in rows:
             result.setdefault((asset, day, source, event_type, role), {})[int(reporting_year)] = int(count)
-        return result
+            if asset == "HNT":
+                issuer_days[day] = issuer_days.get(day, True) and issuer_monthly
+        return result, {day.isoformat() for day, issuer_monthly in issuer_days.items() if issuer_monthly}
 
     def _source_context(self, query):
         year = event_reporting_year_sql("e", "r")
@@ -195,9 +219,20 @@ class HistoricalPriceService:
                                + ("where " + " and ".join(predicate) if predicate else "") + " group by 1,2 order by 1,2", params).fetchall()
         return rows
 
-    def _finish_plan(self, query, rows):
+    def _finish_plan(self, query, rows, *, helium_monthly_hnt_days=frozenset()):
         from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
-        AssetIdentityIndex(self.store).apply_to_plan(rows, self.mappings(), provider=query.provider)
+        mappings = self.mappings()
+        AssetIdentityIndex(self.store).apply_to_plan(rows, mappings, provider=query.provider)
+        hnt = mappings.get("HNT", {})
+        if hnt.get("origin") == "bundled" and hnt.get("defillama_id") == f"solana:{HELIUM_HNT_MINT}":
+            for row in rows:
+                if (row["asset"] == "HNT" and row["status"] == "planned"
+                        and row["price_date"] in helium_monthly_hnt_days
+                        and row.get("provider_id") == hnt.get(f"{query.provider}_id")):
+                    row.setdefault("asset_identity", {
+                        "network": "solana", "contract_address": HELIUM_HNT_MINT,
+                        "decimals": None, "basis": "helium_monthly_reward_export",
+                    })
         if len(rows) > 50_000:
             fail("historical_price_plan_too_large")
         context = self._source_context(query)
@@ -264,15 +299,28 @@ class HistoricalPriceService:
         if query.provider == "coingecko":
             data = self._request(client, "coingecko", "https://api.coingecko.com/api/v3/coins/" + provider_id + "/history",
                                  {"date": day.isoformat(), "localization": "false"}, evidence)
+            if not isinstance(data, dict):
+                fail("historical_price_response_invalid")
             if data.get("id") != provider_id:
                 fail("historical_price_identity_mismatch")
-            eur = positive(data.get("market_data", {}).get("current_price", {}).get("eur"))
+            market_data = data.get("market_data")
+            current_price = market_data.get("current_price") if isinstance(market_data, dict) else None
+            if not isinstance(current_price, dict):
+                fail("historical_price_response_invalid")
+            eur = positive(current_price.get("eur"))
+            row["valuation_origin"] = TaxPriceOrigin(
+                price_original_currency="EUR", price_original_value=eur,
+            ).model_dump(mode="json")
             return eur, midnight, None
         first_event = datetime.fromisoformat(row["first_event_at"])
         target = max(midnight, first_event - timedelta(minutes=30))
         data = self._request(client, "defillama", f"https://coins.llama.fi/prices/historical/{int(target.timestamp())}/{provider_id}",
                              {"searchWidth": "1h"}, evidence)
-        coin = data.get("coins", {}).get(provider_id, {})
+        if not isinstance(data, dict) or not isinstance(data.get("coins"), dict):
+            fail("historical_price_response_invalid")
+        coin = data["coins"].get(provider_id, {})
+        if not isinstance(coin, dict):
+            fail("historical_price_response_invalid")
         instant = coin.get("timestamp")
         if type(instant) is not int or not int(midnight.timestamp()) <= instant <= int(first_event.timestamp()) or abs(instant - int(target.timestamp())) > 3600:
             # Keine spaeteren oder still zurueckdatierten Quotes in historische Ereignisse schreiben.
@@ -290,7 +338,12 @@ class HistoricalPriceService:
         with localcontext() as arithmetic:
             arithmetic.prec = 60
             eur = (usd * rate).quantize(Decimal("0.000000000000000001"))
-        return positive(eur), datetime.fromtimestamp(instant, timezone.utc), fx_date
+        observed_at = datetime.fromtimestamp(instant, timezone.utc)
+        row["valuation_origin"] = TaxPriceOrigin(
+            price_observed_at=observed_at, price_original_currency="USD", price_original_value=usd,
+            fx_rate_to_eur=rate, fx_source="ECB via Frankfurter", fx_date=fx_date,
+        ).model_dump(mode="json")
+        return positive(eur), observed_at, fx_date
 
     def _directory(self, request_id):
         return self._path(str(UUID(str(request_id))))
@@ -636,6 +689,13 @@ class HistoricalPriceService:
                         source=source,
                         evidence_sha256=row["evidence_sha256"],
                         manual_fx=fx_observation,
+                        valuation_origin=TaxPriceOrigin(
+                            price_original_currency=request.price_currency,
+                            price_original_value=request.price_value,
+                            fx_rate_to_eur=fx_reference.rate_eur_per_usd if fx_reference else None,
+                            fx_source=fx_reference.source if fx_reference else None,
+                            fx_date=fx_reference.reference_date if fx_reference else None,
+                        ).model_dump(mode="json"),
                     )
             if status == "blocked":
                 row.update(status="blocked", reason=reason, price_eur=None, priced_at=None, source=None)
@@ -877,7 +937,55 @@ class HistoricalPriceService:
             (directory / "calculation.prepared").chmod(0o600)
         from steuerreport_v2.db.duckdb_store import DuckDbStore
         clone = DuckDbStore(directory / "calculation.prepared")
-        clone.add_price_points(prices)
+        created = clone.add_price_points([
+            price.model_copy(update={"priced_at": as_utc(price.priced_at).replace(tzinfo=None)})
+            for price in prices
+        ])
+        with clone.connect() as con:
+            stored = con.execute(
+                "select price_id, asset, price_eur, priced_at, source, confidence from price_ledger "
+                "where price_id in (select unnest(?))", [[point.price_id for point in created]],
+            ).fetchall()
+            points = {row[0]: PricePoint(price_id=row[0], asset=row[1], price_eur=row[2],
+                                        priced_at=as_utc(row[3]), source=row[4], confidence=row[5])
+                      for row in stored}
+            if len(points) != len(created):
+                fail("historical_price_prepared_binding_invalid")
+            origins = {}
+            for row in preview.get("rows", []):
+                if row.get("status") != "fetched" or not row.get("valuation_origin"):
+                    continue
+                key = row["asset"], row["source"], as_utc(datetime.fromisoformat(row["priced_at"])), Decimal(row["price_eur"])
+                if key in origins:
+                    fail("historical_price_prepared_binding_invalid")
+                origin_data = row["valuation_origin"]
+                source_hashes = origin_data.get("source_sha256") or row["evidence_sha256"]
+                if not set(source_hashes).issubset(row["evidence_sha256"]):
+                    fail("historical_price_prepared_binding_invalid")
+                origins[key] = TaxPriceOrigin.model_validate({
+                    **origin_data,
+                    "import_preview_id": preview["id"],
+                    "source_sha256": source_hashes,
+                })
+            origin_rows = []
+            for original, created_point in zip(prices, created, strict=True):
+                point = points[created_point.price_id]
+                key = point.asset, point.source, as_utc(original.priced_at), original.price_eur
+                if key in origins:
+                    if point.priced_at != key[2]:
+                        fail("historical_price_prepared_binding_invalid")
+                    origin_rows.append((point.price_id, price_point_fingerprint(point), origins[key].model_dump_json()))
+            if len(origin_rows) != len(origins):
+                fail("historical_price_prepared_binding_invalid")
+            if origin_rows:
+                con.executemany("insert into historical_price_origins values (?, ?, ?)", origin_rows)
+            preview["price_bindings"] = [{"price_id": point.price_id,
+                                          "price_fingerprint": price_point_fingerprint(points[point.price_id]),
+                                          "asset": points[point.price_id].asset,
+                                          "price_eur": str(points[point.price_id].price_eur),
+                                          "stored_reference_at": points[point.price_id].priced_at.isoformat()}
+                                         for point in created]
+            preview["price_bindings_version"] = 1
         pipeline = PipelineService(clone).rebuild_ledgers(replay_event_corrections=False)
         with clone.connect() as con:
             if self._source_digest(con) != preview["frozen_source_sha256"]:
@@ -911,6 +1019,34 @@ class HistoricalPriceService:
                 "lot_count": lots[0], "lot_cost_basis_eur": str(lots[1]),
                 "flow_count": flows[0], "unvalued_flow_count": flows[1]}
 
+    @staticmethod
+    def _applied_decision(con, request_id, preview_sha256):
+        decision_id = "historical-price:" + str(request_id)
+        row = con.execute("select payload_json, created_at, updated_at from review_decisions where id=?",
+                          [decision_id]).fetchone()
+        if row is None:
+            return False
+        try:
+            decision = ReviewDecision.model_validate_json(row[0])
+            created_at = row[1]
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            valid = (
+                decision.decision_id == decision_id
+                and decision.decision_type == "historical_price_import"
+                and decision.scope == "historical_prices:" + str(request_id)
+                and decision.evidence_ref == "api:/api/v1/prices/historical/previews/" + str(request_id)
+                and decision.payload == {"preview_sha256": preview_sha256}
+                and decision.updated_at is None and row[2] is None
+                and decision.created_at.tzinfo is not None
+                and decision.created_at == created_at
+            )
+        except (ValueError, TypeError, AttributeError):
+            valid = False
+        if not valid:
+            fail("historical_price_apply_decision_invalid")
+        return True
+
     def get(self, request_id):
         directory = self._directory(request_id)
         preview = self._json(directory / "preview.json")
@@ -924,10 +1060,21 @@ class HistoricalPriceService:
             path = self._path("evidence", item["sha256"] + ".body")
             if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
                 fail("historical_price_evidence_changed")
-        with self.store.connect() as con:
-            applied = con.execute("select 1 from review_decisions where id=?", ["historical-price:" + str(request_id)]).fetchone() is not None
-        if (directory / "applied.json").exists() and not applied:
-            fail("historical_price_evidence_changed")
+        with self.store.read_snapshot() as snapshot, snapshot.connect() as con:
+            applied = self._applied_decision(con, request_id, preview["preview_sha256"])
+        receipt_path = directory / "applied.json"
+        if receipt_path.exists() or receipt_path.is_symlink():
+            expected = {"applied": True, "prices_count": preview["prices_count"],
+                        "decision_id": "historical-price:" + str(request_id)}
+            if not applied or receipt_path.is_symlink() or not receipt_path.is_file():
+                fail("historical_price_evidence_changed")
+            try:
+                receipt = self._json(receipt_path)
+            except (ValueError, OSError):
+                fail("historical_price_evidence_changed")
+            if (receipt != expected or type(receipt.get("applied")) is not bool
+                    or type(receipt.get("prices_count")) is not int):
+                fail("historical_price_evidence_changed")
         return {**preview, "applied": applied}
 
     def evidence(self, request_id, sha):
@@ -939,15 +1086,97 @@ class HistoricalPriceService:
         return self._path("evidence", sha + ".body").read_bytes()
 
     def recent(self):
-        if not self.root.exists():
+        root = self._path()
+        try:
+            root.stat()
+        except FileNotFoundError:
             return []
+        if not root.is_dir():
+            fail("historical_price_storage_invalid")
+
+        candidates = []
+        with os.scandir(root) as entries:
+            for entry in entries:
+                try:
+                    if str(UUID(entry.name)) != entry.name:
+                        continue
+                except ValueError:
+                    continue
+                unavailable = False
+                stamp = 0
+                try:
+                    stamp = entry.stat(follow_symlinks=False).st_mtime_ns
+                    if not entry.is_dir(follow_symlinks=False):
+                        unavailable = True
+                    else:
+                        info = (root / entry.name / "preview.json").lstat()
+                        stamp = info.st_mtime_ns
+                        unavailable = not stat.S_ISREG(info.st_mode)
+                except OSError:
+                    unavailable = True
+                candidates.append((stamp, entry.name, unavailable))
+
         results = []
-        for path in sorted(self.root.glob("*/preview.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:20]:
+        fields = set(HistoricalPricePreviewListItem.model_fields) - {"integrity_status", "error_code"}
+        allowed_codes = {
+            "historical_price_evidence_changed", "historical_price_apply_decision_invalid",
+            "historical_price_preview_unavailable",
+        }
+        for _, request_id, unavailable in sorted(candidates, reverse=True)[:20]:
+            self._path()
+            error_code = "historical_price_preview_unavailable"
             try:
-                preview = self.get(path.parent.name)
-                results.append({k: preview.get(k) for k in ("id", "created_at", "prices_count", "status", "applied", "preview_sha256", "pending_count", "open_count", "parent_preview_id", "collection_complete", "manual")})
-            except (ValueError, KeyError):
+                if unavailable:
+                    fail(error_code)
+                # Parse/canonicalize separately: document ValueErrors must not
+                # turn an unrelated database ValueError in get() into a row error.
+                try:
+                    document = self._json(self._directory(request_id) / "preview.json")
+                    if not isinstance(document, dict):
+                        fail("historical_price_evidence_changed")
+                    canonical_json(document)
+                    if any(key not in document for key in ("id", "preview_sha256", "created_at", "prices_count", "status")):
+                        fail("historical_price_evidence_changed")
+                    if not isinstance(document.get("query"), dict) or not isinstance(document.get("evidence"), list):
+                        fail("historical_price_evidence_changed")
+                    for evidence in document["evidence"]:
+                        sha = evidence.get("sha256") if isinstance(evidence, dict) else None
+                        if not isinstance(sha, str) or len(sha) != 64 or any(char not in "0123456789abcdef" for char in sha):
+                            fail("historical_price_evidence_changed")
+                    if self._uses_collection(document["query"]):
+                        if "plan_sha256" not in document:
+                            fail("historical_price_evidence_changed")
+                        plan = self._json(self._directory(request_id) / "plan.json")
+                        if not isinstance(plan, dict):
+                            fail("historical_price_evidence_changed")
+                        canonical_json(plan)
+                except HistoricalPriceError:
+                    raise
+                except (ValueError, OSError, RecursionError):
+                    fail(error_code)
+                preview = self.get(request_id)
+                if preview["id"] != request_id:
+                    fail("historical_price_evidence_changed")
+                item = HistoricalPricePreviewListItem.model_validate({
+                    **{key: preview.get(key) for key in fields},
+                    "integrity_status": "verified", "error_code": None,
+                })
+            except HistoricalPriceError as exc:
+                if str(exc) in allowed_codes:
+                    error_code = str(exc)
+            except (ValidationError, json.JSONDecodeError, UnicodeError):
+                pass
+            except OSError as exc:
+                # Only archive file failures are per-document. Database/unknown
+                # I/O failures retain their service-level failure semantics.
+                if exc.filename is None or not os.path.abspath(exc.filename).startswith(str(root.absolute()) + os.sep):
+                    raise
+            else:
+                results.append(item.model_dump())
                 continue
+            results.append(HistoricalPricePreviewListItem(
+                id=request_id, status="unavailable", integrity_status="unavailable", error_code=error_code,
+            ).model_dump())
         return results
 
     def apply(self, request_id, request):
@@ -971,8 +1200,7 @@ class HistoricalPriceService:
                 fail("historical_price_evidence_changed")
             with self.store.connect() as con:
                 decision_id = "historical-price:" + str(request_id)
-                existing = con.execute("select payload_json from review_decisions where id=?", [decision_id]).fetchone()
-                if existing:
+                if self._applied_decision(con, request_id, request.preview_sha256):
                     result = {"applied": True, "prices_count": preview["prices_count"], "decision_id": decision_id}
                     self._write(directory / "applied.json", canonical_json(result).encode())
                     return result

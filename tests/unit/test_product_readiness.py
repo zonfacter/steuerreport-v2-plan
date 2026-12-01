@@ -94,3 +94,14 @@ def test_product_readiness_treats_conservative_ready_years_as_info(tmp_path):
     assert check.status == "info"
     assert check.count == 0
     assert "konservativ abgabefaehig" in check.detail
+
+
+def test_open_calendar_year_alone_does_not_block_completed_years(tmp_path):
+    service = ProductReadinessService(DuckDbStore(tmp_path / "steuerreport_v2.duckdb"))
+    year = SimpleNamespace(year=2026, filing_status="blocked", blocking_gap_codes=["filing_year_open"])
+    report = SimpleNamespace(
+        blocked_years=[2026], review_years=[], conservative_appendix_years=[], ready_years=[2025], years=[year],
+    )
+    assert service._tax_years_check("current", report).status == "ok"
+    year.blocking_gap_codes.append("wallet_fifo_unmatched")
+    assert service._tax_years_check("current", report).status == "blocker"

@@ -274,8 +274,13 @@ from steuerreport_v2.contracts.prices import (
     AsOfTokenValuationDecisionResult,
     CurrentPortfolioPriceBackfillRequest,
     CurrentPortfolioPriceBackfillResult,
+    CurrentPortfolioPriceBackfillStatus,
+    CurrentPortfolioPriceBackfillStatusRequest,
     ExternalPriceBackfillRequest,
     ExternalPriceBackfillResult,
+    ExternalPriceBackfillStatus,
+    ExternalPriceBackfillStatusRequest,
+    ExternalPriceBackfillStorageUnknown,
     PriceCsvImportRequest,
     PriceCsvImportResult,
     PriceCsvPreview,
@@ -286,6 +291,8 @@ from steuerreport_v2.contracts.prices import (
     V1FxCacheImportPreview,
     V1FxCacheImportRequest,
     V1FxCacheImportResult,
+    V1_FX_CACHE_BLOCK_CODE,
+    V1_FX_CACHE_BLOCK_MESSAGE,
 )
 from steuerreport_v2.contracts.pipeline import (
     DemoSeedResult,
@@ -541,8 +548,23 @@ from steuerreport_v2.domain.fairspot_staking import (
     FairspotStakingReconciliationService,
 )
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
-from steuerreport_v2.domain.external_price_backfill import ExternalPriceBackfillService
+from steuerreport_v2.domain.external_price_backfill import (
+    CurrentBackfillReplayBlocked,
+    CurrentBackfillProviderContextFailed,
+    CurrentBackfillReservationUnknown,
+    CurrentBackfillStorageUnknown,
+    CurrentBackfillPipelineInterrupted,
+    CurrentBackfillPipelineStartUnknown,
+    ExternalPriceBackfillService,
+    HistoricalBackfillStorageUnknown,
+    HistoricalBackfillReplayBlocked,
+    HistoricalBackfillReservationUnknown,
+    HistoricalBackfillPipelineInterrupted,
+    HistoricalBackfillPipelineStartUnknown,
+    backfill_result_warnings,
+)
 from steuerreport_v2.domain.flows import FlowService
+from steuerreport_v2.domain.request_limits import RequestCancelled, RequestDeadlineExceeded
 from steuerreport_v2.domain.import_coverage import ImportCoverageService
 from steuerreport_v2.domain.import_policy import ImportPolicyService
 from steuerreport_v2.domain.import_assistant import (
@@ -579,6 +601,8 @@ from steuerreport_v2.domain.service_swap_tax_mapping import (
     ServiceSwapTaxMappingService,
 )
 from steuerreport_v2.domain.tax import TaxService
+from steuerreport_v2.contracts.tax_valuation import TaxValuationEvidence
+from steuerreport_v2.domain.tax_valuation import read_tax_valuation
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.tax_time import (
     PRIVATE_HOLDING_POLICY_VERSION,
@@ -605,6 +629,7 @@ from steuerreport_v2.domain.tax_filing_snapshots import (
 )
 from steuerreport_v2.domain.tax_filing_audit import (
     TaxFilingAuditError,
+    TaxFilingAuditReportChanged,
     TaxFilingAuditService,
 )
 from steuerreport_v2.domain.transfers import TransferCandidateService
@@ -806,6 +831,12 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         openapi_tags=OPENAPI_TAGS,
         servers=[{"url": "/", "description": "Aktueller Steuerreport-V2-API-Host"}],
     )
+    from steuerreport_v2.domain.price_admissions import PriceAdmissionError
+
+    @app.exception_handler(PriceAdmissionError)
+    async def price_admission_failure(_request: Request, exc: PriceAdmissionError):
+        return JSONResponse(status_code=exc.http_status, content={"status": "error", "data": None,
+            "errors": [{"code": exc.code, "message": exc.code}]})
     cors_origins = [value.strip() for value in os.environ.get("STEUERREPORT_CORS_ORIGINS", "").split(",") if value.strip()]
     app.add_middleware(
         CORSMiddleware,
@@ -813,6 +844,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-Steuerreport-Audit-Report-ID",
+            "X-Steuerreport-Audit-JSON-SHA256",
+        ],
     )
     app.add_middleware(
         TrustedHostMiddleware,
@@ -1774,6 +1809,17 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         except LookupError:
             raise HTTPException(status_code=404, detail="activity_event_not_found") from None
 
+    @app.get("/api/v1/activity/events/{event_id}/tax-valuation-evidence")
+    def activity_tax_valuation_evidence(
+        event_id: str, response: Response,
+    ) -> ApiResponse[TaxValuationEvidence]:
+        try:
+            result = read_tax_valuation(db, event_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="activity_event_not_found") from None
+        response.headers["Cache-Control"] = "no-store"
+        return ApiResponse(data=result)
+
     @app.post("/api/v1/activity/export.csv")
     def activity_export(payload: ActivityExport) -> Response:
         """Lesender CSV-Export ohne Artefakt-/Job-Persistenz; Umfang ist ausdruecklich erforderlich."""
@@ -2209,80 +2255,190 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[V1FxCacheImportPreview]:
         preview = V1FxCacheImporter(db).preview(payload.db_path)
         return ApiResponse(
-            status="ok" if preview.importable_count else "warning",
+            status="warning",
             data=preview,
+            warnings=[ApiMessage(code=V1_FX_CACHE_BLOCK_CODE, message=V1_FX_CACHE_BLOCK_MESSAGE)],
         )
 
-    @app.post("/api/v1/prices/import/v1-fx-cache")
+    @app.post("/api/v1/prices/import/v1-fx-cache", responses={
+        409: {"model": ApiResponse[V1FxCacheImportResult], "description": "V1-Cache-Uebernahme ohne geprueften Vertrag gesperrt"},
+    })
     def import_v1_fx_cache(
         payload: V1FxCacheImportRequest,
     ) -> ApiResponse[V1FxCacheImportResult]:
-        preview, prices = V1FxCacheImporter(db).to_price_points(
-            payload.db_path,
-            payload.confidence,
-        )
-        if not prices:
-            return ApiResponse(
-                status="warning",
-                data=V1FxCacheImportResult(imported_prices=0, preview=preview),
-                warnings=[
-                    {
-                        "code": "no_v1_fx_cache_matches",
-                        "message": "Keine passenden V1-FX-Cache-Preise fuer offene V2-Preisbedarfe gefunden.",
-                        "field": "db_path",
-                    }
-                ],
-            )
-        db.add_price_points(prices)
-        pipeline = PipelineService(db).rebuild_all()
-        return ApiResponse(
-            data=V1FxCacheImportResult(
-                imported_prices=len(prices),
-                preview=preview,
-                pipeline=pipeline,
-            )
+        return JSONResponse(
+            status_code=409,
+            content=ApiResponse[V1FxCacheImportResult](
+                status="error",
+                errors=[ApiMessage(code=V1_FX_CACHE_BLOCK_CODE, message=V1_FX_CACHE_BLOCK_MESSAGE)],
+            ).model_dump(mode="json"),
         )
 
-    @app.post("/api/v1/prices/backfill/external")
+    @app.post("/api/v1/prices/backfill/external", responses={
+        500: {"model": ApiResponse[ExternalPriceBackfillStorageUnknown], "description": "Speicherzustand unbekannt; vor Wiederholung pruefen"},
+        409: {"description": "Historischer Auftrag bereits reserviert; keine Wiederholung"},
+        503: {"description": "Auftrag gestoppt; Speicher- und Pipelinephase beachten"},
+    })
     def backfill_external_prices(
         payload: ExternalPriceBackfillRequest,
     ) -> ApiResponse[ExternalPriceBackfillResult]:
-        result = ExternalPriceBackfillService(db).run(
-            config_path=payload.config_path,
-            v1_fx_db_path=payload.v1_fx_db_path,
-            provider=payload.provider,
-            assets_filter=payload.assets,
-            max_requests=payload.max_requests,
-            timeout_seconds=payload.timeout_seconds,
-            confidence=payload.confidence,
-            dry_run=payload.dry_run,
-        )
+        try:
+            result = ExternalPriceBackfillService(db).run(
+                config_path=payload.config_path,
+                v1_fx_db_path=payload.v1_fx_db_path,
+                provider=payload.provider,
+                assets_filter=payload.assets,
+                max_requests=payload.max_requests,
+                timeout_seconds=payload.timeout_seconds,
+                confidence=payload.confidence,
+                dry_run=payload.dry_run,
+                request_id=str(payload.request_id) if payload.request_id else None,
+            )
+        except (HistoricalBackfillPipelineInterrupted, HistoricalBackfillPipelineStartUnknown) as exc:
+            clear_response_cache()
+            return JSONResponse(status_code=503, content=ApiResponse[dict](
+                status="error", data={"storage_status": "checkpointed", "pipeline_status": "unknown_or_partial",
+                                      "stored_price_ids": exc.stored_price_ids},
+                errors=[ApiMessage(code="historical_backfill_pipeline_interrupted",
+                                   message="Preise mit Speicherbeleg festgeschrieben; Pipelineausgang unklar. Auftragsstatus lesen, nicht automatisch erneut abrufen.")],
+            ).model_dump(mode="json"))
+        except HistoricalBackfillStorageUnknown as exc:
+            clear_response_cache()
+            return JSONResponse(
+                status_code=500,
+                content=ApiResponse[ExternalPriceBackfillStorageUnknown](
+                    status="error",
+                    data=ExternalPriceBackfillStorageUnknown(),
+                    errors=[ApiMessage(
+                        code="price_backfill_storage_unknown",
+                        message="Speicherung fehlgeschlagen; Preisbestand unbekannt. Vor Wiederholung Zustand pruefen.",
+                    )],
+                    warnings=exc.warnings,
+                ).model_dump(mode="json"),
+            )
+        except HistoricalBackfillReplayBlocked:
+            return JSONResponse(status_code=409, content=ApiResponse[dict](
+                status="error", data={"previous_storage_status": "unknown", "previous_pipeline_status": "unknown"},
+                errors=[ApiMessage(code="historical_backfill_replay_blocked",
+                                   message="Historischer Auftrag bereits reserviert; vor einem neuen Auftrag Status pruefen.")],
+            ).model_dump(mode="json"))
+        except (HistoricalBackfillReservationUnknown, RequestCancelled, RequestDeadlineExceeded):
+            return JSONResponse(status_code=503, content=ApiResponse[dict](
+                status="error", data={"storage_status": "not_started", "pipeline_status": "not_started"},
+                errors=[ApiMessage(code="historical_backfill_stopped",
+                                   message="Abruf gestoppt oder Reservierung unklar; keine Preiszeilen dieses Aufrufs gespeichert.")],
+            ).model_dump(mode="json"))
+        except Exception:
+            clear_response_cache()
+            return JSONResponse(status_code=500, content=ApiResponse[dict](
+                status="error", data={"storage_status": "unknown", "pipeline_status": "unknown"},
+                errors=[ApiMessage(code="historical_backfill_unknown", message="Zustand unbekannt; Auftragsstatus vor Wiederholung pruefen.")],
+            ).model_dump(mode="json"))
         if result.imported_prices:
             clear_response_cache()
-        return ApiResponse(
-            status="ok" if result.dry_run or result.imported_prices else "warning",
-            data=result,
-        )
+        warnings = backfill_result_warnings(result)
+        if result.result_journal_status == "unknown":
+            warnings.append(ApiMessage(code="historical_backfill_journal_unknown", message="Auftragsergebnis nicht sicher dokumentiert; keine automatische Wiederholung. Auftragsstatus lesen."))
+        if result.pipeline_status == "failed":
+            warnings.append(ApiMessage(
+                code="price_backfill_pipeline_failed",
+                message="Preise gespeichert, Pipeline fehlgeschlagen; Folgen unbekannt oder teilweise. Vor Wiederholung Zustand pruefen.",
+            ))
+        return ApiResponse(status="warning" if warnings else ("ok" if result.dry_run or result.imported_prices else "warning"),
+                           data=result, warnings=warnings)
 
-    @app.post("/api/v1/prices/backfill/current-portfolio")
+    @app.post("/api/v1/prices/backfill/external/status")
+    def historical_price_request_status(
+        payload: ExternalPriceBackfillStatusRequest,
+    ) -> ApiResponse[ExternalPriceBackfillStatus]:
+        try:
+            result = ExternalPriceBackfillService(db).historical_request_status(str(payload.request_id))
+        except Exception:
+            return JSONResponse(status_code=500, content=ApiResponse[dict](
+                status="error", data={"status": "unknown"},
+                errors=[ApiMessage(code="historical_backfill_status_unknown",
+                                   message="Gespeicherter historischer Auftragsstatus nicht sicher lesbar; keine Wiederholung starten.")],
+            ).model_dump(mode="json"))
+        warnings = backfill_result_warnings(result.result) if result.result is not None else []
+        if result.result is not None and result.result.pipeline_status == "failed":
+            warnings.append(ApiMessage(code="price_backfill_pipeline_failed", message="Pipeline damals fehlgeschlagen; Folgen unbekannt oder teilweise. Vor Wiederholung Zustand pruefen."))
+        return ApiResponse(status="ok" if result.status == "recorded" and not warnings else "warning", data=result, warnings=warnings)
+
+    @app.post("/api/v1/prices/backfill/current-portfolio", responses={
+        500: {"model": ApiResponse[ExternalPriceBackfillStorageUnknown], "description": "Speicherzustand unbekannt"},
+        409: {"description": "Auftrag bereits reserviert; keine Wiederholung ausgefuehrt"},
+        503: {"description": "Auftrag gestoppt oder Reservierung nicht nachgewiesen"},
+    })
     def backfill_current_portfolio_prices(
         payload: CurrentPortfolioPriceBackfillRequest,
     ) -> ApiResponse[CurrentPortfolioPriceBackfillResult]:
-        result = ExternalPriceBackfillService(db).run_current_portfolio(
-            config_path=payload.config_path,
-            provider=payload.provider,
-            assets_filter=payload.assets,
-            max_requests=payload.max_requests,
-            timeout_seconds=payload.timeout_seconds,
-            confidence=payload.confidence,
-            dry_run=payload.dry_run,
-        )
+        try:
+            result = ExternalPriceBackfillService(db).run_current_portfolio(
+                config_path=payload.config_path,
+                provider=payload.provider,
+                assets_filter=payload.assets,
+                max_requests=payload.max_requests,
+                timeout_seconds=payload.timeout_seconds,
+                confidence=payload.confidence,
+                dry_run=payload.dry_run,
+                request_id=str(payload.request_id) if payload.request_id else None,
+            )
+        except (CurrentBackfillPipelineInterrupted, CurrentBackfillPipelineStartUnknown) as exc:
+            clear_response_cache()
+            return JSONResponse(status_code=503, content=ApiResponse[dict](
+                status="error", data={"storage_status": "checkpointed", "pipeline_status": "unknown_or_partial",
+                                      "stored_price_ids": exc.stored_price_ids},
+                errors=[ApiMessage(code="current_backfill_pipeline_interrupted",
+                                   message="Preise mit Speicherbeleg festgeschrieben; Pipelineausgang unklar. Auftragsstatus lesen, nicht automatisch erneut abrufen.")],
+            ).model_dump(mode="json"))
+        except CurrentBackfillStorageUnknown as exc:
+            clear_response_cache()
+            return JSONResponse(status_code=500, content=ApiResponse[ExternalPriceBackfillStorageUnknown](
+                status="error", data=ExternalPriceBackfillStorageUnknown(),
+                errors=[ApiMessage(code="price_backfill_storage_unknown", message="Speicherzustand unbekannt; vor Wiederholung pruefen.")],
+                warnings=exc.warnings,
+            ).model_dump(mode="json"))
+        except CurrentBackfillReplayBlocked:
+            return JSONResponse(status_code=409, content=ApiResponse[dict](status="error",
+                data={"previous_storage_status": "unknown", "previous_pipeline_status": "unknown"},
+                errors=[ApiMessage(code="current_backfill_replay_blocked", message="Auftrag bereits reserviert; vor einem neuen Auftrag Zustand pruefen.")],
+            ).model_dump(mode="json"))
+        except (CurrentBackfillReservationUnknown, CurrentBackfillProviderContextFailed, RequestCancelled, RequestDeadlineExceeded):
+            return JSONResponse(status_code=503, content=ApiResponse[dict](status="error",
+                data={"storage_status": "not_started", "pipeline_status": "not_started"},
+                errors=[ApiMessage(code="current_backfill_stopped", message="Auftrag gestoppt oder Reservierung unklar; keine Preisoperation dieses Aufrufs begonnen.")],
+            ).model_dump(mode="json"))
+        except Exception:
+            clear_response_cache()
+            return JSONResponse(status_code=500, content=ApiResponse[dict](status="error",
+                data={"storage_status": "unknown", "pipeline_status": "unknown"},
+                errors=[ApiMessage(code="current_backfill_unknown", message="Zustand unbekannt; vor Wiederholung pruefen.")],
+            ).model_dump(mode="json"))
         if result.imported_prices:
             clear_response_cache()
-        return ApiResponse(
-            status="ok" if result.dry_run or result.imported_prices else "warning",
-            data=result,
-        )
+        warnings = backfill_result_warnings(result)
+        if result.pipeline_status == "failed":
+            warnings.append(ApiMessage(code="price_backfill_pipeline_failed", message="Preise gespeichert, Pipeline fehlgeschlagen; Folgen unbekannt oder teilweise. Vor Wiederholung Zustand pruefen."))
+        if result.result_journal_status == "unknown":
+            warnings.append(ApiMessage(code="current_backfill_journal_unknown", message="Auftragsergebnis nicht sicher dokumentiert; keine automatische Wiederholung. Zustand pruefen."))
+        return ApiResponse(status="warning" if warnings else ("ok" if result.dry_run or result.imported_prices else "warning"),
+                           data=result, warnings=warnings)
+
+    @app.post("/api/v1/prices/backfill/current-portfolio/status")
+    def current_portfolio_price_request_status(
+        payload: CurrentPortfolioPriceBackfillStatusRequest,
+    ) -> ApiResponse[CurrentPortfolioPriceBackfillStatus]:
+        try:
+            result = ExternalPriceBackfillService(db).current_portfolio_request_status(str(payload.request_id))
+        except Exception:
+            return JSONResponse(status_code=500, content=ApiResponse[dict](
+                status="error", data={"status": "unknown"},
+                errors=[ApiMessage(code="current_backfill_status_unknown", message="Gespeicherter Auftragsstatus konnte nicht sicher gelesen werden. Keine Wiederholung starten.")],
+            ).model_dump(mode="json"))
+        warnings = backfill_result_warnings(result.result) if result.result is not None else []
+        if result.result is not None and result.result.pipeline_status == "failed":
+            warnings.append(ApiMessage(code="price_backfill_pipeline_failed", message="Pipeline damals fehlgeschlagen; Folgen unbekannt oder teilweise. Vor Wiederholung Zustand pruefen."))
+        return ApiResponse(status="ok" if result.status == "recorded" and not warnings else "warning", data=result, warnings=warnings)
 
     @app.get("/api/v1/prices/as-of-gate")
     def prices_as_of_gate(
@@ -2308,10 +2464,9 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             result = AsOfPriceGateService(db).backfill(payload)
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return ApiResponse(
-            status="ok" if result.dry_run or result.imported_prices else "warning",
-            data=result,
-        )
+        warnings = backfill_result_warnings(result)
+        return ApiResponse(status="warning" if warnings else ("ok" if result.dry_run or result.imported_prices else "warning"),
+                           data=result, warnings=warnings)
 
     @app.post("/api/v1/prices/as-of-gate/token-review-decisions")
     def accept_as_of_token_valuation(
@@ -3416,8 +3571,17 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         return ApiResponse(data=report)
 
     @app.get("/api/v1/divorce/valuation-runs/latest")
-    def divorce_valuation_run_latest() -> ApiResponse[DivorceValuationRunReport | None]:
-        return ApiResponse(data=DivorceValuationRunService(db).latest())
+    def divorce_valuation_run_latest(include_archived: bool = False) -> ApiResponse[DivorceValuationRunReport | None]:
+        service = DivorceValuationRunService(db)
+        report = service.latest(require_current_policy=False)
+        if report is not None and not service.has_current_price_time_policy(report, store=db):
+            return ApiResponse(status="warning", data=report if include_archived else None, warnings=[ApiMessage(
+                code="valuation_price_time_policy_stale",
+                message=("Archivierter Stichtagslauf ohne aktuelle Zeit-/Methodenbelegpruefung; kein aktueller "
+                         "Freigabenachweis. Archiv unveraendert unter /api/v1/divorce/valuation-runs/"
+                         + report.run_id + " erreichbar. Neuen Lauf nur ausdruecklich erstellen."),
+            )])
+        return ApiResponse(data=report)
 
     @app.get("/api/v1/divorce/valuation-runs/{run_id}")
     def divorce_valuation_run_by_id(
@@ -3426,7 +3590,11 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         report = DivorceValuationRunService(db).get(run_id)
         if report is None:
             raise HTTPException(status_code=404, detail="Stichtagslauf nicht gefunden")
-        return ApiResponse(data=report)
+        warnings = [] if DivorceValuationRunService.has_current_price_time_policy(report, store=db) else [ApiMessage(
+            code="valuation_price_time_policy_archived",
+            message="Historischer Lauf ohne aktuelle Zeit-/Methodenbelegpruefung; gespeicherter Status ist keine heutige Freigabe.",
+        )]
+        return ApiResponse(status="warning" if warnings else "ok", data=report, warnings=warnings)
 
     @app.get("/api/v1/divorce/valuation-runs/{run_id}/evidence/{filename}")
     def divorce_valuation_run_evidence(run_id: str, filename: str) -> Response:
@@ -3837,6 +4005,11 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     def add_review_decision(
         payload: ReviewDecisionCreate,
     ) -> ApiResponse[ReviewDecision]:
+        from steuerreport_v2.domain.price_admissions import RESERVED_TYPES
+        if payload.decision_type in RESERVED_TYPES:
+            code = "price_admission_dedicated_workflow_required"
+            return JSONResponse(status_code=409, content={"detail": code, "status": "error", "data": None,
+                "errors": [{"code": code, "message": code}]})
         decision = db.add_review_decision(payload)
         clear_response_cache()
         return ApiResponse(data=decision)
@@ -5047,13 +5220,19 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 service = TaxMethodologyService(db)
                 try:
                     service.write_bmf_filing_readiness_snapshot(
-                        expected_binding=expected_binding
+                        expected_binding=expected_binding, scope=payload.scope
                     )
                 except ValueError as exc:
                     if str(exc) == "filing_readiness_inputs_changed":
                         return action_error(
                             "filing_readiness_inputs_changed",
                             "Die Eingaben haben sich waehrend der Erzeugung geaendert. Der Pruefstand wurde nicht als aktuell bestaetigt.",
+                            409,
+                        )
+                    if str(exc) == "helium_fifo_recalculation_required":
+                        return action_error(
+                            "helium_fifo_recalculation_required",
+                            "Helium-Staking-Nachweise vervollstaendigen und den Steuerlauf neu berechnen.",
                             409,
                         )
                     raise
@@ -9779,30 +9958,38 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     def tax_filing_snapshot_comparison(
         year: int,
     ) -> ApiResponse[TaxFilingSnapshotComparison]:
-        summary = cached_response(
-            f"tax-years:filing-summary:{year}",
-            60,
-            lambda: TaxYearService(db).filing_summary(year),
-        )
-        return ApiResponse(
-            data=TaxFilingSnapshotService(db).comparison(
-                year,
-                current_summary=summary,
-            )
-        )
+        return ApiResponse(data=TaxFilingSnapshotService(db).comparison(year))
 
     @app.get("/api/v1/tax-years/{year}/filing-audit-report")
-    def tax_filing_audit_report(year: int) -> ApiResponse[TaxFilingAuditReport]:
+    def tax_filing_audit_report(year: int, response: Response) -> ApiResponse[TaxFilingAuditReport]:
+        response.headers["Cache-Control"] = "no-store"
         try:
-            report = TaxFilingAuditService(db).build(year)
+            service = TaxFilingAuditService(db)
+            report = service.build(year)
         except (KeyError, TaxFilingAuditError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        response.headers["X-Steuerreport-Audit-Report-ID"] = report.report_id
+        response.headers["X-Steuerreport-Audit-JSON-SHA256"] = hashlib.sha256(
+            service._report_json(report)
+        ).hexdigest()
         return ApiResponse(data=report)
 
     @app.get("/api/v1/tax-years/{year}/filing-audit-report.json")
-    def tax_filing_audit_report_json(year: int) -> Response:
+    def tax_filing_audit_report_json(
+        year: int,
+        expected_report_id: str | None = Query(
+            default=None, pattern=r"^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+        ),
+    ) -> Response:
         try:
-            report, content = TaxFilingAuditService(db).read_artifact(year, ".json")
+            report, content = TaxFilingAuditService(db).read_artifact(
+                year, ".json", expected_report_id=expected_report_id,
+            )
+        except TaxFilingAuditReportChanged as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "filing_audit_report_changed", "message": str(exc)},
+            ) from exc
         except (KeyError, TaxFilingAuditError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return Response(
@@ -9813,14 +10000,28 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     f"attachment; filename={report.report_id}.json"
                 ),
                 "X-Steuerreport-Audit-SHA256": report.report_content_sha256,
+                "X-Steuerreport-Audit-Report-ID": report.report_id,
                 "X-Steuerreport-Audit-Immutable": "true",
+                "Cache-Control": "no-store",
             },
         )
 
     @app.get("/api/v1/tax-years/{year}/filing-audit-report.md")
-    def tax_filing_audit_report_markdown(year: int) -> Response:
+    def tax_filing_audit_report_markdown(
+        year: int,
+        expected_report_id: str | None = Query(
+            default=None, pattern=r"^tax-filing-audit-[0-9]{4}-[0-9a-f]{24}$",
+        ),
+    ) -> Response:
         try:
-            report, content = TaxFilingAuditService(db).read_artifact(year, ".md")
+            report, content = TaxFilingAuditService(db).read_artifact(
+                year, ".md", expected_report_id=expected_report_id,
+            )
+        except TaxFilingAuditReportChanged as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "filing_audit_report_changed", "message": str(exc)},
+            ) from exc
         except (KeyError, TaxFilingAuditError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return Response(
@@ -9831,12 +10032,14 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     f"attachment; filename={report.report_id}.md"
                 ),
                 "X-Steuerreport-Audit-SHA256": report.markdown_content_sha256,
+                "X-Steuerreport-Audit-Report-ID": report.report_id,
                 "X-Steuerreport-Audit-Immutable": "true",
+                "Cache-Control": "no-store",
             },
         )
 
     def format_snapshot_eur(value: Decimal) -> str:
-        rendered = f"{value:,.2f}"
+        rendered = f"{TaxFilingSnapshotService._cents(value):,.2f}"
         return rendered.replace(",", "_").replace(".", ",").replace("_", ".")
 
     def render_tax_filing_snapshot_comparison_html(
@@ -9849,6 +10052,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             if report.amendment_review_required
             or report.submission_confirmation_required
             or report.submission_timestamp_required
+            or report.comparison_scope is None
+            or report.comparison_scope.aggregate_status == "not_compared"
             else "ok"
         )
         baseline = report.baseline
@@ -9866,13 +10071,13 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 f"<td>{format_snapshot_eur(item.filed_value_eur)} EUR</td>"
                 f"<td>{format_snapshot_eur(item.current_value_eur)} EUR</td>"
                 f"<td class='{('delta-up' if item.delta_eur > 0 else 'delta-down' if item.delta_eur < 0 else '')}'>"
-                f"{format_snapshot_eur(item.delta_eur)} EUR</td>"
+                f"{format_snapshot_eur(item.rounded_amount_delta_eur) if item.rounded_amount_delta_eur is not None else 'Nicht verfuegbar'} EUR</td>"
                 f"<td>{html.escape(item.explanation)}</td>"
                 "</tr>"
             )
             for item in report.deltas
         ) or (
-            "<tr><td colspan='5'>Noch kein archivierter Vergleichsstand vorhanden.</td></tr>"
+            "<tr><td colspan='5'>Kein belastbarer Aggregatvergleich verfuegbar; keine Aussage zu Gleichheit oder Differenz.</td></tr>"
         )
         package_link = (
             f"<a class='button secondary' href='{html.escape(baseline.package_download_endpoint)}'>"
@@ -9932,7 +10137,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
   </section>
   <div class="actions"><button type="button" onclick="window.print()">Drucken / als PDF sichern</button>{package_link}<a class="button secondary" href="/api/v1/export/tax-years/{report.year}/filing-snapshot-comparison.csv">Delta-CSV</a></div>
   <div class="table-wrap"><table>
-    <thead><tr><th>Bereich</th><th>Abgabestand</th><th>Aktuell</th><th>Delta</th><th>Einordnung</th></tr></thead>
+    <thead><tr><th>Bereich</th><th>Abgabestand</th><th>Aktuell</th><th>Cent-Delta</th><th>Einordnung</th></tr></thead>
     <tbody>{delta_rows}</tbody>
   </table></div>
   <p class="legal"><strong>Rechtlicher Hinweis:</strong> {html.escape(report.legal_notice)}</p>
@@ -9943,15 +10148,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
 
     @app.get("/api/v1/tax-years/{year}/filing-snapshot-comparison.html")
     def tax_filing_snapshot_comparison_html(year: int) -> Response:
-        summary = cached_response(
-            f"tax-years:filing-summary:{year}",
-            60,
-            lambda: TaxYearService(db).filing_summary(year),
-        )
-        report = TaxFilingSnapshotService(db).comparison(
-            year,
-            current_summary=summary,
-        )
+        report = TaxFilingSnapshotService(db).comparison(year)
         return Response(
             content=render_tax_filing_snapshot_comparison_html(report),
             media_type="text/html; charset=utf-8",
@@ -9964,15 +10161,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
 
     @app.get("/api/v1/export/tax-years/{year}/filing-snapshot-comparison.csv")
     def tax_filing_snapshot_comparison_csv(year: int) -> Response:
-        summary = cached_response(
-            f"tax-years:filing-summary:{year}",
-            60,
-            lambda: TaxYearService(db).filing_summary(year),
-        )
-        report = TaxFilingSnapshotService(db).comparison(
-            year,
-            current_summary=summary,
-        )
+        report = TaxFilingSnapshotService(db).comparison(year)
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(
@@ -9987,6 +10176,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 "Changed_At_Cent_Precision",
                 "Requires_Review",
                 "Explanation",
+                "Comparison_Status",
+                "Aggregate_Status",
+                "Detail_Reconciliation",
+                "Rounded_Amount_Delta_EUR",
             ]
         )
         for item in report.deltas:
@@ -10002,8 +10195,15 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     item.changed_at_cent_precision,
                     item.requires_review,
                     item.explanation,
+                    report.status,
+                    report.comparison_scope.aggregate_status,
+                    report.comparison_scope.detail_reconciliation,
+                    item.rounded_amount_delta_eur,
                 ]
             )
+        if not report.deltas:
+            writer.writerow([year, "status", "", "Nicht verglichen", "", "", "", "", "",
+                             report.next_action, report.status, "not_compared", "not_compared", ""])
         return Response(
             content=output.getvalue(),
             media_type="text/csv; charset=utf-8",

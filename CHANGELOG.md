@@ -2,6 +2,88 @@
 
 ## Unreleased
 
+- Docker-Backup lehnt als Unterverzeichnis eingebundene Volumes ab,
+  bevor es ein Archiv anlegt. Wiederhergestellte Compose-Pfade
+  behalten literale Dollarzeichen in Mount-Zielen und Anwendungspfaden.
+
+- Der gebundene Abschlussstand erfasst auf Wunsch auch 2026. Ein laufendes
+  Steuerjahr bleibt für die Vorschau verfügbar. Native Solana-Nachweise
+  müssen die zugehörige Buchungsgruppe vollständig abdecken. Referenzierte
+  RPC-Originale sind an den Abschlussstand gebunden.
+
+- Gewöhnliche Krypto-Swaps berechnen Veräußerungserlös und
+  Anschaffungskosten getrennt. Globale und Wallet-FIFO speichern beide
+  Kursseiten mit der versionierten Methode `bmf_split_swap_v1`.
+  Fehlende Kurse für die Anschaffungsseite blockieren weiterhin den Export.
+
+- Historische EUR-Bewertung pro Transaktion im Reiter Steuerzuordnung mit
+  angewandtem Kurspunkt, Originalpreis und FX-Angaben, soweit im Import belegt.
+  Kauf, Verkauf, Swap und Gebühren erscheinen mit getrennten Bewertungsrollen.
+  Die Nachweise werden atomar mit dem erfolgreichen Steuerlauf gespeichert.
+
+- Entwicklung #52: Teilvergleich in der normalen Jahresansicht bewusst starten,
+  exakte Dezimalwerte und unbekannte Referenzdaten sichtbar ausweisen. Downloads
+  an den angezeigten aktuellen Bericht binden; geaenderte Eingaben liefern 409.
+  JSON- und Markdown-Bytes vor Browserfreigabe pruefen und begrenzt lesen.
+  Keine steuerliche Jahresfreigabe, keine neue Preisannahme oder Migration
+  produktiver Daten.
+- Entwicklung #52: Paketzeitpunkte vor dem Schreiben in UTC-naive
+  Registerspalten explizit nach UTC normalisieren. Damit verschiebt eine
+  abweichende Serverzeitzone neue Paketregistrierungen nicht. Bestehende
+  Registerzeilen und Originalarchive bleiben unveraendert; keine stille
+  Altbestandskorrektur.
+
+- Entwicklung #46: Preisbelegformular auch auf HTTP-LAN-Origins bedienbar:
+  vorhandenen sicheren Request-ID-Helfer verwenden, SHA-256 ohne WebCrypto
+  ueber die fest gepinnte unterstuetzte Bibliothek Noble Hashes 2.4.0 berechnen.
+  WebCrypto bleibt bevorzugt. Frontend-CI auf Node 22 wie im Dockerbau;
+  keine Aenderung an Backendformeln oder Zugangsschutz.
+- Entwicklung #46: Zweistufige menschliche Bestaetigung einer importgebundenen
+  Preis-ID mit expliziten Beobachtungs-/Perioden-, Publikations-, FX- und
+  Methodenangaben. Zwei Pflichtbestaetigungen, unveraenderliche Vorlage und
+  append-only Widerruf; keine Preis-, Ledger-, Steuer- oder Jahresfreigabewriter.
+  Stichtags-Gates verwenden nur die bereits ausgewaehlte Preis-ID am exakt
+  bestaetigten UTC-Zeitpunkt. Geaenderte Belege, Methode oder Entscheidungen
+  entwerten aktuelle Laufnachweise, ohne archivierte Dateien zu aendern.
+  Unveroeffentlichter Entwicklungsstand; integrierte Abnahme separat belegen.
+- Entwicklung #63: Gespeicherte Preisvorschauen weisen nicht pruefbare Eintraege
+  mit unbekannten Metadaten aus, statt sie zu verschlucken. Getrennte Lade-,
+  Teilfehler-, Leer- und veraltete Listenstaende; erneutes Lesen bleibt lesend.
+- Entwicklung #46: Neu erstellte Preisvorschauen binden konkrete gespeicherte
+  Preis-IDs und Fingerprints. Ein begrenzter lesender Reader und die
+  Benutzeroberflaeche verknuepfen ausdruecklich uebernommene Preiszeilen mit
+  ihren geprueften Originalbytes. Kein Nachtragen alter Archive, keine
+  automatische Zeit-/Methodenzulassung; keine Jahresfreigabe.
+- Entwicklung #63: Historischen Preis-Uebernahmestatus an das unveraenderte
+  Entscheidungsdokument und die lokale Quittung binden. Widerspruch sperrt
+  auch den idempotenten Apply; keine stille Reparatur. Die Oberflaeche nimmt
+  nach gescheiterter Belegpruefung eine vorherige Erfolgsaussage zurueck.
+- Entwicklung #46: Reinen positiven Zulassungsbaustein fuer explizit
+  menschlich gepruefte Originalzuordnung implementiert, mit Direkt-EUR,
+  USD/FX und dokumentierten Tagesmethoden. 131 unabhaengige Proben plus 15
+  unabhaengige Review-Gegenproben als zusaetzliches hashgebundenes CI-Gate.
+  Der reine Baustein und seine Referenzproben bleiben unveraendert;
+  Anwendungsanbindung und menschliche Methodenbestaetigung sind ein separater
+  nachfolgender Entwicklungsschritt, siehe oben.
+- Entwicklung #46: Gespeicherte Stichtagsreferenzzeit und belegte Kurs-/FX-Zeit
+  getrennt ausweisen. Unbelegte Same-Day-Referenzen und Tokenannahmen geben
+  das strenge Stichtags-Gate nicht frei; ungepruefte Kleinstwerte beweisen
+  keine Unwesentlichkeit. Echte EUR-Identitaet bleibt zeitlos. Alte Laeufe
+  bleiben archiviert, gelten ohne neue Zeitpolicy aber nicht als aktueller
+  Freigabenachweis. Positive Nicht-EUR-Belegzulassung weiter offen; kein
+  produktiver Methodenwechsel und keine Aenderung steuerlicher Tagesregeln.
+- Entwicklung #49: Aktuelle und historische Direktpreisauftraege erhalten
+  atomar gebundene Preiszeilen/Checkpoints, getrennte Pipelinephasen und eine
+  lesende Statusauskunft. Gleiche Kennungen werden persistent gesperrt; neue
+  Kennungen sind bewusste neue Auftraege, keine automatische Recovery.
+  Vorhandene historische Vorschau und fachliche Freigaben bleiben getrennt.
+- Entwicklung #11/#53: Vorhandenen portablen Backup-/Restore-Operator mit
+  nativer Prozess-Lesesperre, Katalog-/Vaultpruefung und eindeutiger
+  Ressourcenbereinigung integriert. Synthetischer Docker-Vollrestore in CI
+  belegt, echter Betreiberrestore/Rollback und Legacy-Paritaet weiter offen.
+- Kein produktives Update, keine Aktivierung einer Methode und kein neuer
+  Release durch diese Entwicklungsstaende.
+
 ## 0.2.0rc40 - 2026-10-30 (Releasekandidat)
 
 - GitHub #22: `Fee Deducted In` wird im Bitget-CSV-Profil nur noch als

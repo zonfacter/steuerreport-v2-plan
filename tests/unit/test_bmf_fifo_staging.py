@@ -88,13 +88,13 @@ def test_bmf_combined_fifo_staging_is_read_only_and_separates_effects(tmp_path):
     assert report.read_only is True
     assert report.strict_ready is False
     assert report.productive_tax_tables_unchanged is True
-    assert report.active_global.gain_loss_eur == Decimal("5")
+    assert report.active_global.gain_loss_eur == Decimal("10")
     assert report.received_first_global.gain_loss_eur == Decimal("10")
-    assert report.active_wallet.gain_loss_eur == Decimal("5")
+    assert report.active_wallet.gain_loss_eur == Decimal("10")
     assert report.received_first_wallet.gain_loss_eur == Decimal("10")
-    assert report.price_policy_delta_eur == Decimal("5")
+    assert report.price_policy_delta_eur == Decimal("0")
     assert report.wallet_scope_delta_eur == Decimal("0")
-    assert report.combined_delta_eur == Decimal("5")
+    assert report.combined_delta_eur == Decimal("0")
     assert report.interaction_delta_eur == Decimal("0")
     assert report.potential_business_inventory_tax_lines_count == 1
     assert report.unresolved_reward_origin_tax_lines_count == 0
@@ -130,7 +130,7 @@ def test_bmf_combined_fifo_staging_api_run_and_latest(tmp_path):
     latest = client.get("/api/v1/tax/bmf-combined-fifo-staging/latest")
 
     assert response.status_code == 200
-    assert Decimal(response.json()["data"]["combined_delta_eur"]) == Decimal("5")
+    assert Decimal(response.json()["data"]["combined_delta_eur"]) == Decimal("0")
     assert latest.status_code == 200
     assert latest.json()["data"]["run_id"] == response.json()["data"]["run_id"]
 
