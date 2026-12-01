@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- DuckDB-Sitzungen der Anwendung verwenden UTC. Damit behalten Prüf- und
+  Freigabeprotokolle auch auf Hosts in `Europe/Berlin` die gleiche Zeit wie
+  ihre gebundenen Belege. Bestehende Datensätze und Belege bleiben erhalten.
+
 - Bewertungsansicht und BMF-Matrix prüfen die Aktualität von Stichtagsläufen
   nach derselben Zeitbeleg-Policy. Positive Läufe werden erneut gegen den
   aktuellen Bestand und die Preisprüfung abgeglichen. Fehlerhafte Archive
