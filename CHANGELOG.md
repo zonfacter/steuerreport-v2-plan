@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Bewertungsansicht und BMF-Matrix prüfen die Aktualität von Stichtagsläufen
+  nach derselben Zeitbeleg-Policy. Positive Läufe werden erneut gegen den
+  aktuellen Bestand und die Preisprüfung abgeglichen. Fehlerhafte Archive
+  blockieren den Nachweis, historische Läufe bleiben abrufbar.
+- Neue Kurszeitpunkte werden vor dem Speichern und für Stichtagsvergleiche
+  nach UTC normalisiert. Das Ergebnis ist unabhängig von der Host-Zeitzone.
+
 - Docker-Backup lehnt als Unterverzeichnis eingebundene Volumes ab,
   bevor es ein Archiv anlegt. Wiederhergestellte Compose-Pfade
   behalten literale Dollarzeichen in Mount-Zielen und Anwendungspfaden.

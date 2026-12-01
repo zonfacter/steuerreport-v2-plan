@@ -55,7 +55,7 @@ from steuerreport_v2.contracts.valuation import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
-from steuerreport_v2.domain.price_policy import SOURCE_WHITESPACE, eligible_price_sql
+from steuerreport_v2.domain.price_policy import SOURCE_WHITESPACE, as_utc, eligible_price_sql
 
 TAX_VALUE_EVENT_TYPES = {"trade", "income", "reward", "staking", "mining", "fee"}
 STABLECOIN_FX_ASSETS = {"USDT", "USDC", "BUSD", "EUR"}
@@ -2644,7 +2644,7 @@ class PriceQualityService:
                   and source = ?
                 limit 1
                 """,
-                [asset.upper(), priced_at, source],
+                [asset.upper(), as_utc(priced_at).replace(tzinfo=None), source],
             ).fetchone()
         return row is not None
 

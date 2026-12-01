@@ -13,6 +13,7 @@ from typing import Any
 
 from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.price_policy import as_utc
 
 
 PROJECT_ROOT = SOFTWARE_ROOT
@@ -69,7 +70,7 @@ def classify_existing(
                 from price_ledger
                 where asset = ? and priced_at = ? and source = ?
                 """,
-                [point.asset, point.priced_at, point.source],
+                [point.asset, as_utc(point.priced_at).replace(tzinfo=None), point.source],
             ).fetchall()
             if not rows:
                 missing.append(point)

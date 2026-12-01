@@ -5101,13 +5101,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
 
     @app.get("/api/v1/tax-methodology/bmf-compliance-matrix")
     def tax_methodology_bmf_compliance_matrix() -> ApiResponse[TaxBmfComplianceMatrix]:
-        return ApiResponse(
-            data=cached_response(
-                "tax-methodology:bmf-compliance-matrix",
-                60,
-                lambda: BmfComplianceMatrixService(db).matrix(),
-            )
-        )
+        # A saved positive assessment can become historical between reads.
+        return ApiResponse(data=BmfComplianceMatrixService(db).matrix())
 
     @app.get("/api/v1/tax-methodology/time-precision-audit")
     def tax_methodology_time_precision_audit(
