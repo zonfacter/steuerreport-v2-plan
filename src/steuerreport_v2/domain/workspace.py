@@ -184,11 +184,19 @@ class WorkspaceService:
                 warning="Adresse gespeichert. Historienimport und Quellenzuordnung separat pruefen; kein automatischer Eigentumsnachweis.",
             ), "(e.account=? or e.wallet=?)", [address, address]))
 
-        # Each configured exchange account has an exact, stable source scope.
+        # Each configured exchange connection has a stable source scope. Native
+        # Bitget product accounts remain separate below that one connection.
         # A provider-wide credential or balance is not another account's history.
+        bitget_connection_ids: list[str] = []
         for connection in ConnectionService(self.store).list().connections:
             identifier = str(connection.id)
             account = "connection:" + identifier
+            predicate = "(e.account=? or e.wallet=?)"
+            parameters = [account, account]
+            if connection.provider == "bitget":
+                bitget_connection_ids.append(identifier)
+                predicate = "(e.account=? or e.wallet=? or (e.source='bitget' and starts_with(e.account, ?)))"
+                parameters.append(f"{account}:bitget:")
             scopes.append(SourceScope(WorkspaceSource(
                 ref=source_ref(account), label=connection.label, source_type="exchange",
                 connector_id=connection.provider, connection_id=identifier,
@@ -196,10 +204,16 @@ class WorkspaceService:
                 last_success_at=utc(connection.last_sync_at),
                 can_sync=False,
                 warning="Verbindungseigene Historie; keine automatische steuerliche Quellenfreigabe.",
-            ), "(e.account=? or e.wallet=?)", [account, account]))
+            ), predicate, parameters))
 
         with self.store.connect() as con:
             exact_accounts = {scope.item.wallet_address or "connection:" + scope.item.connection_id for scope in scopes if scope.item.wallet_address or scope.item.connection_id}
+            if bitget_connection_ids:
+                exact_accounts.update(row[0] for row in con.execute(
+                    """select distinct account from canonical_events where source='bitget'
+                       and regexp_extract(account, '^connection:([^:]+):bitget:', 1) in (select unnest(?))""",
+                    [bitget_connection_ids],
+                ).fetchall())
             exact_refs = [scope.item.ref for scope in scopes if scope.item.wallet_address or scope.item.connection_id]
             for scope in scopes:
                 if scope.item.wallet_address or scope.item.connection_id:
@@ -212,10 +226,11 @@ class WorkspaceService:
                     e.account in (select unnest(?)) or e.wallet in (select unnest(?))
                     or json_extract_string(r.payload_json, '$.account') in (select unnest(?))
                     or json_extract_string(r.payload_json, '$.wallet_address') in (select unnest(?))
-                    or json_extract_string(r.payload_json, '$.history_source_ref') in (select unnest(?)))
+                    or json_extract_string(r.payload_json, '$.history_source_ref') in (select unnest(?))
+                    or (b.source='bitget' and b.connection_id in (select unnest(?))))
                 from raw_import_batches b left join raw_objects r on r.batch_id=b.batch_id
                 left join canonical_events e on e.raw_object_id=r.raw_object_id group by b.source
-                """, [list(exact_accounts)] * 4 + [exact_refs],
+                """, [list(exact_accounts)] * 4 + [exact_refs, bitget_connection_ids],
             ).fetchall()
             fully_scoped = {source for source, total, matched in raw_coverage if total and total == matched}
             redundant = []
@@ -262,8 +277,9 @@ class WorkspaceService:
                             where b.source=? and (e.account=? or e.wallet=?
                                 or json_extract_string(r.payload_json, '$.account')=?
                                 or json_extract_string(r.payload_json, '$.wallet_address')=?
-                                or json_extract_string(r.payload_json, '$.history_source_ref')=?)
-                            """, [source, account, account, account, account, scope.item.ref],
+                                or json_extract_string(r.payload_json, '$.history_source_ref')=?
+                                or (b.source='bitget' and b.connection_id=?))
+                            """, [source, account, account, account, account, scope.item.ref, scope.item.connection_id],
                         ).fetchone()[0]
                         scope.item.imports_count += scoped_count
                 if source in fully_scoped:

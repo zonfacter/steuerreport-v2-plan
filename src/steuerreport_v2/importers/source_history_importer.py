@@ -89,8 +89,16 @@ def import_records(store: DuckDbStore, target: HistoryTarget, records: list[Hist
             if not record.rows:
                 rows.append({**metadata, "history_evidence_only": "1", "quantity": "0", "account": target.account})
         content_hash = "sha256:" + hashlib.sha256(canonical_json(rows).encode()).hexdigest()
+        # This adapter only fetches the Spot fills and Spot wallet endpoints.
+        # Keep the older dedup identity and raw source proof, while assigning
+        # new confirmed Bitget API rows to the same Spot account as files.
+        import_context = (
+            {"context_version": "1", "export_timezone": "UTC", "timezone_basis": "source_explicit_utc",
+             "product_scope": "spot"}
+            if source == "bitget" and target.provider == "bitget" and target.connection_id else None
+        )
         batches.append(CsvRawImporter(store).import_rows(
             source=source, filename=f"automatic-history-{job_id}-{source}.json",
-            file_hash=content_hash, rows=rows, connection_id=target.connection_id,
+            file_hash=content_hash, rows=rows, connection_id=target.connection_id, import_context=import_context,
         ))
     return batches

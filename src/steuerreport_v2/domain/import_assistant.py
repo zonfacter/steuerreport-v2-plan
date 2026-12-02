@@ -15,7 +15,7 @@ from steuerreport_v2.contracts.imports import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.connections import ConnectionError, ConnectionService
-from steuerreport_v2.domain.import_context import bitget_import_context
+from steuerreport_v2.domain.import_context import bind_bitget_account_context, bitget_import_context
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.tax import TaxService
@@ -89,6 +89,8 @@ class ImportAssistantService:
             import_mode=request.import_mode,
             connection_id=request.connection_id,
         )
+        if request.source == "bitget":
+            import_context = bind_bitget_account_context(connection_id, import_context)
         if request.import_mode != "file":
             linked_preflights = self._linked_preflights(request)
             return ImportAssistantPreview(
@@ -152,7 +154,9 @@ class ImportAssistantService:
             warnings.append(f"Dublette erkannt: {preview.duplicate_batch_id}")
             if (
                 request.source.strip().lower() == "bitget"
-                and preview.duplicate_batch_import_context != import_context
+                and not CsvRawImporter.same_bitget_import_context(
+                    preview.duplicate_batch_import_context or {}, import_context,
+                )
             ):
                 warnings.append(
                     "Der vorhandene Batch wurde mit anderem oder unbekanntem Importkontext angelegt. Er wird nicht als Import mit der aktuellen Auswahl wiederverwendet."
@@ -180,7 +184,8 @@ class ImportAssistantService:
                 )
             if request.bitget_product_scope:
                 warnings.append(
-                    "Produktscope anhand des Originalexports pruefen: Eine falsche Auswahl kann produktspezifische Plausibilitaetspruefungen umgehen. Der Scope ist kein Eigentums- oder Unterkontonachweis."
+                    "Der gewaehlte Produktscope fuehrt ein eigenes Buchungskonto je Verbindung. "
+                    "Bei Isolated Margin trennt zusaetzlich das Handelspaar. Bitte die Auswahl anhand des Originalexports pruefen."
                 )
             if context_error:
                 warnings.append(context_error)

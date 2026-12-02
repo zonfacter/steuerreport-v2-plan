@@ -17,7 +17,7 @@ from steuerreport_v2.contracts.installation import SolanaV1OwnershipScopeConfig
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.derivative_cash import BITGET_NEUTRAL_ACTIONS, bitget_financial_row
-from steuerreport_v2.domain.import_context import timezone_from_name
+from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
 from steuerreport_v2.importers.source_profiles import (
     SourceProfile,
     normalize_column_name,
@@ -118,6 +118,11 @@ class RawNormalizer:
             if batch.source in {"binance", "bitget"} and batch.connection_id is not None
             else None
         )
+        bitget_product_account = (
+            bitget_scoped_account(batch.connection_id, batch.import_context)
+            if batch.source == "bitget" else None
+        )
+        bound_account = bitget_product_account or bound_account
         skipped = 0
         event_rows: list[tuple[CanonicalEventCreate, dict[str, str | None]]] = []
         for raw in raw_objects:
@@ -134,6 +139,18 @@ class RawNormalizer:
                     bound_account=bound_account,
                 )
             if event is not None:
+                if bitget_product_account and event.event_type == "transfer" and event.tx_id:
+                    tx_hash = self._first_value(
+                        {self._normalize_key(key): value for key, value in row.items()},
+                        ["transaction hash(txid)", "txid", "tx_id"],
+                    )
+                    if not tx_hash:
+                        # Provider-local IDs can repeat in another connection. An
+                        # explicit chain hash still identifies both chain endpoints.
+                        event = event.model_copy(update={
+                            "source_ref": event.source_ref or event.tx_id,
+                            "tx_id": f"connection:{batch.connection_id}:bitget:transfer:{event.tx_id}",
+                        })
                 event_rows.append((event, row))
             else:
                 skipped += 1
