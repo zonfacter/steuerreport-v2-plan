@@ -6,9 +6,8 @@ from steuerreport_v2.paths import PROJECT_ROOT as SOFTWARE_ROOT
 import argparse
 import hashlib
 import json
-import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -39,7 +38,7 @@ IMPORT_FILENAME = "helium_solana_reward_rpc_evidence_2026-06-19_wbr.json"
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Importiert belegte Helium/Solana Reward-Evidence in V2 Raw-Objects."
+        description="Legacy-Import für Helium/Solana-Rewards. Datenbankläufe sind ohne verifizierten Snapshot und Restore deaktiviert."
     )
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--artifact", default=str(DEFAULT_ARTIFACT))
@@ -47,52 +46,19 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
 
-    db_path = Path(args.db)
-    artifact_path = Path(args.artifact)
-    rows = rows_from_artifact(artifact_path)
     result: dict[str, Any] = {
         "mode": "execute" if args.execute else "dry-run",
-        "db": str(db_path),
-        "artifact": str(artifact_path),
+        "db": str(args.db),
+        "artifact": str(args.artifact),
         "source": IMPORT_SOURCE,
         "filename": IMPORT_FILENAME,
-        "rows": len(rows),
         "target_changed": False,
+        "blocked_reason": "unsafe_database_snapshot_and_restore_unavailable",
+        "stage_attempted": False,
+        "restore_attempted": False,
     }
-    if not rows:
-        result["blocked_reason"] = "no_reward_rows"
-        print(json.dumps(result, indent=2, default=str))
-        return 2
-
-    stage_db = snapshot_database(db_path, "helium_solana_reward_evidence_stage")
-    result["stage_db"] = str(stage_db)
-    result["stage"] = apply_import(stage_db, rows=rows, fx_db=Path(args.fx_db))
-    if not result["stage"]["review"]["allow_export"]:
-        result["blocked_reason"] = "stage_review_not_export_ready"
-        print(json.dumps(result, indent=2, default=str))
-        return 2
-    if not args.execute:
-        print(json.dumps(result, indent=2, default=str))
-        return 0
-
-    backup = backup_database(db_path)
-    result["backup"] = str(backup)
-    try:
-        result["applied"] = apply_import(db_path, rows=rows, fx_db=Path(args.fx_db))
-    except Exception as exc:
-        shutil.copy2(backup, db_path)
-        result["blocked_reason"] = "live_exception_restored_from_backup"
-        result["error"] = repr(exc)
-        print(json.dumps(result, indent=2, default=str))
-        return 2
-    if not result["applied"]["review"]["allow_export"]:
-        shutil.copy2(backup, db_path)
-        result["blocked_reason"] = "live_review_not_export_ready_restored_from_backup"
-        print(json.dumps(result, indent=2, default=str))
-        return 2
-    result["target_changed"] = True
     print(json.dumps(result, indent=2, default=str))
-    return 0
+    return 2
 
 
 def rows_from_artifact(path: Path) -> list[dict[str, object]]:
@@ -268,22 +234,6 @@ def delete_existing_batches(store: DuckDbStore) -> list[str]:
     for batch_id in batch_ids:
         store.delete_import_batch(batch_id)
     return batch_ids
-
-
-def snapshot_database(db_path: Path, purpose: str) -> Path:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    target = PROJECT_ROOT / "var" / f"{db_path.stem}_{purpose}_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
-
-
-def backup_database(db_path: Path) -> Path:
-    backup_dir = db_path.parent / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    target = backup_dir / f"{db_path.stem}_before_helium_solana_reward_evidence_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
 
 
 if __name__ == "__main__":
