@@ -7,19 +7,25 @@ und Quellen mit dem Praefix `derived:event_quote` (ohne Beachtung von
 Gross-/Kleinschreibung und fuehrendem oder abschliessendem Whitespace). Ein
 vorheriger geeigneter Preis bleibt verwendbar, auch wenn er veraltet ist.
 
-Die Reihenfolge ist: juengster Preiszeitpunkt, hoechste gespeicherte
-Confidence, normalisierter Quellenname, Originalquellenname, Preis und
-Preis-ID. Diese reproduzierbare Gleichstandsregel ist keine fachliche
-Zertifizierung der Quelle oder der Confidence. Ableitungen mit anderen Praefixen
-werden durch dieses enge Teilpaket nicht neu klassifiziert.
+Die Auswahl betrachtet geeignete Kurse je Asset und Zeitstempel gemeinsam.
+Unterschiedliche EUR-Werte am jüngsten Zeitpunkt lassen die Position unbewertet.
+Bei übereinstimmenden Werten wird ein Eintrag nach gespeicherter Confidence,
+normalisiertem Quellennamen, Originalquellennamen und Preis-ID ausgewählt.
+Die Diagnose nennt Anzahl und Konfliktstatus am jüngsten und am vorherigen
+Zeitpunkt. Ein früherer Kurs für den Vergleich muss am unmittelbar vorherigen
+geeigneten Zeitpunkt liegen und eindeutig sein. Bei einem Konflikt dort
+entfallen Vergleichskurs und Deltas. Die Reihenfolge für übereinstimmende
+Preise dient der reproduzierbaren Darstellung ihrer Herkunft.
 
 ## Bewertungsabdeckung und Frische
 
 Der Snapshot behaelt `total_value_eur` als Summe bewerteter Positionen. Bei
-fehlenden Preisen fuer enthaltene Positionen ist sie nur ein Teilwert:
+fehlenden oder widersprüchlichen Preisen für enthaltene Positionen ist sie ein Teilwert.
 `valuation_coverage_status` ist `partial`, `total_value_semantics` erklaert
 die Summe, Positionen behalten `null` als Preis und Wert, und
 `missing_price_assets` nennt die Assets einschliesslich ausgeschlossener Konten.
+Position und Assetübersicht weisen widersprüchliche Kurse mit `price_conflict`
+aus. Das Dashboard zeigt den Teilwert und kennzeichnet betroffene Assets.
 Der Abdeckungsstatus bezieht sich nur auf enthaltene Positionen. Die Kontosummen
 weisen `unpriced_position_count` aus. `price_selection_diagnostics` zaehlt je
 enthaltenem oder ausgeschlossenem Snapshot-Asset Kandidaten und Ablehnungen;
@@ -67,10 +73,9 @@ belegt selbst `fresh` keine echte Anbieter-Kursfrische.
   Ledgerpreis ausblenden. Mengenbasis und dessen Methodik wurden hier nicht
   veraendert; die Diagnose erfasst nur tatsaechlich im Snapshot enthaltene
   Assets. Das bleibt eine eigenstaendige offene Aufgabe aus Issue 37.
-- Weder Kurszeit versus Abrufzeit noch FX-Alter, Quellenzuverlaessigkeit,
-  Contract-/Mint-Identitaet oder die Frontend-Anzeige sind hier repariert.
-  Ein vorhandener und nicht ausgeschlossener Preis ist daher nicht automatisch
-  ein frischer oder unabhaengig belegter Marktpreis.
+- Die Auswahl weist Kurszeit und Abrufzeit, FX-Alter, Quellenzuverlässigkeit
+  und Contract-/Mint-Identität weiterhin nicht unabhängig nach. Dafür gelten
+  die jeweiligen Nachweise und Prüfregeln des verwendeten Anbieters.
 - Die historischen API-Felder bleiben erhalten; die neuen Diagnose- und
   Vollstaendigkeitsfelder sind additive Vertragserweiterungen. Bestehende
   Clients muessen sie auswerten, um Teilwerte als solche darzustellen.

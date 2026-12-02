@@ -897,6 +897,7 @@ type Snapshot = {
   };
   portfolio?: {
     total_value_eur: string;
+    valuation_coverage_status?: "complete" | "partial" | "empty";
     missing_price_assets: string[];
     positions: Array<Record<string, unknown>>;
     asset_summary: Array<Record<string, unknown>>;
@@ -918,6 +919,7 @@ type Snapshot = {
   portfolioValuationAudit?: {
     generated_at: string;
     total_value_eur: string;
+    valuation_coverage_status?: "complete" | "partial" | "empty";
     previous_total_value_eur?: string | null;
     value_delta_eur?: string | null;
     rows: Array<Record<string, unknown>>;
@@ -9257,18 +9259,19 @@ function PortfolioCompositionPanel({
   const total = Number(portfolio?.total_value_eur ?? 0);
   const assetDisplayRows = assetRows.map((row) => {
     const value = Number(row.value_eur ?? 0);
+    const priceConflict = row.price_conflict === true;
     return {
       asset: row.asset,
       token: tokenDisplay(row),
       token_status: tokenMeta(row),
       quantity: row.quantity,
-      value_eur: row.value_eur,
-      share_pct: total === 0 ? "0" : ((value / total) * 100).toFixed(2),
+      value_eur: priceConflict ? null : row.value_eur,
+      share_pct: priceConflict ? null : total === 0 ? "0" : ((value / total) * 100).toFixed(2),
       accounts: row.accounts,
       price_sources: Array.isArray(row.price_sources) ? row.price_sources.join(", ") : row.price_sources,
       priced_at_latest: row.priced_at_latest,
       price_age_days: row.price_age_days,
-      price_status: row.price_status
+      price_status: priceConflict ? "Kurskonflikt" : row.price_status
     };
   });
   return (
@@ -9276,7 +9279,7 @@ function PortfolioCompositionPanel({
       <TablePanel
         title="Portfolio-Aufbau nach Asset"
         rows={assetDisplayRows}
-        footer={`Top ${assetDisplayRows.length} Assets von ${(portfolio?.asset_summary ?? []).length}. Summe: ${formatCurrency(portfolio?.total_value_eur)} EUR`}
+        footer={`Top ${assetDisplayRows.length} Assets von ${(portfolio?.asset_summary ?? []).length}. ${portfolio?.valuation_coverage_status === "partial" ? "Teilwert" : "Summe"}: ${formatCurrency(portfolio?.total_value_eur)} EUR`}
       />
       <TablePanel
         title="Portfolio-Aufbau nach Konto"
@@ -9383,7 +9386,7 @@ function PortfolioValuationAuditPanel({
   const rows = (report?.rows ?? []).slice(0, 18).map((row) => ({
     asset: row.asset,
     quantity: row.quantity,
-    wert_eur: row.current_value_eur,
+    wert_eur: row.current_price_eur == null ? null : row.current_value_eur,
     delta_eur: row.value_delta_eur ?? "-",
     aktueller_preis: row.current_price_eur,
     vorheriger_preis: row.previous_price_eur ?? "-",
@@ -9401,7 +9404,7 @@ function PortfolioValuationAuditPanel({
         <span>{report?.generated_at ? formatDateTime(report.generated_at) : "-"}</span>
       </div>
       <div className="portfolioSummaryStrip">
-        <Metric title="Aktueller Wert" value={`${formatCurrency(report?.total_value_eur)} EUR`} />
+        <Metric title={report?.valuation_coverage_status === "partial" ? "Aktueller Teilwert" : "Aktueller Wert"} value={`${formatCurrency(report?.total_value_eur)} EUR`} />
         <Metric title="Vorheriger Preisstand" value={report?.previous_total_value_eur === null || report?.previous_total_value_eur === undefined ? "-" : `${formatCurrency(report.previous_total_value_eur)} EUR`} />
         <Metric title="Wertdelta" value={report?.value_delta_eur === null || report?.value_delta_eur === undefined ? "-" : `${formatCurrency(report.value_delta_eur)} EUR`} />
         <Metric title="Assets" value={String(report?.rows?.length ?? 0)} />
