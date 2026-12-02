@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Gefuehrte Bitget-Importe ordnen neue Dateien dem gewaehlten Produktkonto
+  der Verbindung zu. Isolated Margin fuehrt das Handelspaar als eigenes Konto.
+  Eindeutige Financial-Handelsbeine werden gemeinsam gebucht. Fehlende oder
+  mehrdeutige Gegenbeine bleiben fachlich offen und die Originalzeilen belegbar.
+- Alte DuckDB-Wartungsskripte pruefen Offline-Kopien und Einzeldateiarchive.
+  Die frueheren automatischen Rueckkopien liefern im alten Schreibmodus einen
+  eindeutigen Fehlerstatus. Unterstuetzte lesende Vorschauen sind verfuegbar.
+
 ## 0.2.0rc42 - 2026-12-02 (Releasekandidat)
 
 - Wallet-FIFO ordnet belegte HNT-Tageslose nach dem ursprünglichen

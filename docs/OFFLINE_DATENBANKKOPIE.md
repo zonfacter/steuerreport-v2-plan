@@ -99,6 +99,21 @@ inzwischen von einem fremden Writer verwendbare Zieldatei wird nicht geloescht.
 Es gibt keine Behauptung einer gegen beliebige fremde Dateisystemoperationen
 koordinierten Online-Wiederherstellung.
 
+## Alte Import- und Wartungsskripte
+
+Skripte mit einem frueheren automatischen Dateitausch melden im alten
+Schreibmodus `unsafe_database_snapshot_and_restore_unavailable`, bevor sie
+das Ziel oeffnen. Die lesende Vorschau verwendet bei unterstuetzten Skripten
+eine read-only Transaktion oder eine gepruefte Offline-Kopie. Abgebrochene
+Laeufe werden als Fehler mit ihrem tatsaechlichen Zustand gemeldet.
+
+Sicherungen und Arbeitskopien weiterer alter Dateiimporte verwenden die
+gepruefte Offline-Kopie. Historische Einzeldateiarchive verifizieren den
+entpackten Datenbankinhalt. Ihr Manifest kennzeichnet die Sicherung als
+`database_only`. Eine Wiederherstellungsprobe braucht ein neues Ziel und den
+unabhaengig aufbewahrten Hash. Das Verfahren fuer den vollstaendigen
+Anwendungszustand steht in [Docker-Sicherung und Restore](DOCKER_BACKUP_RESTORE.md).
+
 ## Was fehlt fuer ein vollstaendiges Anwendungsrestore?
 
 `private_profile.json`, Vault-Schluessel, Connector-Token, Originalimporte,
@@ -106,8 +121,7 @@ Preisbelege und archivierte Pakete liegen teilweise ausserhalb der Datenbank.
 Sie werden hier **nicht** gesichert. Ein funktionsfaehiges Anwendungsrestore
 benoetigt weiterhin ein vollstaendiges gebundenes Volume-/Dateiarchiv, passende
 Software-/Schemaidentitaet, einen isolierten Start und pruefbaren Rueckweg.
-Weder die beiden gesperrten Legacy-CLIs noch ein positives `database_only`
-duerfen diesen Nachweis ersetzen. Keine automatische produktive Umschaltung.
+Dieser Nachweis umfasst auch den Zustand ausserhalb der Datenbankdatei.
 
 Technische Grundlage, geprueft am 15.11.2026 fuer die verwendete DuckDB-1.5-Linie:
 [read-only Zugriff und Dateisperren](https://duckdb.org/docs/1.5/connect/concurrency),
