@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -17,6 +16,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore  # noqa: E402
+from steuerreport_v2.db.offline_snapshot import clone_offline_database  # noqa: E402
 from steuerreport_v2.domain.tax import TaxService  # noqa: E402
 from steuerreport_v2.domain.valuation import PriceQualityService  # noqa: E402
 
@@ -46,8 +46,8 @@ def main() -> None:
         tmp_dir = Path(tmp)
         baseline_db = tmp_dir / f"baseline_{db_path.name}"
         patched_db = tmp_dir / f"patched_{db_path.name}"
-        shutil.copy2(db_path, baseline_db)
-        shutil.copy2(db_path, patched_db)
+        clone_offline_database(db_path, baseline_db)
+        clone_offline_database(baseline_db, patched_db)
 
         baseline = rebuild_and_totals(baseline_db, year=args.year, stable_asset=args.asset)
         replacement_plan = replacement_rows(patched_db, asset=args.asset, year=args.year, source=args.source)

@@ -5,7 +5,6 @@ from steuerreport_v2.paths import configured_import_path
 
 import argparse
 import json
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -22,6 +21,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from steuerreport_v2.contracts.prices import PricePointCreate  # noqa: E402
 from steuerreport_v2.db.duckdb_store import DuckDbStore  # noqa: E402
+from steuerreport_v2.db.offline_snapshot import clone_offline_database  # noqa: E402
 from steuerreport_v2.domain.tax import TaxService  # noqa: E402
 from steuerreport_v2.domain.valuation import PriceQualityService  # noqa: E402
 
@@ -238,8 +238,8 @@ def simulate_tax_impact(*, db_path: Path, anchor_plan: list[dict[str, Any]]) -> 
         for (asset, year, source), anchors in sorted(grouped.items()):
             baseline_db = tmp_dir / f"baseline_{asset}_{year}_{db_path.name}"
             patched_db = tmp_dir / f"patched_{asset}_{year}_{db_path.name}"
-            shutil.copy2(db_path, baseline_db)
-            shutil.copy2(db_path, patched_db)
+            clone_offline_database(db_path, baseline_db)
+            clone_offline_database(baseline_db, patched_db)
 
             baseline = rebuild_and_totals(baseline_db, year=year, stable_asset=asset)
             inserted_anchors = insert_anchor_price_points(patched_db, anchors)

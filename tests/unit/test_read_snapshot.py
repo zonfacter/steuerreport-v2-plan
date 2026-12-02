@@ -120,3 +120,19 @@ def test_initialized_snapshot_is_read_only_without_directory_or_schema_work(tmp_
     assert len(store.list_price_points()) == 1
     with pytest.raises(RuntimeError, match="read_snapshot_closed"):
         snapshot.list_price_points()
+
+
+def test_existing_snapshot_does_not_upgrade_or_write_legacy_schema(tmp_path, monkeypatch):
+    db = tmp_path / "legacy.duckdb"
+    with duckdb.connect(str(db)) as con:
+        con.execute("create table legacy(value integer)")
+        con.execute("insert into legacy values (42)")
+
+    original = db.read_bytes()
+    store = DuckDbStore(db)
+    monkeypatch.setattr(store, "ensure_schema", lambda *_: pytest.fail("Unexpected schema initialization"))
+    with store.read_existing_snapshot() as snapshot, snapshot.connect() as con:
+        assert con.execute("select value from legacy").fetchall() == [(42,)]
+        with pytest.raises((duckdb.TransactionException, duckdb.InvalidInputException), match="read.only"):
+            con.execute("delete from legacy")
+    assert db.read_bytes() == original

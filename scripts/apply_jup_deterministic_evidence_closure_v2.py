@@ -8,20 +8,14 @@ from steuerreport_v2.private_settings import private_value
 import argparse
 from datetime import datetime, timezone
 from decimal import Decimal
-import hashlib
 import json
 from pathlib import Path
-import shutil
-import subprocess
-import sys
 from typing import Any
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
-from steuerreport_v2.domain.external_price_backfill import ExternalPriceBackfillService
-from steuerreport_v2.domain.pipeline import PipelineService
+from steuerreport_v2.db.offline_snapshot import blocked_legacy_database_operation
 from steuerreport_v2.domain.portfolio import PortfolioService
 from steuerreport_v2.domain.review import ReviewService
-from steuerreport_v2.domain.source_registry import SourceRegistryService
 from steuerreport_v2.domain.tax_time import reporting_year_sql
 
 
@@ -98,29 +92,6 @@ def _decimal(value: object) -> Decimal:
         return Decimal("0")
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(16 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def _run_json(command: list[str]) -> dict[str, Any]:
-    completed = subprocess.run(
-        command,
-        cwd=str(PROJECT_ROOT),
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    payload = json.loads(completed.stdout)
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"command did not return a JSON object: {command[1]}")
-    return payload
-
-
 def _wallet_balances(
     con: Any,
     wallet: str,
@@ -140,106 +111,106 @@ def _wallet_balances(
 
 
 def _state(db_path: Path, *, include_portfolio: bool = False) -> dict[str, Any]:
-    store = DuckDbStore(db_path)
-    with store.connect() as con:
-        counts = {
-            table: int(con.execute(f"select count(*) from {table}").fetchone()[0])
-            for table in EXPECTED_COUNTS
-        }
-        tax_rows = con.execute(
-            f"""
-            select {reporting_year_sql('disposed_at')}, count(*), coalesce(sum(gain_loss_eur), 0)
-            from tax_lines
-            where {reporting_year_sql('disposed_at')} between 2021 and 2026
-            group by 1 order by 1
-            """
-        ).fetchall()
-        unmatched = int(con.execute("select count(*) from tax_unmatched_disposals").fetchone()[0])
-        zero_proceeds = int(
-            con.execute(
-                "select count(*) from tax_lines where disposal_proceeds_eur is null or disposal_proceeds_eur <= 0"
-            ).fetchone()[0]
-        )
-        unknown_spcxx = int(
-            con.execute(
-                """
-                select count(*) from canonical_events
-                where upper(asset) in ('XS3OZW...QPH8', 'XS3OZWBHVQIS4NYCF4YKWMEIA2EC84WSIVRCYCTQPH8')
-                   or upper(coalesce(quote_asset, '')) in (
-                       'XS3OZW...QPH8', 'XS3OZWBHVQIS4NYCF4YKWMEIA2EC84WSIVRCYCTQPH8'
-                   )
-                """
-            ).fetchone()[0]
-        )
-        spcxx_rows = con.execute(
-            """
-            select event_type, asset, quantity, quote_asset, quote_quantity, tx_id
-            from canonical_events
-            where asset = 'SPCXX' or quote_asset = 'SPCXX'
-            order by event_time, event_id
-            """
-        ).fetchall()
-        exact_price_points = int(
-            con.execute(
-                "select count(*) from price_ledger where source like 'binance_public_klines:%'"
-            ).fetchone()[0]
-        )
-        current_spcxx_prices = int(
-            con.execute(
-                """
-                select count(*) from price_ledger
-                where asset = 'SPCXX' and source = 'coingecko:simple-price:eur'
-                """
-            ).fetchone()[0]
-        )
-        main_balances = _wallet_balances(con, MAIN_WALLET, set(EXPECTED_MAIN_BALANCES))
-        jup_balances = _wallet_balances(con, JUP_WALLET, set(EXPECTED_JUP_BALANCES))
-    gate = ReviewService(store).gate()
-    result: dict[str, Any] = {
-        "counts": counts,
-        "tax_years": [
-            {"year": int(year), "tax_lines": int(count), "gain_loss_eur": str(gain)}
-            for year, count, gain in tax_rows
-        ],
-        "main_wallet_balances": main_balances,
-        "jup_wallet_balances": jup_balances,
-        "unmatched_disposals": unmatched,
-        "zero_or_missing_proceeds": zero_proceeds,
-        "unknown_spcxx_events": unknown_spcxx,
-        "spcxx_events": [
-            {
-                "event_type": str(event_type),
-                "asset": str(asset),
-                "quantity": str(quantity),
-                "quote_asset": str(quote_asset) if quote_asset is not None else None,
-                "quote_quantity": str(quote_quantity) if quote_quantity is not None else None,
-                "tx_id": str(tx_id) if tx_id is not None else None,
+    with DuckDbStore(db_path).read_existing_snapshot() as store:
+        with store.connect() as con:
+            counts = {
+                table: int(con.execute(f"select count(*) from {table}").fetchone()[0])
+                for table in EXPECTED_COUNTS
             }
-            for event_type, asset, quantity, quote_asset, quote_quantity, tx_id in spcxx_rows
-        ],
-        "binance_exact_price_points": exact_price_points,
-        "current_spcxx_prices": current_spcxx_prices,
-        "review_gate": {
-            "allow_export": gate.allow_export,
-            "issues_open": gate.issues_open,
-        },
-    }
-    if include_portfolio:
-        portfolio = PortfolioService(store).snapshot()
-        result["portfolio"] = {
-            "total_value_eur": str(portfolio.total_value_eur),
-            "positions_count": len(portfolio.positions),
-            "spcxx_positions": [
-                {
-                    "account": position.account,
-                    "quantity": str(position.quantity),
-                    "value_eur": str(position.value_eur) if position.value_eur is not None else None,
-                }
-                for position in portfolio.positions
-                if position.asset == "SPCXX"
+            tax_rows = con.execute(
+                f"""
+                select {reporting_year_sql('disposed_at')}, count(*), coalesce(sum(gain_loss_eur), 0)
+                from tax_lines
+                where {reporting_year_sql('disposed_at')} between 2021 and 2026
+                group by 1 order by 1
+                """
+            ).fetchall()
+            unmatched = int(con.execute("select count(*) from tax_unmatched_disposals").fetchone()[0])
+            zero_proceeds = int(
+                con.execute(
+                    "select count(*) from tax_lines where disposal_proceeds_eur is null or disposal_proceeds_eur <= 0"
+                ).fetchone()[0]
+            )
+            unknown_spcxx = int(
+                con.execute(
+                    """
+                    select count(*) from canonical_events
+                    where upper(asset) in ('XS3OZW...QPH8', 'XS3OZWBHVQIS4NYCF4YKWMEIA2EC84WSIVRCYCTQPH8')
+                       or upper(coalesce(quote_asset, '')) in (
+                           'XS3OZW...QPH8', 'XS3OZWBHVQIS4NYCF4YKWMEIA2EC84WSIVRCYCTQPH8'
+                       )
+                    """
+                ).fetchone()[0]
+            )
+            spcxx_rows = con.execute(
+                """
+                select event_type, asset, quantity, quote_asset, quote_quantity, tx_id
+                from canonical_events
+                where asset = 'SPCXX' or quote_asset = 'SPCXX'
+                order by event_time, event_id
+                """
+            ).fetchall()
+            exact_price_points = int(
+                con.execute(
+                    "select count(*) from price_ledger where source like 'binance_public_klines:%'"
+                ).fetchone()[0]
+            )
+            current_spcxx_prices = int(
+                con.execute(
+                    """
+                    select count(*) from price_ledger
+                    where asset = 'SPCXX' and source = 'coingecko:simple-price:eur'
+                    """
+                ).fetchone()[0]
+            )
+            main_balances = _wallet_balances(con, MAIN_WALLET, set(EXPECTED_MAIN_BALANCES))
+            jup_balances = _wallet_balances(con, JUP_WALLET, set(EXPECTED_JUP_BALANCES))
+        gate = ReviewService(store).gate()
+        result: dict[str, Any] = {
+            "counts": counts,
+            "tax_years": [
+                {"year": int(year), "tax_lines": int(count), "gain_loss_eur": str(gain)}
+                for year, count, gain in tax_rows
             ],
+            "main_wallet_balances": main_balances,
+            "jup_wallet_balances": jup_balances,
+            "unmatched_disposals": unmatched,
+            "zero_or_missing_proceeds": zero_proceeds,
+            "unknown_spcxx_events": unknown_spcxx,
+            "spcxx_events": [
+                {
+                    "event_type": str(event_type),
+                    "asset": str(asset),
+                    "quantity": str(quantity),
+                    "quote_asset": str(quote_asset) if quote_asset is not None else None,
+                    "quote_quantity": str(quote_quantity) if quote_quantity is not None else None,
+                    "tx_id": str(tx_id) if tx_id is not None else None,
+                }
+                for event_type, asset, quantity, quote_asset, quote_quantity, tx_id in spcxx_rows
+            ],
+            "binance_exact_price_points": exact_price_points,
+            "current_spcxx_prices": current_spcxx_prices,
+            "review_gate": {
+                "allow_export": gate.allow_export,
+                "issues_open": gate.issues_open,
+            },
         }
-    return result
+        if include_portfolio:
+            portfolio = PortfolioService(store).snapshot()
+            result["portfolio"] = {
+                "total_value_eur": str(portfolio.total_value_eur),
+                "positions_count": len(portfolio.positions),
+                "spcxx_positions": [
+                    {
+                        "account": position.account,
+                        "quantity": str(position.quantity),
+                        "value_eur": str(position.value_eur) if position.value_eur is not None else None,
+                    }
+                    for position in portfolio.positions
+                    if position.asset == "SPCXX"
+                ],
+            }
+        return result
 
 
 def _quantity_mismatches(
@@ -362,16 +333,10 @@ def _assert_registry(report: dict[str, Any]) -> None:
             raise RuntimeError(f"source_registry_quantity_not_matched:{source_id}:{row}")
 
 
-def _compact_refresh(result: Any) -> dict[str, Any]:
-    return {
-        "fetched_at": result.fetched_at.isoformat(),
-        "connectors": result.connectors,
-        "imported_snapshots": result.imported_snapshots,
-        "connector_results": [row.model_dump(mode="json") for row in result.connector_results],
-    }
-
-
 def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if args.execute:
+        return blocked_legacy_database_operation(), 2
+
     db_path = Path(args.db).resolve()
     generated_at = datetime.now(timezone.utc)
     required = [
@@ -387,7 +352,8 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     missing = [str(path) for path in required if not path.exists()]
     report: dict[str, Any] = {
         "generated_at": generated_at.isoformat(),
-        "mode": "execute" if args.execute else "preview",
+        "mode": "preview",
+        "apply_available": False,
         "db": str(db_path),
         "required_files_missing": missing,
         "pre_state": _state(db_path) if db_path.exists() else None,
@@ -396,224 +362,19 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if missing:
         report["status"] = "blocked"
         return report, 2
-    if not args.execute:
-        report["status"] = "ready"
-        return report, 0
-
-    backup = Path(args.backup_dir) / (
-        f"steuerreport_v2_before_jup_deterministic_closure_{generated_at.strftime('%Y%m%dT%H%M%SZ')}.duckdb"
-    )
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(db_path, backup)
-    report.update(
-        {
-            "backup": str(backup),
-            "backup_size_bytes": backup.stat().st_size,
-            "backup_sha256": _sha256(backup),
-        }
-    )
-
-    current_price_started = False
-    try:
-        report["binance_price_evidence"] = _run_json(
-            [
-                sys.executable,
-                str(PRICE_IMPORT_SCRIPT),
-                "--db",
-                str(db_path),
-                "--package",
-                str(PRICE_PACKAGE),
-                "--apply",
-            ]
-        )
-        initial_pipeline = PipelineService(DuckDbStore(db_path)).rebuild_all()
-        if not initial_pipeline.allow_export or initial_pipeline.review_issues_open:
-            raise RuntimeError(
-                "initial_rebuild_gate_closed:"
-                f"allow_export={initial_pipeline.allow_export}:issues={initial_pipeline.review_issues_open}"
-            )
-        report["deterministic_initial_pipeline"] = initial_pipeline.model_dump(mode="json")
-
-        native_pre = _run_json(
-            [
-                sys.executable,
-                str(NATIVE_AUDIT_SCRIPT),
-                "--db",
-                str(db_path),
-                "--wallet",
-                JUP_WALLET,
-            ]
-        )
-        report["jup_native_pre_audit"] = native_pre
-        native_gaps = int(native_pre.get("canonical_missing_balance_change_count") or 0) + int(
-            native_pre.get("canonical_quantity_mismatch_count") or 0
-        )
-        if native_gaps:
-            audit_path = PROJECT_ROOT / str(native_pre["artifact_path"])
-            report["jup_native_backfill"] = _run_json(
-                [
-                    sys.executable,
-                    str(NATIVE_BACKFILL_SCRIPT),
-                    "--db",
-                    str(db_path),
-                    "--audit",
-                    str(audit_path),
-                    "--output-dir",
-                    str(PROJECT_ROOT / "var/jup_solana_native_evidence_backfills"),
-                    "--apply",
-                ]
-            )
-        else:
-            report["jup_native_backfill"] = {"status": "not_required", "target_changed": False}
-
-        current_price_started = True
-        current_price = ExternalPriceBackfillService(DuckDbStore(db_path)).run_current_portfolio(
-            config_path=str(PRICE_CONFIG),
-            provider="coingecko",
-            assets_filter=["SPCXX"],
-            max_requests=1,
-            timeout_seconds=30,
-            confidence=Decimal("0.95"),
-            dry_run=False,
-        )
-        report["spcxx_current_price"] = current_price.model_dump(mode="json")
-        if (current_price.failed or current_price.imported_prices != 1
-                or current_price.pipeline_status == "failed"
-                or current_price.result_journal_status != "recorded"):
-            raise RuntimeError(
-                f"spcxx_current_price_failed:imported={current_price.imported_prices}:failed={current_price.failed}"
-            )
-
-        final_pipeline = PipelineService(DuckDbStore(db_path)).rebuild_all()
-        if not final_pipeline.allow_export or final_pipeline.review_issues_open:
-            raise RuntimeError(
-                "final_rebuild_gate_closed:"
-                f"allow_export={final_pipeline.allow_export}:issues={final_pipeline.review_issues_open}"
-            )
-        report["final_pipeline"] = final_pipeline.model_dump(mode="json")
-        report["live_snapshot_refresh"] = _compact_refresh(
-            PortfolioService(DuckDbStore(db_path)).refresh_reconciliation_snapshots(
-                ["jup_wallet", "solana_wallet"]
-            )
-        )
-
-        native_final = _run_json(
-            [
-                sys.executable,
-                str(NATIVE_AUDIT_SCRIPT),
-                "--db",
-                str(db_path),
-                "--wallet",
-                JUP_WALLET,
-            ]
-        )
-        _assert_native_audit(native_final)
-        report["jup_native_final_audit"] = native_final
-        native_final_path = PROJECT_ROOT / str(native_final["artifact_path"])
-        token_command = [
-            sys.executable,
-            str(TOKEN_AUDIT_SCRIPT),
-            "--db",
-            str(db_path),
-            "--wallet",
-            JUP_WALLET,
-            "--wallet-audit",
-            str(native_final_path),
-        ]
-        for asset, mint in JUP_TOKEN_TARGETS.items():
-            token_command.extend(["--target", f"{asset}={mint}"])
-        token_summary = _run_json(token_command)
-        token_path = PROJECT_ROOT / str(token_summary["artifact_path"])
-        token_report = json.loads(token_path.read_text(encoding="utf-8"))
-        _assert_token_audit(token_report)
-        report["jup_token_final_audit"] = {
-            **token_summary,
-            "targets": [
-                {
-                    key: row.get(key)
-                    for key in (
-                        "asset",
-                        "mint",
-                        "current_quantity",
-                        "chain_net_delta",
-                        "chain_net_matches_current",
-                        "canonical_balance_effect_total",
-                        "canonical_vs_chain_delta",
-                    )
-                }
-                for row in token_report.get("targets", [])
-            ],
-        }
-
-        final_state = _state(db_path, include_portfolio=True)
-        _assert_final_state(final_state)
-        report["post_state"] = final_state
-        registry = SourceRegistryService(DuckDbStore(db_path)).run().model_dump(mode="json")
-        _assert_registry(registry)
-        report["source_registry"] = {
-            key: registry[key]
-            for key in (
-                "generated_at",
-                "registry_version",
-                "status",
-                "strict_ready",
-                "semantic_sha256",
-                "unregistered_observations_count",
-                "portfolio_policy_violations_count",
-                "quantity_blocker_entries_count",
-                "artifact_path",
-                "findings",
-                "next_actions",
-            )
-        }
-        report["source_registry"]["verified_entries"] = [
-            {
-                "source_id": row["source_id"],
-                "coverage_status": row["coverage_status"],
-                "quantity_gate_status": row["quantity_gate_status"],
-                "strict_ready": row["strict_ready"],
-                "current_value_delta_eur": row["current_value_delta_eur"],
-            }
-            for row in registry["entries"]
-            if row["source_id"] in {"solana-main-wallet", "jup-inheritance-wallet"}
-        ]
-        report["status"] = "applied"
-        report["target_changed"] = True
-        exit_code = 0
-    except Exception as exc:
-        if current_price_started:
-            report["status"] = "partial_or_unknown"
-            report["target_changed"] = None
-            report["error"] = "Aktueller Preisbackfill oder Folgeschritt unvollstaendig; Zustand vor Wiederholung pruefen."
-        else:
-            shutil.copy2(backup, db_path)
-            report["status"] = "rolled_back"
-            report["error"] = f"{type(exc).__name__}: {exc}"
-            report["restored_state"] = _state(db_path)
-        exit_code = 2
-
-    output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(report, indent=2, ensure_ascii=False)
-    versioned = output_dir / (
-        f"jup_deterministic_evidence_closure_{generated_at.strftime('%Y%m%dT%H%M%SZ')}.json"
-    )
-    latest = output_dir / "latest_jup_deterministic_evidence_closure.json"
-    versioned.write_text(content, encoding="utf-8")
-    latest.write_text(content, encoding="utf-8")
-    report["artifact_path"] = str(versioned.relative_to(PROJECT_ROOT))
-    report["latest_artifact_path"] = str(latest.relative_to(PROJECT_ROOT))
-    return report, exit_code
+    report["status"] = "ready"
+    return report, 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Rollback-safe JUP, SPCXX and deterministic price evidence rollout"
+        description="Lesende Vorschau für JUP-, SPCXX- und Kursbelege"
     )
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--backup-dir", default="/root/steuerreport_v2_backups")
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
-    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--execute", action="store_true",
+                        help="Historischer Schreibmodus. Ohne geprüften Restore gesperrt.")
     report, exit_code = run(parser.parse_args())
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return exit_code

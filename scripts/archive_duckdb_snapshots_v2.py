@@ -11,7 +11,9 @@ import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
+
+from steuerreport_v2.db.offline_snapshot import locked_offline_database_file, verify_locked_offline_file
 
 
 CHUNK_SIZE = 8 * 1024 * 1024
@@ -50,19 +52,26 @@ def _decoded_sha256(zstd: str, archive: Path) -> tuple[str, int]:
 
 
 def _archive_one(source: Path, zstd: str, level: int) -> dict[str, Any]:
-    source_stat = source.stat()
+    with locked_offline_database_file(source) as stream:
+        return _archive_locked(source, stream, zstd, level)
+
+
+def _archive_locked(source: Path, input_handle: BinaryIO, zstd: str, level: int) -> dict[str, Any]:
+    source_stat = os.fstat(input_handle.fileno())
     archive = source.with_name(source.name + ".zst")
     manifest = archive.with_name(archive.name + ".manifest.json")
     temporary_archive = archive.with_name(archive.name + f".tmp-{os.getpid()}")
-    if archive.exists() or manifest.exists():
+    if os.path.lexists(archive) or os.path.lexists(manifest):
         raise FileExistsError(
             f"Archive or manifest already exists for {source}; review it before retrying"
         )
 
     digest = hashlib.sha256()
     process: subprocess.Popen[bytes] | None = None
+    archive_owned = False
     try:
-        with source.open("rb") as input_handle, temporary_archive.open("xb") as output_handle:
+        with temporary_archive.open("xb") as output_handle:
+            archive_owned = True
             process = subprocess.Popen(
                 [zstd, "-q", f"-{level}", "-T0", "-c"],
                 stdin=subprocess.PIPE,
@@ -86,22 +95,15 @@ def _archive_one(source: Path, zstd: str, level: int) -> dict[str, Any]:
                 )
             output_handle.flush()
             os.fsync(output_handle.fileno())
-        source_stat_after = source.stat()
-        if (
-            source_stat.st_size != source_stat_after.st_size
-            or source_stat.st_mtime_ns != source_stat_after.st_mtime_ns
-        ):
-            raise RuntimeError(f"Source changed during archive creation: {source}")
-
-        os.replace(temporary_archive, archive)
-        _fsync_file(archive)
         source_sha256 = digest.hexdigest()
-        decoded_sha256, decoded_size = _decoded_sha256(zstd, archive)
+        verify_locked_offline_file(source, input_handle, source_sha256)
+        decoded_sha256, decoded_size = _decoded_sha256(zstd, temporary_archive)
         if decoded_sha256 != source_sha256 or decoded_size != source_stat.st_size:
             raise RuntimeError(f"Decoded archive does not match source: {source}")
 
         result = {
-            "status": "verified_and_source_removed",
+            "status": "verified_archive",
+            "scope": "database_only",
             "created_at_utc": datetime.now(UTC).isoformat(),
             "source_path": str(source),
             "source_size_bytes": source_stat.st_size,
@@ -109,27 +111,42 @@ def _archive_one(source: Path, zstd: str, level: int) -> dict[str, Any]:
             "source_mtime_ns": source_stat.st_mtime_ns,
             "source_mode": oct(source_stat.st_mode & 0o777),
             "archive_path": str(archive),
-            "archive_size_bytes": archive.stat().st_size,
-            "archive_sha256": _sha256(archive),
+            "archive_size_bytes": temporary_archive.stat().st_size,
+            "archive_sha256": _sha256(temporary_archive),
             "decoded_size_bytes": decoded_size,
             "decoded_sha256": decoded_sha256,
-            "bytes_saved": source_stat.st_size - archive.stat().st_size,
-            "restore_command": f"zstd -d --stdout {archive} > {source}",
+            "bytes_saved": source_stat.st_size - temporary_archive.stat().st_size,
+            "restore_guide": "docs/OFFLINE_DATENBANKKOPIE.md",
         }
         temporary_manifest = manifest.with_name(manifest.name + f".tmp-{os.getpid()}")
-        temporary_manifest.write_text(
-            json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-        _fsync_file(temporary_manifest)
-        os.replace(temporary_manifest, manifest)
-        source.unlink()
-        return result
+        with temporary_manifest.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+        try:
+            _fsync_file(temporary_manifest)
+            os.link(temporary_archive, archive)
+            os.link(temporary_manifest, manifest)
+            directory = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+                verify_locked_offline_file(source, input_handle, source_sha256)
+                source.unlink()
+                try:
+                    os.fsync(directory)
+                except OSError:
+                    raise RuntimeError("archive_publication_state_unknown") from None
+            finally:
+                os.close(directory)
+        finally:
+            temporary_manifest.unlink(missing_ok=True)
+        return {**result, "status": "verified_and_source_removed"}
     except Exception:
         if process is not None and process.poll() is None:
             process.kill()
             process.wait()
-        temporary_archive.unlink(missing_ok=True)
         raise
+    finally:
+        if archive_owned:
+            temporary_archive.unlink(missing_ok=True)
 
 
 def _candidates(root: Path, recursive: bool) -> list[Path]:

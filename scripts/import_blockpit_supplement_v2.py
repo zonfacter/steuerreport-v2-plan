@@ -7,13 +7,13 @@ import argparse
 import csv
 import hashlib
 import json
-import shutil
 import tempfile
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.db.offline_snapshot import clone_offline_database
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.parity import V1ParityService
 from steuerreport_v2.domain.review import ReviewService
@@ -166,22 +166,22 @@ def _row_time(row: dict[str, str]) -> datetime:
         return datetime.min
 
 
-def _backup_database(db_path: Path) -> Path | None:
+def _backup_database(db_path: Path, *, expected_sha256: str | None = None) -> tuple[Path, str] | None:
     if not db_path.exists():
         return None
     backup_dir = db_path.parent / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = backup_dir / f"{db_path.stem}_before_blockpit_supplement_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
+    result = clone_offline_database(db_path, target, expected_sha256=expected_sha256)
+    return target, result.target_sha256
 
 
-def _snapshot_database(db_path: Path, purpose: str) -> Path:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    target = Path(tempfile.gettempdir()) / f"{db_path.stem}_blockpit_{purpose}_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
+def _snapshot_database(db_path: Path, purpose: str) -> tuple[Path, str]:
+    work_dir = Path(tempfile.mkdtemp(prefix=f"steuerreport-blockpit-{purpose}-"))
+    target = work_dir / "stage.duckdb"
+    result = clone_offline_database(db_path, target)
+    return target, result.source_sha256
 
 
 def _review_snapshot(store: DuckDbStore) -> dict[str, object]:
@@ -220,11 +220,12 @@ def _apply_import(
     max_year: int | None,
     replace_source: bool,
     create_backup: bool,
+    expected_source_sha256: str | None = None,
 ) -> dict[str, object]:
+    backup = _backup_database(db_path, expected_sha256=expected_source_sha256) if create_backup else None
     store = DuckDbStore(db_path)
     before_review = _review_snapshot(store)
     before_parity = _parity_snapshot(store)
-    backup = _backup_database(db_path) if create_backup else None
     if replace_source:
         store.delete_import_batches_by_source(source)
     batch = CsvRawImporter(store).import_rows(
@@ -237,7 +238,9 @@ def _apply_import(
     after_review = _review_snapshot(store)
     after_parity = _parity_snapshot(store)
     return {
-        "backup": str(backup) if backup is not None else None,
+        "backup": str(backup[0]) if backup is not None else None,
+        "backup_sha256": backup[1] if backup is not None else None,
+        "backup_scope": "database_only" if backup is not None else None,
         "batch_id": batch.batch_id,
         "raw_objects": batch.raw_object_count,
         "pipeline": pipeline.model_dump(mode="json"),
@@ -317,7 +320,7 @@ def _matrix_result(
         class_rows = _filter_rows_by_class(rows, row_class)
         if not class_rows:
             continue
-        stage_path = _snapshot_database(db_path, row_class)
+        stage_path, _ = _snapshot_database(db_path, row_class)
         readiness = _readiness_result(stage_path, class_rows)
         preflight = _apply_import(
             db_path=stage_path,
@@ -488,7 +491,7 @@ def run(args: argparse.Namespace) -> int:
             for value in args.matrix_classes.split(",")
             if value.strip()
         ] or sorted(class_counts)
-        readiness_db_path = _snapshot_database(db_path, "readiness")
+        readiness_db_path, _ = _snapshot_database(db_path, "readiness")
         result["mode"] = "readiness-report"
         result["readiness_db"] = str(readiness_db_path)
         result["readiness"] = {
@@ -506,10 +509,9 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2))
         return 0
 
+    staged_source_sha = None
     if not args.force:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        stage_path = Path(tempfile.gettempdir()) / f"{db_path.stem}_blockpit_stage_{stamp}{db_path.suffix}"
-        shutil.copy2(db_path, stage_path)
+        stage_path, staged_source_sha = _snapshot_database(db_path, "import")
         preflight = _apply_import(
             db_path=stage_path,
             source=source,
@@ -539,6 +541,7 @@ def run(args: argparse.Namespace) -> int:
         max_year=args.max_year,
         replace_source=args.replace_source,
         create_backup=True,
+        expected_source_sha256=staged_source_sha,
     )
     result.update(applied)
     result["target_changed"] = True

@@ -119,6 +119,13 @@ class DuckDbStore:
         with self._connection_lock:
             if not self._schema_ready:
                 raise RuntimeError("database_store_not_initialized")
+            with self.read_existing_snapshot() as snapshot:
+                yield snapshot
+
+    @contextmanager
+    def read_existing_snapshot(self):
+        """Open an existing database read-only without initializing or migrating it."""
+        with self._connection_lock:
             with duckdb.connect(str(self.path), read_only=True) as con:
                 con.execute("SET TimeZone = 'UTC'")
                 con.execute("BEGIN TRANSACTION READ ONLY")
@@ -2149,3 +2156,5 @@ class _ReadSnapshotStore(DuckDbStore):
         if not self._active:
             raise RuntimeError("read_snapshot_closed")
         yield self
+
+    read_existing_snapshot = read_initialized_snapshot

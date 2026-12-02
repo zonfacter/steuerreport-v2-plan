@@ -8,7 +8,6 @@ import csv
 import io
 import json
 import os
-import shutil
 import urllib.error
 import urllib.request
 from steuerreport_v2.domain.external_http import managed_urlopen
@@ -18,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.db.offline_snapshot import clone_offline_database
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService
 
@@ -49,7 +49,7 @@ def main() -> int:
     reports_dir.mkdir(parents=True, exist_ok=True)
 
     work_db_path = out / "steuerreport_v2_readonly_snapshot.duckdb"
-    shutil.copy2(DB_PATH, work_db_path)
+    clone_offline_database(DB_PATH, work_db_path)
     store = DuckDbStore(work_db_path)
     methodology = TaxMethodologyService(store)
     wallet_fifo = WalletFifoPreviewService(store)

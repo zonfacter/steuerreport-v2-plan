@@ -6,13 +6,13 @@ from steuerreport_v2.paths import PROJECT_ROOT as SOFTWARE_ROOT
 import argparse
 import base64
 import json
-import shutil
 import tempfile
 from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.db.offline_snapshot import clone_offline_database
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.valuation import PriceCoverageService
@@ -30,10 +30,9 @@ DEFAULT_WALLET_MONTH = (
 
 
 def _copy_preview_db(db_path: Path) -> Path:
-    target = Path(tempfile.gettempdir()) / "steuerreport_v2_wallet_month_preview.duckdb"
-    if target.exists():
-        target.unlink()
-    shutil.copy2(db_path, target)
+    directory = Path(tempfile.mkdtemp(prefix="steuerreport-wallet-month-"))
+    target = directory / "preview.duckdb"
+    clone_offline_database(db_path, target)
     return target
 
 
