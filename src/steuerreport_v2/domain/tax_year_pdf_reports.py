@@ -68,10 +68,9 @@ class TaxYearPdfReportService:
             calculation_run_id = binding_before[1]
             tax_service = TaxService(self.store)
             tax_run = tax_service.latest_summary()
-            if not calculation_run_id or tax_run is None:
-                raise TaxYearPdfReportError("tax_calculation_run_missing")
-            if str(tax_run.run_id) != calculation_run_id:
+            if (str(tax_run.run_id) if tax_run is not None else None) != calculation_run_id:
                 raise TaxYearPdfReportError("tax_calculation_run_binding_mismatch")
+            has_fifo_run = tax_run is not None
 
             year_service = TaxYearService(self.store)
             filing_summary = year_service.filing_summary(year)
@@ -82,11 +81,14 @@ class TaxYearPdfReportService:
                 for line in tax_service.list_tax_lines()
                 if reporting_tax_year(line.disposed_at) == year
             ]
+            if not has_fifo_run and tax_lines:
+                raise TaxYearPdfReportError("tax_calculation_run_binding_mismatch")
             acquisition_event_by_lot = {
                 lot.lot_id: lot.source_event_id
                 for lot in tax_service.list_tax_lots()
             }
-            if len(tax_lines) != year_detail.tax_lines_count:
+            expected_tax_lines = year_detail.tax_lines_count + year_detail.tax_free_lines_count
+            if len(tax_lines) != expected_tax_lines:
                 raise TaxYearPdfReportError("tax_line_read_model_count_mismatch")
             if len({line.tax_line_id for line in tax_lines}) != len(tax_lines):
                 raise TaxYearPdfReportError("duplicate_tax_line_identity")
@@ -111,7 +113,21 @@ class TaxYearPdfReportService:
             )
 
             readiness = ExportService(self.store).readiness(
-                price_coverage=PriceCoverageService(self.store).report()
+                price_coverage=PriceCoverageService(self.store).report(),
+                year=year,
+            )
+            technical_status = pdf_technical_status(readiness)
+            summary = TaxYearPdfReportSummary(
+                taxable_private_disposals_eur=filing_summary.taxable_private_disposals_eur if has_fifo_run else None,
+                taxable_disposal_proceeds_eur=filing_summary.taxable_disposal_proceeds_eur if has_fifo_run else None,
+                acquisition_cost_eur=filing_summary.acquisition_cost_eur if has_fifo_run else None,
+                rewards_mining_staking_income_eur=(
+                    filing_summary.rewards_mining_staking_income_eur
+                    if has_fifo_run else income_report.reward_income_eur
+                ),
+                derivative_pnl_eur=filing_summary.derivative_pnl_eur if derivative_summary is not None else None,
+                tax_free_private_disposals_eur=filing_summary.tax_free_private_disposals_eur if has_fifo_run else None,
+                tax_free_lines_count=filing_summary.tax_free_lines_count if has_fifo_run else None,
             )
             created_at = datetime.now(timezone.utc)
             artifact_id = str(uuid4())
@@ -122,25 +138,13 @@ class TaxYearPdfReportService:
                 input_binding_sha256=binding_before[0],
                 created_at=created_at,
                 filing_summary=filing_summary,
+                summary=summary,
                 year_detail=year_detail,
                 income_report=income_report,
                 tax_lines=tax_lines,
                 acquisition_event_by_lot=acquisition_event_by_lot,
                 derivative_lines=derivative_lines,
-                technical_status=TaxYearPdfTechnicalStatus(
-                    status=(
-                        "technical_only"
-                        if readiness.technical_export_allowed
-                        else "blocked"
-                    ),
-                    technical_export_allowed=readiness.technical_export_allowed,
-                    review_issues_current_open=readiness.review_issues_current_open,
-                    review_issues_historical_open=readiness.review_issues_historical_open,
-                    review_blocking_issues_open=readiness.review_blocking_issues_open,
-                    parity_release_ready=readiness.parity_release_ready,
-                    parity_unresolved_groups=readiness.parity_unresolved_groups,
-                    parity_blocking_groups=readiness.parity_blocking_groups,
-                ),
+                technical_status=technical_status,
             )
             pdf_parts = split_pdf_by_page_count(pdf_bytes)
             binding_after = current_filing_binding(self.store)
@@ -169,15 +173,6 @@ class TaxYearPdfReportService:
                 file_payloads.append((filename, part_bytes))
 
             derivative_run = derivative_summary.run_id if derivative_summary else None
-            summary = TaxYearPdfReportSummary(
-                taxable_private_disposals_eur=filing_summary.taxable_private_disposals_eur,
-                taxable_disposal_proceeds_eur=filing_summary.taxable_disposal_proceeds_eur,
-                acquisition_cost_eur=filing_summary.acquisition_cost_eur,
-                rewards_mining_staking_income_eur=filing_summary.rewards_mining_staking_income_eur,
-                derivative_pnl_eur=filing_summary.derivative_pnl_eur,
-                tax_free_private_disposals_eur=filing_summary.tax_free_private_disposals_eur,
-                tax_free_lines_count=filing_summary.tax_free_lines_count,
-            )
             manifest_payload = {
                 "manifest_schema": REPORT_SCHEMA,
                 "artifact_id": artifact_id,
@@ -187,18 +182,18 @@ class TaxYearPdfReportService:
                 "final_filing_allowed": False,
                 "calculation_run_id": calculation_run_id,
                 "derivative_run_id": derivative_run,
-                "fifo_method": tax_run.fifo_method,
+                "fifo_method": tax_run.fifo_method if tax_run is not None else None,
                 "input_binding_sha256": binding_before[0],
-                "filing_summary_status": filing_summary.status_label,
-                "filing_summary_export_ready": filing_summary.export_ready,
+                "filing_summary_status": filing_summary.status_label if has_fifo_run else "Berechnung ausstehend",
+                "filing_summary_export_ready": has_fifo_run and filing_summary.export_ready,
                 "summary": summary.model_dump(mode="json"),
-                "technical_status": pdf_technical_status(readiness).model_dump(mode="json"),
+                "technical_status": technical_status.model_dump(mode="json"),
                 "tax_line_count": len(tax_lines),
                 "reward_asset_row_count": len(income_report.assets),
                 "reward_missing_value_count": income_report.missing_value_count,
                 "derivative_line_count": len(derivative_lines),
                 "derivative_missing_price_count": derivative_missing_price_count,
-                "unmatched_disposals": year_detail.unmatched_disposals,
+                "unmatched_disposals": year_detail.unmatched_disposals if has_fifo_run else None,
                 "missing_price_groups": year_detail.missing_price_groups,
                 "sections": [
                     "filing_summary",
@@ -261,7 +256,7 @@ class TaxYearPdfReportService:
                         artifact_id,
                         year,
                         created_at.replace(tzinfo=None),
-                        calculation_run_id,
+                        calculation_run_id or "",  # Legacy index column is not nullable. The manifest uses null.
                         binding_before[0],
                         manifest_sha256,
                         relative_path,
@@ -371,14 +366,15 @@ class TaxYearPdfReportService:
             manifest = TaxYearPdfReportManifest.model_validate(payload)
         except (TypeError, ValueError) as exc:
             raise TaxYearPdfReportError("tax_year_pdf_manifest_invalid") from exc
+        manifest_core = manifest.model_dump(mode="json", exclude={"manifest_sha256"})
+        if "warnings" not in payload["technical_status"]:
+            # Existing manifests were signed without the optional export warnings.
+            del manifest_core["technical_status"]["warnings"]
         if (
             manifest.artifact_id != row[0]
             or manifest.year != row[1]
             or manifest.manifest_sha256 != row[2]
-            or _manifest_sha256(
-                manifest.model_dump(mode="json", exclude={"manifest_sha256"})
-            )
-            != row[2]
+            or _manifest_sha256(manifest_core) != row[2]
         ):
             raise TaxYearPdfReportError("tax_year_pdf_manifest_integrity_failed")
         self._safe_archive_relative_path(row[3])
@@ -452,6 +448,7 @@ def pdf_technical_status(readiness) -> TaxYearPdfTechnicalStatus:
         parity_release_ready=readiness.parity_release_ready,
         parity_unresolved_groups=readiness.parity_unresolved_groups,
         parity_blocking_groups=readiness.parity_blocking_groups,
+        warnings=readiness.warnings,
     )
 
 
@@ -483,10 +480,11 @@ def _render_year_report_pdf(
     *,
     year: int,
     artifact_id: str,
-    calculation_run_id: str,
+    calculation_run_id: str | None,
     input_binding_sha256: str,
     created_at: datetime,
     filing_summary,
+    summary: TaxYearPdfReportSummary,
     year_detail,
     income_report,
     tax_lines,
@@ -526,6 +524,22 @@ def _render_year_report_pdf(
             textColor=colors.white,
         )
     )
+    run_label = calculation_run_id or "nicht berechnet"
+    status_label = filing_summary.status_label if calculation_run_id else "Berechnung ausstehend"
+    plain_summary = (
+        filing_summary.plain_language_summary
+        if calculation_run_id
+        else "Private Veräußerungsbeträge und FIFO-Zuordnungen sind nicht berechnet. "
+        "Vorhandene Einkünfte und Belege sind aufgeführt."
+    )
+    unavailable_topics = set()
+    if calculation_run_id is None:
+        unavailable_topics.update(("private_disposal", "tax_free"))
+    if summary.derivative_pnl_eur is None:
+        unavailable_topics.add("derivative")
+    filing_lines = [line for line in filing_summary.lines if line.topic not in unavailable_topics]
+    checklist = [item for item in filing_summary.checklist if item.source_topic not in unavailable_topics]
+
     story = [
         Paragraph(f"Steuerreport – Jahresbericht {year}", styles["Title"]),
         Paragraph(
@@ -535,38 +549,38 @@ def _render_year_report_pdf(
         ),
         Paragraph(
             f"Berichts-ID: {escape(artifact_id)}<br/>"
-            f"Berechnungslauf: {escape(calculation_run_id)}<br/>"
+            f"Berechnungslauf: {escape(run_label)}<br/>"
             f"Eingabebindung SHA-256: {escape(input_binding_sha256)}<br/>"
             f"Erstellt (UTC): {escape(created_at.isoformat())}<br/>"
-            f"Jahresstatus laut Filing-Read-Model: {escape(filing_summary.status_label)}",
+            f"Jahresstatus laut Filing-Read-Model: {escape(status_label)}",
             styles["TaxBody"],
         ),
         Spacer(1, 3 * mm),
         Paragraph("Jahreszusammenfassung", styles["Heading2"]),
-        Paragraph(escape(filing_summary.plain_language_summary), styles["TaxBody"]),
+        Paragraph(escape(plain_summary), styles["TaxBody"]),
     ]
     summary_rows = [
         ["Read-Model-Kennzahl", "Wert"],
-        ["Private Veräußerungen laut Filing-Read-Model", _decimal_text(filing_summary.taxable_private_disposals_eur) + " EUR"],
-        ["Veräußerungserlöse", _decimal_text(filing_summary.taxable_disposal_proceeds_eur) + " EUR"],
-        ["Anschaffungskosten", _decimal_text(filing_summary.acquisition_cost_eur) + " EUR"],
-        ["Rewards / Mining / Staking", _decimal_text(filing_summary.rewards_mining_staking_income_eur) + " EUR"],
-        ["Derivate-Ergebnis laut Jahres-Read-Model", _decimal_text(filing_summary.derivative_pnl_eur) + " EUR"],
-        ["Steuerfreie private Veräußerungen", _decimal_text(filing_summary.tax_free_private_disposals_eur) + " EUR"],
-        ["Steuerfreie FIFO-Zeilen", str(filing_summary.tax_free_lines_count)],
-        ["Offene Veräußerungszuordnungen", str(year_detail.unmatched_disposals)],
+        ["Private Veräußerungen laut Filing-Read-Model", _summary_eur(summary.taxable_private_disposals_eur)],
+        ["Veräußerungserlöse", _summary_eur(summary.taxable_disposal_proceeds_eur)],
+        ["Anschaffungskosten", _summary_eur(summary.acquisition_cost_eur)],
+        ["Rewards / Mining / Staking", _summary_eur(summary.rewards_mining_staking_income_eur)],
+        ["Derivate-Ergebnis laut Jahres-Read-Model", _summary_eur(summary.derivative_pnl_eur)],
+        ["Steuerfreie private Veräußerungen", _summary_eur(summary.tax_free_private_disposals_eur)],
+        ["Steuerfreie FIFO-Zeilen", _calculated_count(summary.tax_free_lines_count)],
+        ["Offene Veräußerungszuordnungen", _calculated_count(year_detail.unmatched_disposals if calculation_run_id else None)],
         ["Fehlende Preisgruppen", str(year_detail.missing_price_groups)],
         ["Reward-/Income-Events ohne Wert", str(income_report.missing_value_count)],
         ["Derivate-Zeilen ohne Preis", str(sum(1 for line in derivative_lines if line.price_source is None))],
     ]
     story.append(_summary_table(summary_rows, styles))
-    if filing_summary.lines:
+    if filing_lines:
         story.append(Spacer(1, 3 * mm))
         story.append(Paragraph("Vorhandene Filing-Zeilen", styles["Heading3"]))
         filing_rows = [[_para(value, styles, header=True) for value in (
             "Thema", "Betrag EUR", "Behandlung", "Deklarationsziel", "Hinweis"
         )]]
-        for item in filing_summary.lines:
+        for item in filing_lines:
             filing_rows.append(
                 [
                     _para(item.label, styles),
@@ -625,7 +639,11 @@ def _render_year_report_pdf(
             [78, 53, 30, 56, 61, 56, 56, 35, 72, 82, 82],
         )
         if tax_lines
-        else Paragraph("Keine FIFO-Veräußerungspositionen im Jahres-Read-Model.", styles["TaxBody"])
+        else Paragraph(
+            "Keine FIFO-Veräußerungspositionen im Jahres-Read-Model."
+            if calculation_run_id else "FIFO-Veräußerungspositionen sind noch nicht berechnet.",
+            styles["TaxBody"],
+        )
     )
 
     story.extend(
@@ -672,8 +690,7 @@ def _render_year_report_pdf(
     story.append(
         Paragraph(
             "Die Detailzeilen zeigen die vorhandenen Bewertungswerte; ein "
-            "positionsweiser Gewinn/Verlust wird hier nicht neu abgeleitet. "
-            "Der Jahresbetrag oben stammt unverändert aus dem Filing-Read-Model.",
+            "positionsweiser Gewinn/Verlust wird hier nicht neu abgeleitet.",
             styles["TaxBody"],
         )
     )
@@ -704,7 +721,7 @@ def _render_year_report_pdf(
     checklist_rows = [[_para(value, styles, header=True) for value in (
         "Nr.", "Kategorie", "Aufgabe", "Aktion", "Quelle", "Betrag EUR", "Erledigt, wenn"
     )]]
-    for item in filing_summary.checklist:
+    for item in checklist:
         checklist_rows.append(
             [
                 _para(str(item.order), styles),
@@ -718,7 +735,7 @@ def _render_year_report_pdf(
         )
     story.append(
         _long_table(checklist_rows, [24, 52, 130, 145, 68, 62, 175])
-        if filing_summary.checklist
+        if checklist
         else Paragraph("Keine Checklistenzeilen im Jahres-Read-Model.", styles["TaxBody"])
     )
     if filing_summary.review_decisions:
@@ -744,14 +761,14 @@ def _render_year_report_pdf(
             PageBreak(),
             Paragraph("Technischer Prüfstatus – getrennt vom Jahresergebnis", styles["Heading2"]),
             Paragraph(
-                "Dieser Abschnitt beschreibt ausschließlich technische Export-/Review-Gates. "
-                "Er ist weder eine Steuerberechnung noch eine steuerliche oder menschliche Freigabe.",
+                "Dieser Abschnitt dokumentiert die zum Export bekannten Prüfpunkte "
+                "und den Stand der Jahresprüfung.",
                 styles["TaxBody"],
             ),
         ]
     )
     status_rows = [
-        ["Technische Exportfreigabe", "Erlaubt" if technical_status.technical_export_allowed else "Blockiert"],
+        ["Ausgabe", "Vorschau mit Hinweisen" if technical_status.warnings else "Vorschau"],
         ["Finale Jahresfreigabe", "Nicht erteilt"],
         ["Aktuell offene Review-Hinweise", str(technical_status.review_issues_current_open)],
         ["Historisch offene Review-Hinweise", str(technical_status.review_issues_historical_open)],
@@ -761,6 +778,12 @@ def _render_year_report_pdf(
         ["Blockierende Paritätsgruppen", str(technical_status.parity_blocking_groups)],
     ]
     story.append(_summary_table([["Technischer Prüfpunkt", "Status"], *status_rows], styles))
+    if technical_status.warnings:
+        story.append(Paragraph("Hinweise zum Export", styles["Heading2"]))
+        story.extend(
+            Paragraph(escape(warning.message), styles["TaxBody"])
+            for warning in technical_status.warnings
+        )
     story.extend(
         [
             Spacer(1, 5 * mm),
@@ -795,7 +818,7 @@ def _render_year_report_pdf(
         bottomMargin=17 * mm,
         title=f"Steuerreport Jahresbericht {year} – Vorschau",
         author="Steuerreport V2",
-        subject=f"Jahresbezogene Vorschau; Lauf {calculation_run_id}; ID {artifact_id}",
+        subject=f"Jahresbezogene Vorschau; Lauf {run_label}; ID {artifact_id}",
     )
     document.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
     return output.getvalue()
@@ -848,6 +871,14 @@ def _decimal_text(value: Decimal | None) -> str:
     if value is None:
         return "–"
     return format(value, "f")
+
+
+def _summary_eur(value: Decimal | None) -> str:
+    return f"{_decimal_text(value)} EUR" if value is not None else "nicht berechnet"
+
+
+def _calculated_count(value: int | None) -> str:
+    return str(value) if value is not None else "nicht berechnet"
 
 
 def _manifest_sha256(payload: dict) -> str:

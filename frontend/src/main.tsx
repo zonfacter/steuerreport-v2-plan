@@ -20,6 +20,7 @@ import { SourceWorkspace } from "./workspace/SourceWorkspace";
 import { ActivityWorkspace } from "./workspace/Transactions";
 import { ReviewWorkspace } from "./workspace/ReviewWorkspace";
 import { YearWorkspace } from "./workspace/YearWorkspace";
+import { ExportConfirmation, exportWarningMessages } from "./workspace/ExportWarnings";
 import { PriceWorkspace } from "./workspace/PriceWorkspace";
 import { LotOriginDetails, LOT_CLASS_LABELS, LOT_LINEAGE_LABELS } from "./workspace/LotOriginDetails";
 import { navigateView, useViewState } from "./workspace/view-state";
@@ -3285,6 +3286,9 @@ function App() {
     || (active === "admin" && routeView.tab === "updates");
   const [navCollapsed, setNavCollapsed] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>({});
+  const [exportConfirmation, setExportConfirmation] = useState<{
+    title: string; warnings: string[]; run: () => void;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [pageLoading, setPageLoading] = useState(false);
   const [loaderStatuses, setLoaderStatuses] = useState<LoaderStatus[]>([]);
@@ -5096,10 +5100,11 @@ function App() {
     setLoading(true);
     setError(null);
     try {
-      await postApi("/api/v1/export/pdf", {
+      const result = await postApi<{ blocked?: boolean }>("/api/v1/export/pdf", {
         label,
         estimated_pages: Number.parseInt(estimatedPages, 10)
       });
+      if (result.blocked) throw new Error("Die PDF-Datei konnte vom Server nicht erzeugt werden.");
       setNotice("PDF-Exportpakete erzeugt");
       await refresh();
     } catch (caught) {
@@ -5503,7 +5508,33 @@ function App() {
   }
 
   function download(path: string) {
-    window.open(`${API_BASE}${path}`, "_blank", "noopener,noreferrer");
+    const open = () => window.open(`${API_BASE}${path}`, "_blank", "noopener,noreferrer");
+    if (/^\/api\/v1\/export\/(?:tax-years\/\d+\/)?evidence-package\.zip(?:\?|$)/.test(path)) {
+      const year = path.match(/\/tax-years\/(\d+)\//)?.[1];
+      confirmExport(year ? `Jahres-Belegpaket ${year}` : "Gesamt-Belegpaket exportieren", open, year ? Number(year) : undefined);
+    } else open();
+  }
+
+  function confirmExport(title: string, run: () => void, year?: number) {
+    const readiness = snapshot.exportReadiness;
+    const issues = snapshot.review?.issues.filter((issue) => year === undefined || issue.tax_year === year || (issue.tax_year == null && issue.is_current_scope !== false)) ?? [];
+    const readinessWarnings = Array.isArray(readiness?.warnings) ? readiness.warnings : [];
+    const reportWarnings = snapshot.reportCenter?.quality_warnings ?? [];
+    const reportYear = snapshot.reportCenter?.years?.find((item) => item.year === year);
+    const relevantWarnings = year === undefined ? readinessWarnings : readinessWarnings.filter((warning) =>
+      warning?.code === "parity_review_open" || warning?.code === "tax_calculation_missing");
+    const warnings = [
+      ...exportWarningMessages(relevantWarnings),
+      ...(year === undefined && readinessWarnings.length ? [] : exportWarningMessages(issues.map((issue) => ({ message: issue.message })))),
+      ...(year === undefined ? exportWarningMessages(reportWarnings.map((issue) => ({ message: issue.message, count: issue.count }))) : []),
+      ...(reportYear?.filing_status && reportYear.filing_status !== "ready" ? [String(reportYear.filing_status_label ?? "Die Prüfung für die Einreichung dieses Jahres ist offen.")] : []),
+    ];
+    if (!warnings.length && Number(readiness?.review_blocking_issues_open ?? 0) > 0) {
+      warnings.push(`${String(readiness?.review_blocking_issues_open)} offene fachliche Prüfpunkte.`);
+    }
+    if (!readiness && !snapshot.review) warnings.push("Der aktuelle Prüfstatus konnte noch nicht bestätigt werden.");
+    if (warnings.length) setExportConfirmation({ title, warnings, run });
+    else run();
   }
 
   useEffect(() => {
@@ -5665,8 +5696,8 @@ function App() {
           onAddStablecoinFxAnchorDecision={addStablecoinFxAnchorDecision}
           onApplyStablecoinFxAnchor={applyStablecoinFxAnchor}
           onDeletePricePoint={deletePricePoint}
-          onCreatePdfExport={createPdfExport}
-          onRunReportAction={runReportAction}
+          onCreatePdfExport={(label, pages) => confirmExport("PDF-Paket exportieren", () => void createPdfExport(label, pages))}
+          onRunReportAction={(path, label) => confirmExport(label, () => void runReportAction(path, label))}
           onDeleteExportPackage={deleteExportPackage}
           onRebuildPipeline={rebuildPipeline}
           onSeedDemo={seedDemo}
@@ -5725,6 +5756,11 @@ function App() {
           onJupiterTokenQueryChange={setJupiterTokenQuery}
         />}
       </section>
+      {exportConfirmation && <ExportConfirmation title={exportConfirmation.title} warnings={exportConfirmation.warnings}
+        onClose={() => setExportConfirmation(null)} onConfirm={() => {
+          setExportConfirmation(null);
+          exportConfirmation.run();
+        }} />}
     </main>
   );
 }
@@ -7747,29 +7783,23 @@ function CockpitDashboard({
   const dashboardTaxRow = taxProductRows.find((row) => row.year === dashboardTaxYear);
   const primaryTask = tasks[0];
   const hasLiveBlockers = (live?.blocker_count ?? 0) > 0 || live?.status === "blocked";
-  const hasWarnings = cockpitReady && (hasLiveBlockers || (live?.warning_count ?? 0) > 0 || tasks.length > 0);
-  const statusClass = !cockpitReady ? "loading" : !summary.export_allowed ? "blocked" : hasWarnings ? "warning" : "ok";
+  const hasWarnings = cockpitReady && (hasLiveBlockers || (live?.warning_count ?? 0) > 0 || tasks.length > 0 || summary.review?.status === "blocked");
+  const statusClass = !cockpitReady ? "loading" : hasWarnings ? "warning" : "ok";
   const filingHeadline = !cockpitReady
     ? "Cockpit-Daten werden geladen"
-    : !summary.export_allowed
-      ? "Export ist blockiert"
-      : hasWarnings
-        ? "Vorschau exportierbar, Prüfung offen"
-        : "Technische Vorschau verfügbar";
+    : hasWarnings ? "Export verfügbar · fachliche Prüfung offen" : "Berichte zum Export verfügbar";
   const filingDetail = !cockpitReady
     ? "Portfolio, Review-Gate und Quellenstatus werden getrennt geladen. Bereits fertige Bereiche erscheinen sofort."
-    : !summary.export_allowed
-      ? "Mindestens ein Review- oder Belegproblem verhindert aktuell einen sauberen Export."
-      : hasWarnings
-        ? "Keine finale Jahresfreigabe. Live-Abgleich, Quellen und fachliche Voraussetzungen prüfen."
-        : "Keine priorisierten technischen Aufgaben offen. Fachliche Jahresvoraussetzungen bleiben gesondert zu prüfen.";
+    : hasWarnings
+      ? "Offene Quellen-, Abgleich- und Prüfpunkte bleiben beim Export sichtbar."
+      : "Fachliche Jahresvoraussetzungen bleiben gesondert zu prüfen.";
   const nextStepLabel = !cockpitReady
     ? "Status wird ermittelt"
-    : primaryTask?.title ?? (summary.export_allowed ? "Steuerjahre pruefen" : "Review oeffnen");
+    : primaryTask?.title ?? (hasWarnings ? "Review oeffnen" : "Steuerjahre pruefen");
   const nextStepDetail = !cockpitReady
     ? "Die priorisierte Aktion erscheint nach dem Cockpit-Paket."
-    : primaryTask?.detail ?? (summary.export_allowed ? "Eingabehilfe und Jahrespakete kontrollieren." : "Blockierende Punkte bearbeiten.");
-  const nextStepTarget = primaryTask?.target ?? (summary?.export_allowed ? "tax" : "review");
+    : primaryTask?.detail ?? (hasWarnings ? "Offene Prüfpunkte bearbeiten." : "Eingabehilfe und Jahrespakete kontrollieren.");
+  const nextStepTarget = primaryTask?.target ?? (hasWarnings ? "review" : "tax");
   const coveragePct = formatPercent(priceCoverage?.coverage_pct ?? 0);
   const liveStatusText = live?.status === "ok" ? "belegt" : live?.status === "warning" ? "Warnung" : "offen";
   const evidenceStatusText = evidenceHealth?.status === "complete" ? "vollstaendig" : evidenceHealth?.status ?? "-";
@@ -8055,8 +8085,8 @@ function CockpitPriorityStrip({
       tone: taskTone,
       icon: taskTone === "ok" ? <Check size={18} /> : <AlertTriangle size={18} />,
       title: primaryTask?.title ?? "Keine priorisierte Aufgabe",
-      value: primaryTask?.count !== null && primaryTask?.count !== undefined ? String(primaryTask.count) : summary?.export_allowed ? "frei" : "offen",
-      detail: primaryTask?.detail ?? "Review-Gate ist frei; naechster Schritt ist Jahrespaket oder Export pruefen.",
+      value: primaryTask?.count !== null && primaryTask?.count !== undefined ? String(primaryTask.count) : summary?.review?.status === "ok" ? "geprüft" : "offen",
+      detail: primaryTask?.detail ?? "Jahrespaket und offene Prüfpunkte ansehen.",
       target: primaryTask?.target ?? "export"
     },
     {
@@ -8144,11 +8174,11 @@ function BlockpitWorkspaceOverview({
   const readinessReady = readiness !== undefined;
   const live = summary?.live_reconciliation;
   const priceCoverage = summary?.price_coverage;
-  const reviewTone = !cockpitReady ? "loading" : summary.export_allowed ? "ok" : "blocked";
   const liveTone = !cockpitReady ? "loading" : live?.status === "ok" ? "ok" : live?.status === "warning" ? "warning" : "blocked";
   const readinessToneValue = !readinessReady ? "loading" : readinessTone(readiness.overall_status);
   const sourceCount = sources.length;
   const openTasks = summary?.open_tasks ?? 0;
+  const reviewTone = !cockpitReady ? "loading" : openTasks > 0 || summary.review?.status === "blocked" ? "warning" : "ok";
   return (
     <section className="blockpitWorkspaceGrid" aria-label="Arbeitsbereiche">
       <button className={`workspaceCard ${liveTone}`} type="button" onClick={() => onNavigate("portfolio")}>
@@ -8187,7 +8217,7 @@ function BlockpitWorkspaceOverview({
           <span className={`statusPill ${readinessToneValue}`}>{readiness ? readinessLabel(readiness.overall_status) : "laedt"}</span>
         </div>
         <strong>Review & Export</strong>
-        <em>{cockpitReady ? summary.export_allowed ? "Vorschau möglich" : "blockiert" : "wird geladen"}</em>
+        <em>{cockpitReady ? reviewTone === "warning" ? "Export mit Hinweisen" : "Export verfügbar" : "wird geladen"}</em>
         <p>{summary?.review?.detail ?? "Review-Gate wird geladen"}{cockpitReady ? ` · ${openTasks} Aufgabe(n)` : ""}</p>
       </button>
 
@@ -8403,7 +8433,7 @@ function CockpitFilingJourney({
   const evidenceCheck = checkByKey.get("evidence_package");
   const liveCheck = checkByKey.get("portfolio_live");
   const live = summary?.live_reconciliation;
-  const reviewStatus = reviewCheck?.status ?? (summary?.export_allowed ? "ok" : "blocked");
+  const reviewStatus = reviewCheck?.status ?? (summary?.review?.status === "ok" ? "ok" : "warning");
   const pipelineReady = (summary?.pipeline?.import_batches ?? 0) > 0 && Boolean(summary?.pipeline?.last_canonical_event_at);
   const steps = [
     {
@@ -8996,7 +9026,7 @@ function DashboardPortfolioStatus({
         <div className="panelToolbar">
           <strong>Bestandsabgleich</strong>
           <span className={`statusPill ${review?.allow_export ? "ok" : "blocked"}`}>
-            {review?.allow_export ? "Review frei" : "Review blockiert"}
+            {review?.allow_export ? "Review abgeschlossen" : "Fachliche Prüfung offen"}
           </span>
         </div>
         <div className="statusRows">
@@ -9914,7 +9944,7 @@ function ReviewPanel({
           </select>
         </div>
         <div className="reviewSummary">
-          <Metric title="Review-Gate" value={review?.allow_export ? "frei" : "blockiert"} />
+          <Metric title="Fachliche Prüfung" value={review?.allow_export ? "abgeschlossen" : "offen"} />
           <Metric title="Aktuell offen" value={String(review?.issues_current_open ?? review?.issues_open ?? 0)} />
           <Metric title="Historisch" value={String(review?.issues_historical_open ?? 0)} />
           <Metric title="Gesamt sichtbar" value={String(review?.issues_open_total ?? review?.issues_open ?? 0)} />
@@ -12742,7 +12772,7 @@ function ParityBlockerFocus({
 }
 
 function ReportFilingWorkflow({
-  exportAllowed,
+  filingWarnings,
   activeYearsCount,
   readyYearsCount,
   reviewYearsCount,
@@ -12757,7 +12787,7 @@ function ReportFilingWorkflow({
   onRunReportAction,
   onExportViewModeChange
 }: {
-  exportAllowed: boolean;
+  filingWarnings: boolean;
   activeYearsCount: number;
   readyYearsCount: number;
   reviewYearsCount: number;
@@ -12772,23 +12802,19 @@ function ReportFilingWorkflow({
   onRunReportAction: (path: string, label: string) => void;
   onExportViewModeChange: (mode: ExportViewMode) => void;
 }) {
-  const gateTone = exportAllowed ? "ok" : "blocked";
+  const gateTone = filingWarnings ? "warning" : "ok";
   const evidenceTone = reportEvidenceTone(evidenceStatus);
-  const blockedReason = !exportAllowed && !parityReleaseReady && parityBlockingGroups > 0
-    ? "Parity klaeren"
-    : !exportAllowed
-      ? "Export-Gate klaeren"
-      : "Einreichung technisch freigegeben";
+  const filingLabel = filingWarnings ? "Offene Punkte zur Abgabe prüfen" : "Jahresstand zur Abgabe prüfen";
   return (
     <section className="reportWorkflow">
       <div className="reportWorkflowHeader">
         <div>
           <span className="heroKicker">Abgabe-Fahrplan</span>
-          <h3>{blockedReason}</h3>
+          <h3>{filingLabel}</h3>
           <p>Der Bereich trennt Steuererklaerungswerte, Jahresbelege, Vorjahres-/Review-Aufgaben und technische Exporte.</p>
         </div>
         <div className="reportWorkflowBadges">
-          <span className={`statusPill ${gateTone}`}>{exportAllowed ? "Export frei" : "Export blockiert"}</span>
+          <span className={`statusPill ${gateTone}`}>{filingWarnings ? "Export mit Hinweisen" : "Export verfügbar"}</span>
           <span className={`statusPill ${evidenceTone}`}>Belege {evidenceStatus}</span>
         </div>
       </div>
@@ -12799,8 +12825,8 @@ function ReportFilingWorkflow({
             <strong>1. Steuererklaerung</strong>
           </div>
           <p>
-            {readyYearsCount} von {activeYearsCount} aktiven Jahr(en) sind ohne Export-Blocker markiert.
-            {!parityReleaseReady && parityBlockingGroups > 0 ? ` V1/V2-Parity blockiert noch ${parityBlockingGroups} Gruppe(n).` : ""}
+            {readyYearsCount} von {activeYearsCount} aktiven Steuerjahren erfüllen die fachlichen Voraussetzungen.
+            {!parityReleaseReady && parityBlockingGroups > 0 ? ` Im Referenzabgleich sind ${parityBlockingGroups} Abweichungsgruppen offen.` : ""}
           </p>
           <div className="reportWorkflowMetrics">
             <Metric title="Aktive Jahre" value={String(activeYearsCount)} />
@@ -12890,16 +12916,14 @@ function ReportCenterPanel({
   onAddParityDecision: (scope: string, decisionStatus: string) => void;
   onDownload: (path: string) => void;
 }) {
-  const [label, setLabel] = useState("steuerreport-v2-final");
+  const [label, setLabel] = useState("steuerreport-v2");
   const [estimatedPages, setEstimatedPages] = useState("80");
   const years = center?.years ?? [];
   const artifacts = center?.artifacts ?? [];
   const warnings = center?.quality_warnings ?? [];
   const csvExports = center?.csv_exports ?? [];
-  const pdfAction = (center?.actions ?? []).find((action) => action.action_id === "create-pdf");
   const auditAction = (center?.actions ?? []).find((action) => action.action_id === "create-audit-json");
   const elsterAction = (center?.actions ?? []).find((action) => action.action_id === "create-elster-prep");
-  const exportAllowed = center?.export_allowed ?? Boolean(readiness?.allow_export);
   const manifestFiles = evidenceManifest?.files ?? [];
   const requiredManifestFiles = manifestFiles.filter((file) => file.required);
   const optionalManifestFiles = manifestFiles.filter((file) => !file.required);
@@ -12916,26 +12940,25 @@ function ReportCenterPanel({
   const reviewGateBlockingIssues = Number(readiness?.review_blocking_issues_open ?? 0);
   const parityBlockingGroups = Number(readiness?.parity_blocking_groups ?? 0);
   const parityReleaseReady = readiness?.parity_release_ready === true;
+  const filingWarnings = reviewGateBlockingIssues > 0 || parityBlockingGroups > 0 || warnings.length > 0 || reportReviewYears.length > 0;
   const gateStatuses: GateStatusItem[] = [
     {
-      label: "Review-Gate",
-      status: reviewGateBlockingIssues === 0 ? "frei" : "blockiert",
-      tone: reviewGateBlockingIssues === 0 ? "ok" : "blocked",
-      detail: `${reviewGateOpenIssues} offene Review-Issue(s), davon ${reviewGateBlockingIssues} blockierend. Das ist die fachliche Datenpruefung.`
+      label: "Fachliche Prüfung",
+      status: reviewGateBlockingIssues === 0 ? "ohne Abgabehindernis" : "offen",
+      tone: reviewGateBlockingIssues === 0 ? "ok" : "warning",
+      detail: `${reviewGateOpenIssues} offene Prüfpunkte, davon ${reviewGateBlockingIssues} für die Abgabe relevant.`
     },
     {
       label: "Referenzabgleich",
-      status: parityReleaseReady ? "releasebereit" : "blockiert",
-      tone: parityReleaseReady ? "ok" : "blocked",
+      status: parityReleaseReady ? "abgeglichen" : "offen",
+      tone: parityReleaseReady ? "ok" : "warning",
       detail: `${parityBlockingGroups} offene Abweichung(en) zu hinterlegten Referenzwerten.`
     },
     {
-      label: "Export-Readiness",
-      status: exportAllowed ? "freigegeben" : "blockiert",
-      tone: exportAllowed ? "ok" : "blocked",
-      detail: exportAllowed
-        ? "Fachpruefung und Referenzabgleich sind freigegeben."
-        : "Fachpruefung oder Referenzabgleich sind noch nicht abgeschlossen."
+      label: "Export",
+      status: filingWarnings ? "mit Hinweisen" : "verfügbar",
+      tone: filingWarnings ? "warning" : "ok",
+      detail: "Berichte können heruntergeladen werden. Die fachliche Abgabefreigabe wird gesondert ausgewiesen."
     },
     {
       label: "Belege",
@@ -12961,10 +12984,10 @@ function ReportCenterPanel({
 
   return (
     <Stack>
-      <section className={`reportHero ${exportAllowed ? "ok" : "blocked"}`}>
+      <section className={`reportHero ${filingWarnings ? "warning" : "ok"}`}>
         <div>
           <span className="heroKicker">Report-Center</span>
-          <h2>{exportAllowed ? "Vorschau technisch erzeugbar" : center || readiness ? "Export blockiert" : "Exportvoraussetzungen werden geprüft"}</h2>
+          <h2>{filingWarnings ? "Berichte mit Prüfhinweisen exportieren" : "Berichte exportieren"}</h2>
           <p>{center?.methodology ?? "Reportstatus wird geladen."}</p>
         </div>
         <div className="reportHeroStats">
@@ -12985,7 +13008,7 @@ function ReportCenterPanel({
       />
 
       <ReportFilingWorkflow
-        exportAllowed={exportAllowed}
+        filingWarnings={filingWarnings}
         activeYearsCount={reportActiveYears.length}
         readyYearsCount={reportReadyYears.length}
         reviewYearsCount={reportReviewYears.length}
@@ -13036,9 +13059,8 @@ function ReportCenterPanel({
         </label>
         <button
           type="button"
-          disabled={pdfAction?.enabled === false}
           onClick={() => onCreatePdfExport(label, estimatedPages)}
-          title={String(pdfAction?.blocked_reason ?? pdfAction?.description ?? "PDF-Paket erzeugen")}
+          title="PDF-Paket erzeugen"
         >
           <FileDown size={16} />
           PDF-Paket
@@ -13211,7 +13233,7 @@ function ReportCenterPanel({
               <strong>{String(year.year)}</strong>
               <div className="yearStatusPills">
                 <span className={`statusPill ${reportYearFilingTone(String(year.filing_status ?? ""))}`}>
-                  {String(year.filing_status_label ?? (year.export_blocked ? "pruefen" : "bereit"))}
+                  {String(year.filing_status_label ?? "Prüfstatus offen")}
                 </span>
                 <span className={`statusPill ${reportEvidenceTone(String(year.evidence_status ?? ""))}`}>
                   {String(year.evidence_status_label ?? "Nachweise")}
@@ -13350,19 +13372,19 @@ function ExportReadinessPanel({
 }) {
   return (
     <Stack>
-      <div className={`panel reviewStatusPanel ${readiness?.allow_export ? "ok" : "blocked"}`}>
+      <div className={`panel reviewStatusPanel ${Number(readiness?.review_blocking_issues_open ?? 0) ? "warning" : "ok"}`}>
         <div className="panelToolbar">
-          <strong>Technischer Exportcheck</strong>
-          <span className={`statusPill ${readiness?.allow_export ? "ok" : "blocked"}`}>
-            {!readiness ? "wird geprüft" : readiness.allow_export ? "Nur Vorschau" : "blockiert"}
+          <strong>Prüfhinweise zum Export</strong>
+          <span className={`statusPill ${Number(readiness?.review_blocking_issues_open ?? 0) ? "warning" : "ok"}`}>
+            {!readiness ? "wird geprüft" : "Download verfügbar"}
           </span>
         </div>
         <div className="reviewSummary">
           <Metric title="Aktuell offen" value={String(readiness?.review_issues_current_open ?? readiness?.review_issues_open ?? 0)} />
           <Metric title="Historisch offen" value={String(readiness?.review_issues_historical_open ?? 0)} />
           <Metric title="Gesamt sichtbar" value={String(readiness?.review_issues_open_total ?? readiness?.review_issues_open ?? 0)} />
-          <Metric title="Blockierend" value={String(readiness?.review_blocking_issues_open ?? 0)} />
-          <Metric title="Parity" value={readiness?.parity_release_ready ? "releasebereit" : "blockiert"} />
+          <Metric title="Für Abgabe relevant" value={String(readiness?.review_blocking_issues_open ?? 0)} />
+          <Metric title="Referenzabgleich" value={readiness?.parity_release_ready ? "abgeglichen" : "offen"} />
           <Metric title="Parity offen" value={String(readiness?.parity_unresolved_groups ?? 0)} />
           <Metric title="Parity blockierend" value={String(readiness?.parity_blocking_groups ?? 0)} />
           <Metric title="Parity Diff EUR" value={formatCurrency(readiness?.parity_blocking_difference_eur ?? 0)} />
@@ -13372,7 +13394,7 @@ function ExportReadinessPanel({
           <Metric title="PDF-Seitenlimit" value={String(readiness?.max_pdf_pages_per_file ?? 100)} />
         </div>
       </div>
-      <KeyValuePanel title="Export-Freigabe Details" data={readiness ?? {}} />
+      <KeyValuePanel title="Exportstatus im Detail" data={readiness ?? {}} />
     </Stack>
   );
 }
@@ -15203,15 +15225,15 @@ function TaxPanel({
           </div>
         </div>
         <div className="taxFilingDecisionActions">
-          <button type="button" disabled={!taxCoreReady} onClick={() => onDownload(nextChecklistEvidence)}>
+          <button type="button" onClick={() => onDownload(nextChecklistEvidence)}>
             {yearNeedsReview ? <AlertTriangle size={18} /> : <Check size={18} />}
             <span>{String(nextChecklistItem?.label ?? "Eingabehilfe oeffnen")}</span>
           </button>
-          <button type="button" disabled={!taxCoreReady} onClick={() => onDownload(taxYearFilingSummaryHtmlPath(activeYearValue))}>
+          <button type="button" onClick={() => onDownload(taxYearFilingSummaryHtmlPath(activeYearValue))}>
             <ReceiptText size={18} />
             <span>Eingabehilfe Website</span>
           </button>
-          <button type="button" disabled={!taxCoreReady} onClick={() => onDownload(`/api/v1/export/tax-years/${activeYearValue}/evidence-package.zip`)}>
+          <button type="button" onClick={() => onDownload(`/api/v1/export/tax-years/${activeYearValue}/evidence-package.zip`)}>
             <PackageCheck size={18} />
             <span>Jahres-Belegpaket</span>
           </button>
@@ -18020,8 +18042,8 @@ function TaxPanel({
         </div>
         <div className="panel">
           <div className="panelToolbar">
-            <strong>Freigabegruende</strong>
-            <span>{selectedYear?.export_blocked ? "blockiert" : "frei"}</span>
+            <strong>Fachliche Jahresprüfung</strong>
+            <span>{taxYearFilingSummary?.year === Number(activeYearValue) ? taxYearFilingSummary.status_label : "Prüfstatus wird geladen"}</span>
           </div>
           <div className="statusRows">
             <StatusRow label="Fehlende Preise" value={String(selectedYear?.missing_price_groups ?? 0)} />
@@ -20008,7 +20030,7 @@ function ImportForm({
             <Metric title="Batches vorher" value={String(currentState?.import_batches ?? 0)} />
             <Metric title="Raw vorher" value={String(currentState?.raw_objects ?? 0)} />
             <Metric title="Raw nach Preview" value={String(estimatedState?.raw_objects ?? currentState?.raw_objects ?? 0)} />
-            <Metric title="Export vorher" value={currentState?.allow_export === true ? "frei" : "pruefen"} />
+            <Metric title="Fachprüfung vorher" value={currentState?.allow_export === true ? "abgeschlossen" : "offen"} />
           </div>
           <TablePanel title="Preisbedarf" rows={asRows(preview.price_needs)} compact />
           {executionPlan ? (

@@ -1,12 +1,11 @@
 # Steuerreport V2
 
-Version 0.2.0rc40, Releasekandidat mit einer gezielten Bitget-Importprofilkorrektur.
-Kein amtliches
-Guetesiegel und keine automatische steuerliche Jahresfreigabe.
-Software fuer nachvollziehbare Krypto-Steuer-, FIFO-,
-Portfolio- und Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
+Version 0.2.0rc41, Releasekandidat mit PDF- und Belegexporten bei offenen
+Prüfpunkten. Die Anwendung zeigt den fachlichen Abgabestatus gesondert.
+Steuerreport erstellt nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und
+Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
-[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc40](docs/RELEASE_0.2.0rc40.md) ·
+[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc41](docs/RELEASE_0.2.0rc41.md) ·
 [Inbetriebnahme](docs/INBETRIEBNAHME.md) ·
 [Speicherdiagnose](docs/STORAGE_DIAGNOSE.md) ·
 [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) ·
@@ -14,10 +13,8 @@ Portfolio- und Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
 Issue #4: nativer MEXC-Dateiimport mit Konto-/Exportartzuordnung und
 begruendeter Belegverknuepfung. [Umfang und Grenzen](docs/MEXC_IMPORT.md).
-Der Quellstand rc40 ist ein Releasekandidat. Ein Image muss separat gebaut,
-veroeffentlicht und anhand seines Digests geprueft werden; diese Vorbereitung
-erstellt kein Image. Produktive Container werden nur mit gesondertem
-Backup-/Rollbacknachweis ersetzt.
+Der Releaseworkflow baut das Image und prüft seinen Digest. Ein
+Produktivupdate setzt eine konsistente Sicherung und einen Starttest voraus.
 
 ## Docker-Installation
 
@@ -29,11 +26,11 @@ eigenen privaten Paketbereitstellung ein GitHub Personal Access Token (classic) 
 `read:packages` verwenden. Token nur lokal beim Docker-Login eingeben,
 nicht in Dateien dieses Repositorys oder in Chats hinterlegen.
 
-Der Pull-Befehl setzt voraus, dass rc40 zuvor durch den separaten Releaseworkflow
+Der Pull-Befehl setzt voraus, dass rc41 zuvor durch den separaten Releaseworkflow
 gebaut und veroeffentlicht wurde.
 
 ```bash
-docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc40
+docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc41
 docker compose -f compose.ghcr.yml up -d
 ```
 
@@ -44,11 +41,6 @@ Version oder eine feste `ghcr.io/...@sha256:...`-Referenz setzen.
 Die zusaetzliche Kennung `sha-<vollstaendiger Release-Commit>` bezeichnet
 denselben veroeffentlichten Quellstand. Vorabversionen erhalten kein `latest`.
 Aktuell wird `linux/amd64` gebaut und geprueft, nicht ARM64.
-
-rc40 ist ein Releasekandidat. Fuer ein spaeter gebautes Image sind der
-Release-Commit und der in den GitHub-Aktionen dokumentierte Image-Digest
-massgeblich. Eine Produktivumschaltung ist davon getrennt und wird erst nach
-konsistenter Sicherung und Smoke-Test bestaetigt.
 
 ### Lokal aus dem Quellstand bauen
 

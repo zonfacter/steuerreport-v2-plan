@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
 import json
+from textwrap import shorten
 from uuid import uuid4
 
-from steuerreport_v2.contracts.exports import ExportPackage, ExportReadiness, ExportResult, PdfExportRequest
+from steuerreport_v2.contracts.exports import ExportPackage, ExportReadiness, ExportResult, ExportWarning, PdfExportRequest
 from steuerreport_v2.contracts.admin import AdminSettingWrite
 from steuerreport_v2.contracts.valuation import PriceCoverageReport
 from steuerreport_v2.db.duckdb_store import DuckDbStore
@@ -27,36 +29,13 @@ class ExportService:
 
     def _create_pdf_packages(self, request: PdfExportRequest) -> ExportResult:
         readiness = self.readiness()
-        if not readiness.allow_export:
-            block_reason = (
-                "review_gate_blocked"
-                if readiness.review_blocking_issues_open > 0
-                or readiness.review_issues_current_open > 0
-                else "parity_release_blocked"
-            )
-            package = ExportPackage(
-                package_id=str(uuid4()),
-                kind="pdf",
-                label=request.label,
-                file_index=1,
-                page_count=0,
-                status="blocked",
-                block_reason=block_reason,
-                created_at=datetime.now(timezone.utc),
-            )
-            self._store_packages([package])
-            return ExportResult(
-                packages=[package],
-                max_pages_per_file=MAX_PDF_PAGES_PER_FILE,
-                blocked=True,
-            )
-
         packages = self._split_pdf_packages(request)
         self._store_packages(packages)
         return ExportResult(
             packages=packages,
             max_pages_per_file=MAX_PDF_PAGES_PER_FILE,
             blocked=False,
+            warnings=readiness.warnings,
         )
 
     def list_packages(self) -> list[ExportPackage]:
@@ -130,11 +109,10 @@ class ExportService:
         package = package.model_copy(update={"filing_status": "preview", "input_binding_sha256": current,
                                              "calculation_run_id": run_id})
         readiness = self.readiness()
-        if not readiness.allow_export:
-            return None
         lines = [
             "Steuerreport V2 – Technisches Statuspaket",
             "VORSCHAU - KEINE FINALE JAHRESFREIGABE",
+            "Offene Prüfpunkte beim Export" if readiness.warnings else "Keine offenen Exporthinweise",
             f"Gebundener Berechnungslauf: {run_id or 'nicht vorhanden'}",
             "Daten-/Methodenbindung SHA-256:",
             current,
@@ -144,7 +122,7 @@ class ExportService:
             f"Seiten: {package.page_count}",
             f"Erstellt: {package.created_at.isoformat()}",
             "",
-            "Technische Export-Freigabe (nur Vorschau)",
+            "Technischer Export (Vorschau)",
             f"Review aktuell offen: {readiness.review_issues_current_open}",
             f"Review historisch offen: {readiness.review_issues_historical_open}",
             f"Review gesamt sichtbar: {readiness.review_issues_open_total}",
@@ -164,6 +142,11 @@ class ExportService:
             f"Max Seiten pro PDF: {readiness.max_pdf_pages_per_file}",
             "ELSTER: Vorbereitung ja, direkte ERiC-Uebertragung nein",
         ]
+        if readiness.warnings:
+            lines.append("")
+            lines.extend(shorten(f"- {warning.message}", width=72, placeholder="...") for warning in readiness.warnings[:6])
+            if len(readiness.warnings) > 6:
+                lines.append(f"Weitere Hinweise im Jahresbericht: {len(readiness.warnings) - 6}")
         content = _minimal_pdf(lines)
         if current_filing_binding(self.store) != (current, run_id):
             return None
@@ -192,16 +175,45 @@ class ExportService:
             con.execute("delete from admin_settings where key = ?", [EXPORT_BINDING_PREFIX + package_id])
         return True
 
-    def readiness(self, price_coverage: PriceCoverageReport | None = None) -> ExportReadiness:
+    def readiness(
+        self, price_coverage: PriceCoverageReport | None = None, *, year: int | None = None
+    ) -> ExportReadiness:
         gate = ReviewService(self.store).gate(price_coverage=price_coverage)
         parity = V1ParityService(self.store).release_readiness()
         tax_summary = TaxService(self.store).latest_summary()
         derivative_summary = DerivativesManager(self.store).latest_summary()
+        issue_counts = Counter(
+            (issue.code, issue.message) for issue in gate.issues
+            if year is None or issue.tax_year in (None, year)
+        )
+        warnings = [
+            ExportWarning(code=code, message=f"{count} Vorkommen. {message}" if count > 1 else message)
+            for (code, message), count in issue_counts.items()
+        ]
+        if not parity.release_ready:
+            warnings.append(ExportWarning(
+                code="parity_review_open",
+                message=f"{parity.blocking_groups} V1/V2-Paritätsgruppen im Datenbestand sind noch zu prüfen.",
+            ))
+        if tax_summary is None:
+            warnings.append(ExportWarning(
+                code="tax_calculation_missing",
+                message="Für diesen Datenstand liegt noch keine Steuerberechnung vor.",
+            ))
+        else:
+            with self.store.connect() as con:
+                last_import = con.execute("select max(created_at) from raw_import_batches").fetchone()[0]
+            if last_import is not None and last_import > tax_summary.created_at:
+                warnings.append(ExportWarning(
+                    code="stale_tax_calculation",
+                    message="Seit der letzten Steuerberechnung wurden Daten importiert.",
+                ))
         return ExportReadiness(
-            allow_export=gate.allow_export and parity.release_ready,
-            technical_export_allowed=gate.allow_export and parity.release_ready,
+            allow_export=True,
+            technical_export_allowed=True,
             final_filing_allowed=False,
-            filing_status="technical_only" if gate.allow_export and parity.release_ready else "blocked",
+            filing_status="technical_only",
+            warnings=warnings,
             review_issues_open=gate.issues_open,
             review_issues_current_open=(
                 gate.issues_current_open
@@ -305,12 +317,12 @@ def _minimal_pdf(lines: list[str]) -> bytes:
             text_commands.append("0 -18 Td")
         text_commands.append(f"({line}) Tj")
     text_commands.append("ET")
-    stream = "\n".join(text_commands).encode("utf-8")
+    stream = "\n".join(text_commands).encode("cp1252", errors="replace")
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n" + stream + b"\nendstream",
     ]
     content = bytearray(b"%PDF-1.4\n")
@@ -335,7 +347,13 @@ def _minimal_pdf(lines: list[str]) -> bytes:
 
 
 def _escape_pdf_text(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    return (
+        value.replace("\\", "\\\\")
+        .replace("(", "\\(")
+        .replace(")", "\\)")
+        .replace("\r", " ")
+        .replace("\n", " ")
+    )
 
 
 def _format_bool_de(value: bool) -> str:

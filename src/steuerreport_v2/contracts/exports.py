@@ -34,10 +34,16 @@ class ExportPackage(BaseModel):
     report_type: Literal["technical_status"] = "technical_status"
 
 
+class ExportWarning(BaseModel):
+    code: str
+    message: str
+
+
 class ExportResult(BaseModel):
     packages: list[ExportPackage]
     max_pages_per_file: int
     blocked: bool
+    warnings: list[ExportWarning] = Field(default_factory=list)
 
 
 class ExportReadiness(BaseModel):
@@ -65,6 +71,7 @@ class ExportReadiness(BaseModel):
     technical_export_allowed: bool = False
     final_filing_allowed: bool = False
     filing_status: Literal["technical_only", "blocked"] = "blocked"
+    warnings: list[ExportWarning] = Field(default_factory=list)
 
 
 class ExportPackageDeleteResult(BaseModel):

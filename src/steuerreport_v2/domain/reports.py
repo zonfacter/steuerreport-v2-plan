@@ -218,28 +218,28 @@ class ReportCenterService:
         return ReportCenterStatus(
             generated_at=datetime.now(timezone.utc),
             export_allowed=readiness.allow_export,
-            export_status="Vorschau technisch erzeugbar" if readiness.allow_export else "blockiert",
+            export_status="Export mit Hinweisen möglich" if readiness.warnings else "Vorschau technisch erzeugbar",
             max_pdf_pages_per_file=readiness.max_pdf_pages_per_file,
             packages_count=len(packages),
             created_pdf_packages_count=len(created_packages),
             blocked_pdf_packages_count=len(blocked_packages),
             latest_package_created_at=latest_package.created_at if latest_package else None,
             years=self._year_cards(
-                allow_export=readiness.allow_export,
+                review_required=bool(readiness.warnings),
                 has_created_package=bool(created_packages),
                 latest_created_at=getattr(latest_created_package, "created_at", None),
                 final_years=set(filing.ready_years) if filing.can_file_without_review else set(),
             ),
-            artifacts=self._artifacts(readiness.allow_export, created_packages, latest_created_package),
+            artifacts=self._artifacts(created_packages, latest_created_package),
             csv_exports=self._csv_exports(),
-            actions=self._actions(readiness.allow_export),
+            actions=self._actions(),
             quality_warnings=quality_warnings,
             evidence_health=evidence_health,
             packages=packages[:20],
             methodology=(
                 "Fuehrt vorhandene Exportfunktionen zusammen: PDF-Pakete, "
                 "Audit JSON, ELSTER-Prep und CSV-Downloads. Der Quality-Check "
-                "liest Export-Gate, Preisdeckung, Preisvertrauen und Review-"
+                "liest Pruefhinweise, Preisdeckung, Preisvertrauen und Review-"
                 "Entscheidungen, schreibt aber keine Steuerdaten."
             ),
         )
@@ -270,10 +270,10 @@ class ReportCenterService:
     def _year_cards(
         self,
         *,
-        allow_export: bool,
         has_created_package: bool,
         latest_created_at: datetime | None,
         final_years: set[int] | None = None,
+        review_required: bool = False,
     ) -> list[ReportYearCard]:
         with self.store.connect() as con:
             rows = con.execute(
@@ -381,7 +381,7 @@ class ReportCenterService:
             has_activity = int(activity_events or 0) > 0
             state = "finished" if has_activity else "empty"
             label = "fertig" if has_activity else "leer"
-            filing_status = ("ready" if year in (final_years or set()) else "preview") if has_activity and allow_export else "blocked" if has_activity else "empty"
+            filing_status = ("ready" if year in (final_years or set()) else "preview") if has_activity else "empty"
             cex_anchor_count = cex_anchor_counts.get(int(year), 0)
             cex_anchor_endpoint = (
                 f"/api/v1/tax-years/{year}/cex-exchange-outflow-anchor-feasibility"
@@ -399,7 +399,7 @@ class ReportCenterService:
             )
             evidence_status = self._year_evidence_status(
                 has_activity=has_activity,
-                allow_export=allow_export,
+                review_required=review_required,
                 required_evidence_refs=required_evidence_refs,
             )
             cards.append(
@@ -407,10 +407,10 @@ class ReportCenterService:
                     year=year,
                     label=label,
                     tax_state=state,
-                    export_blocked=not allow_export,
-                    pdf_status=self._pdf_status(allow_export, False, has_created_package),
-                    audit_status="ready" if allow_export else "available",
-                    elster_prep_status="ready" if allow_export else "available",
+                    export_blocked=False,
+                    pdf_status=self._pdf_status(has_created_package),
+                    audit_status="ready",
+                    elster_prep_status="ready",
                     csv_status="available",
                     tax_lines_count=tax_lines_count,
                     review_issues_count=0,
@@ -433,19 +433,16 @@ class ReportCenterService:
                     evidence_status_label=self._evidence_status_label(evidence_status),
                     evidence_summary=self._year_evidence_summary(
                         has_activity=has_activity,
-                        allow_export=allow_export,
+                        review_required=review_required,
                         required_evidence_refs=required_evidence_refs,
                     ),
-                    package_status="available" if allow_export else "review",
+                    package_status="review" if review_required and has_activity else "available",
                     package_status_label=(
-                        "Schnelles Jahrespaket abrufbar"
-                        if allow_export
-                        else "Jahrespaket abrufbar, Review beachten"
+                        "Jahrespaket mit Prüfhinweisen abrufbar"
+                        if review_required and has_activity
+                        else "Schnelles Jahrespaket abrufbar"
                     ),
-                    next_action_label=self._year_next_action_label(
-                        has_activity=has_activity,
-                        allow_export=allow_export,
-                    ),
+                    next_action_label="Eingabehilfe prüfen und Jahrespaket speichern" if has_activity else "Archivpaket speichern",
                     required_evidence_labels=[
                         self._evidence_ref_label(ref) for ref in required_evidence_refs
                     ],
@@ -510,10 +507,10 @@ class ReportCenterService:
     def _year_evidence_status(
         *,
         has_activity: bool,
-        allow_export: bool,
+        review_required: bool,
         required_evidence_refs: list[str],
     ) -> str:
-        if not allow_export:
+        if review_required and has_activity:
             return "review"
         if has_activity:
             return "complete"
@@ -535,13 +532,13 @@ class ReportCenterService:
         self,
         *,
         has_activity: bool,
-        allow_export: bool,
+        review_required: bool,
         required_evidence_refs: list[str],
     ) -> str:
-        if not allow_export:
+        if review_required and has_activity:
             return (
-                "Review-Gate ist blockiert. Jahrespaket kann gelesen werden, "
-                "aber Einreichung erst nach Klaerung."
+                "Das Jahrespaket ist mit Pruefhinweisen verfuegbar. "
+                "Offene Punkte vor der Einreichung klaeren."
             )
         if has_activity:
             return (
@@ -551,14 +548,6 @@ class ReportCenterService:
         return (
             "Keine V2-Eingabewerte. Jahrespaket dient als Archiv- und Nullaktivitaetsnachweis."
         )
-
-    @staticmethod
-    def _year_next_action_label(*, has_activity: bool, allow_export: bool) -> str:
-        if not allow_export:
-            return "Erst Review-Gate klaeren"
-        if has_activity:
-            return "Eingabehilfe pruefen und Jahrespaket speichern"
-        return "Archivpaket speichern"
 
     @staticmethod
     def _evidence_ref_label(ref: str) -> str:
@@ -647,29 +636,27 @@ class ReportCenterService:
 
     def _artifacts(
         self,
-        allow_export: bool,
         created_packages: list[object],
         latest_created_package: object | None,
     ) -> list[ReportArtifact]:
-        pdf_note = "PDF-Paket erzeugbar." if allow_export else "PDF-Erzeugung durch Export-Gate blockiert."
         artifacts = [
             ReportArtifact(
                 artifact_id="pdf-package",
                 label="PDF-Paket",
                 kind="pdf",
-                status=self._pdf_status(allow_export, False, bool(created_packages)),
+                status=self._pdf_status(bool(created_packages)),
                 endpoint="/api/v1/export/pdf",
                 package_id=getattr(latest_created_package, "package_id", None),
                 file_index=getattr(latest_created_package, "file_index", None),
                 page_count=getattr(latest_created_package, "page_count", None),
                 created_at=getattr(latest_created_package, "created_at", None),
-                note=pdf_note,
+                note="PDF-Paket mit dem jeweiligen Prüfstatus erzeugbar.",
             ),
             ReportArtifact(
                 artifact_id="audit-json",
                 label="Audit JSON",
                 kind="audit_json",
-                status="ready" if allow_export else "available",
+                status="ready",
                 endpoint="/api/v1/export/audit.json",
                 note=(
                     "Audit-Daten sind lesend erzeugbar und enthalten Review-/Preis-/"
@@ -680,7 +667,7 @@ class ReportCenterService:
                 artifact_id="elster-prep",
                 label="ELSTER-Prep",
                 kind="elster_prep",
-                status="ready" if allow_export else "available",
+                status="ready",
                 endpoint="/api/v1/export/elster-prep",
                 note="Direkte ERiC-Uebertragung bleibt deaktiviert.",
             ),
@@ -927,8 +914,7 @@ class ReportCenterService:
             for artifact_id, label, endpoint in self.CSV_EXPORTS
         ]
 
-    def _actions(self, allow_export: bool) -> list[ReportAction]:
-        blocked_reason = None if allow_export else "Export-Gate ist blockiert."
+    def _actions(self) -> list[ReportAction]:
         return [
             ReportAction(
                 action_id="create-pdf",
@@ -936,8 +922,6 @@ class ReportCenterService:
                 kind="pdf",
                 method="POST",
                 path="/api/v1/export/pdf",
-                enabled=allow_export,
-                blocked_reason=blocked_reason,
                 description="Erzeugt PDF-Pakete unter Beachtung des 100-Seiten-Limits je Datei.",
             ),
             ReportAction(
@@ -970,14 +954,14 @@ class ReportCenterService:
         external_inflow_risk: dict[str, Decimal | int],
     ) -> list[ReportQualityWarning]:
         warnings: list[ReportQualityWarning] = []
-        if not getattr(readiness, "allow_export"):
+        if readiness.warnings:
             warnings.append(
                 ReportQualityWarning(
-                    code="export_gate_blocked",
-                    severity="high",
-                    message="Export-Gate ist blockiert. PDF-Pakete duerfen nicht erzeugt werden.",
-                    count=1,
-                    blocks_export=True,
+                    code="export_with_warnings",
+                    severity="medium",
+                    message="Der Export ist möglich. Der Bericht weist auf offene Prüfpunkte hin.",
+                    count=len(readiness.warnings),
+                    blocks_export=False,
                     action_path="/api/v1/export/readiness",
                 )
             )
@@ -988,9 +972,9 @@ class ReportCenterService:
                 ReportQualityWarning(
                     code="review_current_open",
                     severity="high",
-                    message=f"{current_open} aktuelle Review-Issue(s) sind offen.",
+                    message=f"{current_open} aktuelle Prüfpunkte sind offen.",
                     count=current_open,
-                    blocks_export=True,
+                    blocks_export=False,
                     action_path="/api/v1/review/gates",
                 )
             )
@@ -1015,7 +999,7 @@ class ReportCenterService:
                         f"{', '.join(missing_price_assets[:8])}"
                     ),
                     count=missing_price_count,
-                    blocks_export=True,
+                    blocks_export=False,
                     action_path="/api/v1/prices/coverage",
                 )
             )
@@ -1134,9 +1118,5 @@ class ReportCenterService:
         )
 
     @staticmethod
-    def _pdf_status(allow_export: bool, year_export_blocked: bool, has_created_package: bool) -> str:
-        if not allow_export or year_export_blocked:
-            return "blocked"
-        if has_created_package:
-            return "ready"
-        return "not_created"
+    def _pdf_status(has_created_package: bool) -> str:
+        return "ready" if has_created_package else "not_created"

@@ -7,10 +7,11 @@ import { DetailPanel, Empty, ResourceNotice, TabPanel, Tabs } from "./Ui";
 import { StatusSummary } from "./DashboardWorkspace";
 import { TaxYearPdfReports } from "./TaxYearPdfReports";
 import { TaxFilingAuditPanel } from "./TaxFilingAuditPanel";
+import { ExportWarnings, exportWarningMessages } from "./ExportWarnings";
 import type { Status } from "./types";
 
 type Annual = { year: number; state: string; realized_gain_loss_eur: string; tax_free_gain_loss_eur: string; rewards_income_eur: string; derivative_pnl_eur: string; taxable_disposal_proceeds_eur: string; acquisition_cost_eur: string; tax_lines_count: number; issues: { code: string; message: string }[]; methodology: string };
-type ExportReadiness = { technical_export_allowed?: boolean; final_filing_allowed?: boolean; filing_status?: "technical_only" | "blocked" };
+type ExportReadiness = { warnings?: { code: string; message: string }[] };
 export function YearWorkspace({ kind, technical, onMode }: { kind: "tax" | "export"; technical: ReactNode; onMode: (mode: string) => void }) {
   const { view, set } = useViewState(kind);
   useEffect(() => { onMode(view.tab); }, [view.tab]);
@@ -25,9 +26,22 @@ export function YearWorkspace({ kind, technical, onMode }: { kind: "tax" | "expo
   const finalAvailable = !!(current?.final_available && current.preview_available && annualCurrent && !current.calculation_stale && binding === "current" && current.readiness.can_file_without_review && current.readiness.ready_years.includes(Number(view.year)));
   const bindingLabel = !current ? status.status === "error" ? "Prüfstand nicht verfügbar" : "Prüfstand wird geladen" : binding ? ({ missing: "Methoden-Prüfstand fehlt", unbound: "Methoden-Prüfstand ohne Eingangsbindung", stale: "Eingangsbindung veraltet", current: "Eingangsbindung aktuell" }[binding]) : "Eingangsbindung nicht bestätigt";
   const packageLabel = finalAvailable ? "Jahres-Belegpaket" : "Vorschau-Belegpaket";
-  const technicalCurrent = exportReadiness.status === "ready" && !exportReadiness.stale;
-  const technicalLabel = !technicalCurrent || exportReadiness.data?.technical_export_allowed === undefined ? "Technischer PDF-Export nicht bestätigt" : exportReadiness.data.technical_export_allowed ? "Technischer PDF-Export möglich; keine finale Jahresfreigabe" : "Technischer PDF-Export gesperrt";
-  const safeStatus = current && { ...current, final_available: finalAvailable, summary: finalAvailable ? current.summary : current.preview_available ? "Vorschau verfügbar – finale Abgabe nicht freigegeben" : "Noch keine berechnete Jahresvorschau bestätigt", dimensions: { ...current.dimensions, year: finalAvailable ? current.dimensions.year : "Keine finale Jahresfreigabe", export: finalAvailable ? current.dimensions.export : "Nur Vorschau" } };
+  const issues = current?.review.issues.filter((issue) => issue.tax_year == null || issue.tax_year === Number(view.year)) ?? [];
+  const globalWarnings = exportReadiness.data?.warnings?.filter((warning) => warning.code === "parity_review_open" || warning.code === "tax_calculation_missing") ?? [];
+  const scopedWarnings = current?.export_warnings;
+  const currentWarnings = scopedWarnings ? exportWarningMessages(scopedWarnings) : [
+    ...(finalAvailable ? [] : ["Die fachliche Freigabe zur steuerlichen Abgabe ist für dieses Jahr offen."]),
+    ...(current?.calculation_stale ? ["Die gespeicherte Berechnung ist veraltet. Der Bericht weist den verwendeten Stand aus."] : []),
+    ...(!current ? ["Der aktuelle Prüfstatus konnte noch nicht bestätigt werden."] :
+      !current.preview_available ? ["Es ist noch keine vollständige Jahresberechnung bestätigt."] : []),
+    ...exportWarningMessages(issues),
+  ];
+  const warnings = [
+    ...currentWarnings,
+    ...exportWarningMessages(globalWarnings.filter((warning) => warning.code === "parity_review_open" || !scopedWarnings)),
+    ...(annualCurrent ? exportWarningMessages(year.data?.issues) : []),
+  ];
+  const safeStatus = current && { ...current, final_available: finalAvailable, summary: finalAvailable ? current.summary : current.preview_available ? "Export verfügbar · fachliche Jahresfreigabe offen" : "Noch keine berechnete Jahresvorschau bestätigt", dimensions: { ...current.dimensions, year: finalAvailable ? current.dimensions.year : "Fachliche Jahresfreigabe offen", export: finalAvailable ? current.dimensions.export : "Download mit Hinweisen" } };
   const standard = kind === "tax" ? "guided" : "packages";
   return <section className="wsPage" aria-label={kind === "tax" ? "Steuerjahr und Voraussetzungen" : "Berichte mit eindeutigem Umfang"}>
     <ResourceNotice resource={status} label="Jahresvoraussetzungen" />{safeStatus && <StatusSummary status={safeStatus} />}
@@ -37,10 +51,10 @@ export function YearWorkspace({ kind, technical, onMode }: { kind: "tax" | "expo
       <ResourceNotice resource={year} label="Jahresauswertung" />
       {kind === "tax" ? <><MethodologySnapshotAction />{current && !current.preview_available ? <Empty title="Für dieses Jahr ist noch keine belastbare berechnete Vorschau bestätigt">Originaldaten und Berechnung prüfen. Bereits vorhandene technische Belege bleiben in der Detailansicht erreichbar.</Empty> : annualCurrent && year.data && <div className="wsTableScroll"><table><thead><tr><th>Bereich · {view.year}</th><th>Berechneter Betrag</th></tr></thead><tbody>{[["Private Veräußerungen: Gewinn / Verlust", year.data.realized_gain_loss_eur], ["Steuerfreie Veräußerungen: Gewinn / Verlust", year.data.tax_free_gain_loss_eur], ["Rewards / Mining / Staking", year.data.rewards_income_eur], ["Derivate: Ergebnis", year.data.derivative_pnl_eur], ["Veräußerungserlöse (keine EUR-Auszahlung)", year.data.taxable_disposal_proceeds_eur], ["Anschaffungskosten", year.data.acquisition_cost_eur]].map(([name, value]) => <tr key={name}><td>{name}</td><td>{current?.preview_available ? money(value) : "Prüfgrundlage nicht bestätigt"}</td></tr>)}</tbody></table></div>}
         <div className="wsActionFooter"><button type="button" onClick={() => set({ tab: "details" })}><FileText size={16} /> Belege und Eingabehilfe öffnen</button><button type="button" onClick={() => navigateView("review", { year: view.year })}><ArrowRight size={16} /> Hinweise für dieses Jahr</button><button type="button" onClick={() => navigateView("export", { year: view.year })}><Download size={16} /> Berichte und Umfang prüfen</button></div></>
-        : <><div className="wsSummaryLine">Exportumfang: Steuerjahr {view.year}. Filter und Auswahl aus der Transaktionsliste werden hier nicht übernommen.</div><div className="wsReportList"><div><div><strong>Lesende Jahresvorschau</strong><small>HTML · Jahr {view.year} · keine neue Freigabe</small></div><a className="wsButton" href={`${API_BASE}/api/v1/tax-years/${view.year}/filing-summary.html`} target="_blank" rel="noreferrer"><FileText size={16} /> Vorschau öffnen</a></div><div><div><strong>{packageLabel}</strong><small>ZIP · Jahr {view.year} · {finalAvailable ? "Jahresfreigabe im aktuellen Prüfstand bestätigt" : "vorläufig, nicht zur finalen Abgabe freigegeben"}</small><small>Erstellt / aktualisiert einen lokalen Paket-Cache. Maßgeblich sind Status und Eingangsbindung im Paket.</small></div><button type="button" disabled={!current?.events_count} onClick={() => setDownload("zip")}><Download size={16} /> {finalAvailable ? "Paket erstellen / laden" : "Vorschaupaket erstellen / laden"}</button></div><div><div><strong>Jahrescheckliste</strong><small>CSV · Jahr {view.year} · lesend, keine Entscheidung</small></div><button type="button" disabled={!current} onClick={() => setDownload("csv")}><Download size={16} /> Checkliste laden</button></div><div><div><strong>Bestehende PDF-/Reportwerkzeuge</strong><small>Globaler Umfang gemäß vorhandenem Backend; nicht automatisch auf das gewählte Jahr begrenzt</small><small>{technicalLabel}</small></div><button type="button" onClick={() => set({ tab: "expert" })}><ArrowRight size={16} /> Umfang und Fach-Gates prüfen</button></div></div><TaxYearPdfReports year={view.year} canGenerate={!!(annualCurrent && current?.preview_available && !current.calculation_stale)} /></>}
+        : <><div className="wsSummaryLine">Steuerjahr {view.year}. Der Export umfasst das gesamte Jahr.</div><div className="wsReportList"><div><div><strong>Lesende Jahresvorschau</strong><small>HTML · Jahr {view.year}</small></div><a className="wsButton" href={`${API_BASE}/api/v1/tax-years/${view.year}/filing-summary.html`} target="_blank" rel="noreferrer"><FileText size={16} /> Vorschau öffnen</a></div><div><div><strong>{packageLabel}</strong><small>ZIP · Jahr {view.year} · {finalAvailable ? "Jahresfreigabe bestätigt" : "Offene Prüfpunkte im Paket"}</small></div><button type="button" onClick={() => setDownload("zip")}><Download size={16} /> {finalAvailable ? "Paket erstellen / laden" : "Vorschaupaket erstellen / laden"}</button></div><div><div><strong>Jahrescheckliste</strong><small>CSV · Jahr {view.year}</small></div><button type="button" onClick={() => setDownload("csv")}><Download size={16} /> Checkliste laden</button></div><div><div><strong>Globale PDF- und Reportwerkzeuge</strong><small>Berichte für alle Jahre</small></div><button type="button" onClick={() => set({ tab: "expert" })}><ArrowRight size={16} /> Globale Exporte öffnen</button></div></div><TaxYearPdfReports key={view.year} year={view.year} warnings={warnings} /></>}
     </>}</TabPanel>
     {view.tab === standard && <TaxFilingAuditPanel key={view.year} year={view.year} />}
-    {download && <ReportDownload key={`${view.year}:${download}`} year={view.year} kind={download} packageLabel={packageLabel} onClose={() => setDownload(null)} />}
+    {download && <ReportDownload key={`${view.year}:${download}`} year={view.year} kind={download} packageLabel={packageLabel} warnings={download === "zip" ? warnings : []} onClose={() => setDownload(null)} />}
   </section>;
 }
 
@@ -106,9 +120,47 @@ function MethodologySnapshotAction() {
   </section>;
 }
 
-function ReportDownload({ year, kind, packageLabel, onClose }: { year: string; kind: "zip" | "csv"; packageLabel: string; onClose: () => void }) {
+function ReportDownload({ year, kind, packageLabel, warnings, onClose }: { year: string; kind: "zip" | "csv"; packageLabel: string; warnings: readonly string[]; onClose: () => void }) {
   const running = useRef(false);
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  return <DetailPanel title={kind === "zip" ? packageLabel : "Jahrescheckliste"} onClose={() => { if (!busy) onClose(); }}><p>Umfang: ausschließlich Steuerjahr {year}, keine Transaktionslistenfilter oder Auswahl. {kind === "zip" ? "Der vorhandene Exportpfad berechnet Nachweise und speichert einen lokalen ZIP-Cache. Ein Download erteilt keine finale Jahresfreigabe. Status, offene Punkte und Eingangsbindung im Paket sind maßgeblich. Der Vorgang kann länger dauern." : "Die CSV-Checkliste wird aus dem vorhandenen Jahresstand gelesen und erteilt keine finale Jahresfreigabe."}</p>{notice && <p role="status">{notice}</p>}{error && <p role="alert" className="error">{error}</p>}<div className="wsActionFooter"><button type="button" disabled={busy} onClick={onClose}>Schließen</button><button type="button" disabled={busy || !!notice} onClick={() => { if (running.current) return; running.current = true; setBusy(true); setError(""); void fetch(`${API_BASE}/api/v1/export/tax-years/${year}/${kind === "zip" ? "evidence-package.zip" : "filing-checklist.csv"}`).then(async (response) => { if (!response.ok) throw new Error("Export konnte nicht erstellt werden. Voraussetzungen prüfen."); const blob = await response.blob(); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `steuerreport-${year}.${kind}`; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice("Datei vollständig vom Server empfangen und dem Browser zum Speichern bereitgestellt. Keine Bestätigung des lokalen Speichervorgangs oder einer finalen Jahresfreigabe."); }).catch((caught) => setError(caught.message)).finally(() => { running.current = false; setBusy(false); }); }}><Download size={16} />{busy ? "Datei wird vorbereitet" : "Bestätigen und herunterladen"}</button></div></DetailPanel>;
+  async function saveReport() {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const filename = kind === "zip" ? "evidence-package.zip" : "filing-checklist.csv";
+      const response = await fetch(`${API_BASE}/api/v1/export/tax-years/${year}/${filename}`);
+      if (!response.ok) {
+        const envelope = await response.json().catch(() => undefined);
+        throw new Error(envelope?.errors?.[0]?.message ?? `Der Server konnte den Export nicht erstellen (HTTP ${response.status}).`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `steuerreport-${year}.${kind}`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice("Die Datei wurde dem Browser zum Speichern bereitgestellt.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Export fehlgeschlagen.");
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+  return <DetailPanel title={kind === "zip" ? packageLabel : "Jahrescheckliste"} onClose={() => { if (!running.current) onClose(); }}>
+    <p>Der Download umfasst das Steuerjahr {year}. Die Bestätigung erteilt keine Freigabe zur steuerlichen Abgabe.</p>
+    <ExportWarnings warnings={warnings} />
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+    <div className="wsActionFooter">
+      <button type="button" disabled={busy} onClick={onClose}>{notice ? "Schließen" : "Abbrechen"}</button>
+      <button type="button" className="wsPrimary" disabled={busy || !!notice} onClick={() => void saveReport()}>
+        <Download size={16} />{busy ? "Datei wird vorbereitet" : warnings.length ? "Trotz Hinweisen herunterladen" : "Bestätigen und herunterladen"}
+      </button>
+    </div>
+  </DetailPanel>;
 }

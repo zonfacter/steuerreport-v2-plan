@@ -116,8 +116,8 @@ class CockpitService:
         return CockpitSummary(
             generated_at=generated_at,
             portfolio_value_eur=cockpit_value_eur,
-            export_allowed=review.allow_export,
-            export_status="frei" if review.allow_export else "blockiert",
+            export_allowed=True,
+            export_status="frei" if review.allow_export else "mit Hinweisen",
             open_tasks=len(tasks),
             top_assets=top_assets[:5],
             top_sources=[

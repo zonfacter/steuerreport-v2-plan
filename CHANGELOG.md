@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.2.0rc41 - 2026-12-02 (Releasekandidat)
+
+- PDF-Berichte und Jahrespakete können mit offenen Prüfpunkten exportiert
+  werden. Der Download-Dialog zeigt die Hinweise, die auch im Bericht stehen.
+  Der Abgabestatus wird gesondert ausgewiesen. Jahres-PDFs kennzeichnen
+  unberechnete Werte und führen steuerpflichtige sowie steuerfreie FIFO-Zeilen.
+
 - DuckDB-Sitzungen der Anwendung verwenden UTC. Damit behalten Prüf- und
   Freigabeprotokolle auch auf Hosts in `Europe/Berlin` die gleiche Zeit wie
   ihre gebundenen Belege. Bestehende Datensätze und Belege bleiben erhalten.
@@ -25,7 +32,8 @@
 - Gewöhnliche Krypto-Swaps berechnen Veräußerungserlös und
   Anschaffungskosten getrennt. Globale und Wallet-FIFO speichern beide
   Kursseiten mit der versionierten Methode `bmf_split_swap_v1`.
-  Fehlende Kurse für die Anschaffungsseite blockieren weiterhin den Export.
+  Fehlende Kurse für die Anschaffungsseite bleiben als Prüfhinweise sichtbar
+  und werden bei der fachlichen Jahresfreigabe berücksichtigt.
 
 - Historische EUR-Bewertung pro Transaktion im Reiter Steuerzuordnung mit
   angewandtem Kurspunkt, Originalpreis und FX-Angaben, soweit im Import belegt.
@@ -92,9 +100,6 @@
   nativer Prozess-Lesesperre, Katalog-/Vaultpruefung und eindeutiger
   Ressourcenbereinigung integriert. Synthetischer Docker-Vollrestore in CI
   belegt, echter Betreiberrestore/Rollback und Legacy-Paritaet weiter offen.
-- Kein produktives Update, keine Aktivierung einer Methode und kein neuer
-  Release durch diese Entwicklungsstaende.
-
 ## 0.2.0rc40 - 2026-10-30 (Releasekandidat)
 
 - GitHub #22: `Fee Deducted In` wird im Bitget-CSV-Profil nur noch als

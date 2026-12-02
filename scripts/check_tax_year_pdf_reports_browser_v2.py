@@ -7,6 +7,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+from tempfile import gettempdir
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -18,6 +19,7 @@ from ux_workspace_fixtures import WorkspaceFixture
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "frontend/dist"
 ARTIFACT_ID = "pdf-preview-synthetic-001"
+WARNING = {"code": "price_missing", "message": "Für einen Kauf fehlt der historische EUR-Kurs."}
 
 
 def envelope(data: object) -> dict[str, object]:
@@ -59,7 +61,7 @@ def main() -> int:
             "derivative_missing_price_count": 0,
             "unmatched_disposals": 0,
             "missing_price_groups": 0,
-            "technical_status": {"status": "technical_only", "technical_export_allowed": True},
+            "technical_status": {"status": "technical_only", "technical_export_allowed": True, "warnings": [WARNING]},
             "files": [{
                 "file_index": 1,
                 "filename": "steuerjahr-2025-vorschau-1.pdf",
@@ -95,6 +97,10 @@ def main() -> int:
             route.continue_()
             return
         requests.append((request.method, parts.path))
+        if parts.path == "/api/v1/workspace/status" and parts.query == "year=2025":
+            return route.fulfill(content_type="application/json", body=json.dumps(envelope({
+                **fixture.status(2025), "export_warnings": [WARNING],
+            })))
         if parts.path == "/api/v1/export/readiness":
             data = {"technical_export_allowed": True, "final_filing_allowed": False, "filing_status": "technical_only"}
             return route.fulfill(content_type="application/json", body=json.dumps(envelope(data)))
@@ -125,10 +131,18 @@ def main() -> int:
                 expect(page.get_by_text("Jahres-PDF-Vorschau erzeugen", exact=True)).to_be_enabled()
                 expect(page.get_by_text("Für 2025 sind noch keine Jahres-PDFs archiviert.")).to_be_visible()
                 page.get_by_role("button", name="Jahres-PDF-Vorschau erzeugen").click()
-                expect(page.get_by_role("status").filter(has_text="nicht final")).to_be_visible()
+                confirmation = page.get_by_role("dialog", name="Jahres-PDF exportieren")
+                expect(confirmation).to_contain_text(WARNING["message"])
+                confirmation.get_by_role("button", name="Abbrechen", exact=True).click()
+                expect(confirmation).to_have_count(0)
+                assert ("POST", "/api/v1/tax-years/2025/reports/pdf") not in requests
+                page.get_by_role("button", name="Jahres-PDF-Vorschau erzeugen").click()
+                confirmation.get_by_role("button", name="Trotz Hinweisen exportieren").click()
+                expect(page.get_by_role("status").filter(has_text="Jahres-PDF-Vorschau wurde archiviert")).to_be_visible()
                 expect(page.get_by_text("Private Veräußerungen, Gewinn/Verlust: 10,12 EUR", exact=False)).to_be_visible()
                 expect(page.get_by_text("Veräußerungserlöse (kein EUR-Auszahlungsbetrag): 100,00 EUR", exact=False)).to_be_visible()
-                expect(page.get_by_text("Technischer Export möglich; keine Abgabefreigabe", exact=True)).to_be_visible()
+                expect(page.get_by_text(WARNING["message"], exact=True)).to_be_visible()
+                expect(page.get_by_text("Vorschau · nicht final", exact=True)).to_be_visible()
                 expect(page.get_by_text("Lauf run-synthetic-2025", exact=True)).to_be_visible()
                 with page.expect_download() as pdf_download:
                     page.get_by_role("link", name="PDF 1 · 2 Seiten · 2 KB").click()
@@ -139,14 +153,21 @@ def main() -> int:
                 assert sum(method == "POST" and path.endswith("/reports/pdf") for method, path in requests) == 1
                 assert not external, external
                 assert not errors, errors
-                desktop = Path("/tmp/steuerreport-issue-integration-pdf-preview.png")
+                desktop = Path(gettempdir()) / "steuerreport-issue-integration-pdf-preview.png"
                 page.screenshot(path=str(desktop), full_page=True)
                 page.set_viewport_size({"width": 390, "height": 844})
                 expect(page.get_by_role("button", name="Jahres-PDF-Vorschau erzeugen")).to_be_visible()
                 dimensions = page.evaluate("({inner: innerWidth, scroll: document.documentElement.scrollWidth})")
                 assert dimensions["scroll"] <= dimensions["inner"], dimensions
-                mobile = Path("/tmp/steuerreport-issue-integration-pdf-preview-mobile.png")
+                mobile = Path(gettempdir()) / "steuerreport-issue-integration-pdf-preview-mobile.png"
                 page.screenshot(path=str(mobile), full_page=True)
+                artifact["manifest"].update(calculation_run_id=None, unmatched_disposals=None)
+                for field in ("taxable_private_disposals_eur", "tax_free_private_disposals_eur", "taxable_disposal_proceeds_eur", "acquisition_cost_eur", "derivative_pnl_eur"):
+                    artifact["manifest"]["summary"][field] = None
+                page.reload(wait_until="networkidle")
+                expect(page.get_by_text("Kein Berechnungslauf für dieses Jahr vorhanden.", exact=True)).to_be_visible()
+                expect(page.get_by_text("Derivate-Ergebnis: Nicht berechnet", exact=False)).to_be_visible()
+                expect(page.get_by_role("button", name="Jahres-PDF-Vorschau erzeugen")).to_be_enabled()
                 print(json.dumps({"result": "passed", "route": "#export?year=2025", "desktop": "1280x900", "mobile": {"viewport": "390x844", **dimensions}, "pdf_posts": 1, "external_requests": 0, "screenshots": [str(desktop), str(mobile)]}))
                 context.close()
             finally:

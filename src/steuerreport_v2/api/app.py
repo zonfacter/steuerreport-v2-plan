@@ -7000,20 +7000,24 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
 
     @app.get("/api/v1/export/packages/{package_id}/download.pdf")
     def download_export_package_pdf(package_id: str) -> Response:
-        rendered = ExportService(db).render_pdf_package(package_id)
+        service = ExportService(db)
+        rendered = service.render_pdf_package(package_id)
         if rendered is None:
-            package = ExportService(db).get_package(package_id)
-            exists = package is not None
+            package = service.get_package(package_id)
+            if package is None:
+                status_code, code, message = 404, "export_package_not_downloadable", "Exportpaket nicht gefunden."
+            elif package.status != "created":
+                status_code, code = 409, "export_package_blocked"
+                message = "Für diesen älteren Eintrag wurde keine Datei erzeugt. Bitte ein neues PDF erstellen."
+            else:
+                status_code, code = 409, "export_package_stale_or_unbound"
+                message = "Das PDF gehört zu einem früheren oder ungebundenen Datenstand. Bitte neu erstellen."
             payload = ApiResponse(
                 status="error",
                 errors=[
                     {
-                        "code": (
-                            "export_package_blocked" if package and package.status != "created"
-                            else "export_package_stale_or_unbound" if exists
-                            else "export_package_not_downloadable"
-                        ),
-                        "message": f"Exportpaket nicht gefunden oder blockiert: {package_id}",
+                        "code": code,
+                        "message": message,
                         "field": "package_id",
                     }
                 ],
@@ -7021,7 +7025,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             return Response(
                 content=json.dumps(payload, ensure_ascii=False),
                 media_type="application/json",
-                status_code=409 if exists else 404,
+                status_code=status_code,
             )
         package, content = rendered
         safe_label = (
@@ -8890,7 +8894,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             / f"var/solana_service_swap_evidence/latest_{year}_service_swap_evidence.json",
         ]
         cache_fingerprint = {
-            "schema": "tax_year_evidence_package_v2",
+            "schema": "tax_year_evidence_package_v3",
             "app_version": __version__,
             "year": year,
             "input_binding_sha256": input_binding,
@@ -9813,12 +9817,14 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             "label": f"steuerreport-v2-tax-year-{year}-evidence-package",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "year": year,
+            "download_available": True,
             "export_ready": annual_status.final_available,
             "technical_export_ready": filing_summary.export_ready,
             "filing_status": "final" if annual_status.final_available else "preview",
             "readiness_summary": annual_status.summary,
             "readiness_dimensions": annual_status.dimensions,
             "open_review_issues": annual_status.review.issues_open,
+            "warnings": [warning.model_dump(mode="json") for warning in annual_status.export_warnings],
             "input_binding_sha256": input_binding,
             "binding_version": BINDING_VERSION,
             "calculation_run_id": calculation_run_id,
@@ -9833,6 +9839,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             ),
         }
 
+        warning_lines = "".join(f"- {warning.message}\n" for warning in annual_status.export_warnings)
+        warning_section = f"Prüfhinweise:\n{warning_lines}\n" if warning_lines else ""
         with zipfile.ZipFile(
             buffer, mode="w", compression=zipfile.ZIP_DEFLATED
         ) as package:
@@ -9849,6 +9857,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     f"Wallet-FIFO: {wallet_fifo_delta.status}, "
                     f"offene Luecken {wallet_fifo_delta.unmatched_count}, "
                     f"Transfers {wallet_fifo_delta.transfer_traces_count}\n\n"
+                    f"{warning_section}"
                     "Governance-Nachweise:\n"
                     "00_Manifest: BMF-Matrix, Zeitpraezisions-Audit und Quellenregistry\n"
                     "06_Solana_FIFO_Belege: neuester versionierter Wallet-FIFO-Run\n"

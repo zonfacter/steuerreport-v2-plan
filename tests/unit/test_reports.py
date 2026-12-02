@@ -56,7 +56,7 @@ def test_report_center_collects_existing_export_surfaces(tmp_path):
     center = ReportCenterService(store).center()
 
     assert center.export_allowed is True
-    assert center.export_status == "Vorschau technisch erzeugbar"
+    assert center.export_status == "Export mit Hinweisen möglich"
     assert center.max_pdf_pages_per_file == 100
     assert {action.action_id for action in center.actions} >= {
         "create-pdf",
@@ -439,7 +439,7 @@ def test_report_center_shows_created_pdf_package(tmp_path):
     assert pdf.package_id is not None
 
 
-def test_report_center_blocks_pdf_when_export_gate_blocks(tmp_path):
+def test_report_center_keeps_pdf_available_with_review_warnings(tmp_path):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     batch = CsvRawImporter(store).import_text(
         source="pionex",
@@ -454,10 +454,12 @@ def test_report_center_blocks_pdf_when_export_gate_blocks(tmp_path):
         action for action in center.actions if action.action_id == "create-pdf"
     )
 
-    assert center.export_allowed is False
-    assert pdf_action.enabled is False
+    assert center.export_allowed is True
+    assert pdf_action.enabled is True
+    assert "mit Hinweisen" in center.export_status
     assert any(
-        warning.code == "export_gate_blocked" for warning in center.quality_warnings
+        warning.code == "export_with_warnings" and not warning.blocks_export
+        for warning in center.quality_warnings
     )
 
 
@@ -966,6 +968,11 @@ def test_tax_year_evidence_package_download_endpoint_contains_year_files(tmp_pat
         )
         assert manifest["year"] == 2021
         assert manifest["label"] == "steuerreport-v2-tax-year-2021-evidence-package"
+        assert manifest["download_available"] is True
+        assert manifest["filing_status"] == "preview"
+        assert manifest["export_ready"] is False
+        assert any(warning["code"] == "filing_readiness_open" for warning in manifest["warnings"])
+        assert "Prüfhinweise:" in package.read("README.txt").decode("utf-8")
         assert manifest["files"]
         manifest_paths = {file["path"] for file in manifest["files"]}
         assert (

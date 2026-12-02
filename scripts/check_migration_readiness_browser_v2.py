@@ -16,6 +16,9 @@ from playwright.sync_api import Error as PlaywrightError, expect, sync_playwrigh
 from ux_workspace_fixtures import WorkspaceFixture
 
 
+WARNING = {"code": "fee_assignment_pending", "message": "Eine Gebühr muss fachlich zugeordnet werden."}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
@@ -59,6 +62,8 @@ def main():
                     del data["readiness"]["snapshot_binding_status"]
                 # Contradictory final=true for old/unbound states must not leak through.
                 data.update(final_available=state["final"], summary="Synthetischer Pruefstand")
+                if not state["final"]:
+                    data["export_warnings"] = [WARNING]
                 fixture.send(route, data)
             elif parsed.path.startswith("/api/v1/tax-years/") and parsed.path.count("/") == 4 and state["mode"].startswith("annual_"):
                 if state["mode"] == "annual_loading":
@@ -119,20 +124,23 @@ def main():
                             expect(page.get_by_role("link", name="Vorschau öffnen", exact=True)).to_have_attribute(
                                 "href", origin + "/api/v1/tax-years/2024/filing-summary.html")
                             button = page.get_by_role("button", name="Paket erstellen / laden" if scenario == "final" else "Vorschaupaket erstellen / laden", exact=True)
-                            if scenario in {"loading", "error"}:
-                                expect(button).to_be_disabled()
-                            else:
-                                expect(button).to_be_enabled()
-                            expect(page.get_by_text("Technischer PDF-Export möglich; keine finale Jahresfreigabe", exact=True)).to_be_visible()
+                            expect(button).to_be_enabled()
+                            expect(page.get_by_role("button", name="Jahres-PDF-Vorschau erzeugen", exact=True)).to_be_enabled()
                         screenshot(page, f"{kind}-{scenario}-{width}")
                         if kind == "export" and scenario == "current":
                             button.click()
                             dialog = page.get_by_role("dialog", name="Vorschau-Belegpaket", exact=True)
                             expect(dialog).to_contain_text("Steuerjahr 2024")
-                            expect(dialog).to_contain_text("Ein Download erteilt keine finale Jahresfreigabe")
+                            expect(dialog).to_contain_text("Die Bestätigung erteilt keine Freigabe zur steuerlichen Abgabe")
+                            expect(dialog).to_contain_text(WARNING["message"])
+                            downloaded_before = sum(path.endswith("evidence-package.zip") for _, path in calls)
+                            dialog.get_by_role("button", name="Abbrechen", exact=True).click()
+                            expect(dialog).to_have_count(0)
+                            assert sum(path.endswith("evidence-package.zip") for _, path in calls) == downloaded_before
+                            button.click()
                             screenshot(page, f"export-preview-dialog-{width}")
                             with page.expect_download() as downloaded:
-                                dialog.get_by_role("button", name="Bestätigen und herunterladen", exact=True).click()
+                                dialog.get_by_role("button", name="Trotz Hinweisen herunterladen", exact=True).click()
                             with zipfile.ZipFile(downloaded.value.path()) as archive:
                                 assert json.loads(archive.read("manifest.json"))["filing_status"] == "preview"
                             assert ("GET", "/api/v1/export/tax-years/2024/evidence-package.zip") in calls

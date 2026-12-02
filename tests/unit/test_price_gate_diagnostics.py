@@ -136,7 +136,7 @@ def test_current_diagnostic_never_fills_an_unpriced_snapshot_or_opens_gate(tmp_p
     assert unpriced.price_eur is None and unpriced.value_eur is None
 
 
-def test_stale_diagnostic_keeps_tax_coverage_review_and_export_blocked(tmp_path):
+def test_stale_diagnostic_keeps_tax_coverage_review_and_warns_on_export(tmp_path):
     store = DuckDbStore(tmp_path / "tax.duckdb")
     store.add_canonical_event(CanonicalEventCreate(
         source="fixture", account="wallet", event_time=AT - timedelta(days=1),
@@ -159,7 +159,10 @@ def test_stale_diagnostic_keeps_tax_coverage_review_and_export_blocked(tmp_path)
     assert tax.tax_lines[0].acquisition_cost_eur == Decimal("8")
     assert tax.tax_lines[0].disposal_proceeds_eur == Decimal("0")
     assert not ReviewService(store).gate().allow_export
-    assert not ExportService(store).readiness().allow_export
+    readiness = ExportService(store).readiness()
+    assert readiness.allow_export
+    assert not readiness.final_filing_allowed
+    assert any(warning.code == "missing_event_price" for warning in readiness.warnings)
     report = AsOfPriceGateService(store).report(as_of=AT)
     assert report.gate.stale_price_count == 1
     assert not report.strict_ready

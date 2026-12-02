@@ -1016,7 +1016,10 @@ def test_external_price_backfill_never_backdates_first_available_following_price
     assert body["jobs"][0]["reason"] == "asset_usd_missing"
     assert store.latest_price_points() == {}
     assert requested_dates == ["2023-04-20"]
-    assert not ExportService(store).readiness().allow_export
+    readiness = ExportService(store).readiness()
+    assert readiness.allow_export
+    assert not readiness.final_filing_allowed
+    assert any(item.code == "missing_event_price" for item in readiness.warnings)
 
 
 def test_current_portfolio_price_backfill_imports_live_price(tmp_path, monkeypatch):

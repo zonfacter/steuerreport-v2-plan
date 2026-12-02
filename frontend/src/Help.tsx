@@ -45,18 +45,18 @@ export const HELP_TOPICS = [
     "Gleiche Transfers zwischen eigenen Wallets und Boersen nach Transaktions-ID, Zeit, Menge und Gebuehren ab.",
     "Unterscheide tatsaechliche EUR-Ein- und Auszahlungen, interne Transfers und Handels- beziehungsweise Swapvolumen."
   ], caution: "Handelsvolumen ist weder Einkommen noch ausgezahltes Geld. Gewinn oder Verlust ist eine separate Berechnung." },
-  { id: "review", title: "Hinweise und blockierte Auswertungen bearbeiten", keywords: "blockiert fehler warnung export gate preis fehlt unmatched", steps: [
+  { id: "review", title: "Offene Prüfpunkte bearbeiten", keywords: "blockiert fehler warnung export gate preis fehlt unmatched", steps: [
     "Oeffne einen Hinweis und lies Ursache, betroffene Quelle sowie die verknuepfte Belegspur.",
     "Beschaffe fehlende Originalbelege oder pruefe Importzuordnung, Preis und Transferbezug. Dokumentiere eine Entscheidung mit Begruendung und Belegstelle.",
     "Berechne nach einer fachlichen Korrektur neu und kontrolliere, ob der Hinweis und seine Auswirkungen nachvollziehbar geklaert sind."
-  ], caution: "Ein Hinweis darf nicht allein fuer einen Export bestaetigt werden. Ein blockiertes Gate zeigt eine offene Voraussetzung und ist keine automatisch zu uebergehende Fehlermeldung." },
+  ], caution: "Du kannst trotz offener Prüfpunkte exportieren. Die Hinweise bleiben bis zur fachlichen Klärung offen." },
   { id: "tax", title: "Ein Steuerjahr nachvollziehen", keywords: "fifo lot gewinn verlust rewards mining staking derivate anschaffungskosten", steps: [
     "Waehle zuerst das Steuerjahr. Beginne mit der gefuehrten Ansicht; nutze Belege und Details fuer die Nachpruefung einzelner Zahlen.",
     "Pruefe Gewinn/Verlust, Erloese, Anschaffungskosten, Rewards und Derivate getrennt. Verfolge auffaellige Betraege bis zum Ereignis und dessen Quelle.",
     "Kontrolliere fehlende Anschaffungen, Preisabdeckung und die verwendete Methode. Vergleiche vorhandene Abgabestaende mit der aktuellen Auswertung."
   ], caution: "Die Softwareauswertung ist keine individuelle steuerliche Freigabe. Insbesondere betriebliche Zuordnung und Korrekturen bereits abgegebener Erklaerungen fachlich pruefen lassen." },
   { id: "export", title: "Berichte und pruefbare Belege exportieren", keywords: "pdf zip csv json download bericht anlagen finanzamt manifest hash", steps: [
-    "Prüfe das gemeinsame Steuerjahr und die getrennten Voraussetzungen für Datenabdeckung, Berechnung, Review, Jahresbestätigung und Export. Eine Vorschau ist keine finale Jahresfreigabe.",
+    "Prüfe das ausgewählte Steuerjahr. Vor dem Export einer Jahres-PDF oder eines Belegpakets werden offene Prüfpunkte angezeigt. Du kannst den Download dann bestätigen.",
     "Jahresvorschau, Jahrescheckliste und Jahres-Belegpaket beziehen sich auf das gewählte Jahr, nicht auf Filter der Transaktionsliste. Die globalen PDF-Werkzeuge sind gesondert gekennzeichnet. Das ZIP-Paket speichert einen lokalen Cache und verlangt eine Bestätigung.",
     "Waehle den passenden Bericht oder das Jahres-Belegpaket. Nutze PDF fuer die Leseansicht und strukturierte Dateien fuer die Nachpruefung.",
     "Bewahre Bericht, Quelldateien und Manifest gemeinsam auf. Kontrolliere Jahr, Methode und Erstellungsstand vor einer Weitergabe."
