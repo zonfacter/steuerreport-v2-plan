@@ -68,7 +68,7 @@ class HistoryPreview:
                     select count(*) from canonical_events e
                     left join raw_objects r on r.raw_object_id=e.raw_object_id
                     where lower(e.source)=? and e.event_time>=? and e.event_time<=?
-                      and (e.account=? or (?='bitget' and e.account=?)
+                      and (e.account=? or (?='bitget' and e.account=? and e.quantity<>0)
                            or not starts_with(coalesce(e.account, ''), 'connection:'))
                       and coalesce(json_extract_string(r.payload_json, '$.history_scope_identity'), '')=''
                       {matched_filter}
