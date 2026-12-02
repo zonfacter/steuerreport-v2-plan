@@ -6,13 +6,14 @@ from steuerreport_v2.paths import PROJECT_ROOT as SOFTWARE_ROOT
 import argparse
 import base64
 import json
-import shutil
+import os
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.db.offline_snapshot import clone_offline_database
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.file_raw_importer import FileRawImporter
@@ -75,23 +76,15 @@ def curated_candidates(root: Path = USERTRANSFER) -> list[ImportCandidate]:
     return candidates
 
 
-def backup_database(db_path: Path) -> Path | None:
-    if not db_path.exists():
+def backup_database(db_path: Path, *, expected_sha256: str | None = None) -> tuple[Path, str] | None:
+    if not os.path.lexists(db_path):
         return None
     backup_dir = db_path.parent / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = backup_dir / f"{db_path.stem}_before_real_sources_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
-
-
-def preview_database(db_path: Path) -> Path:
-    if not db_path.exists():
-        return db_path
-    target = Path(tempfile.gettempdir()) / f"{db_path.stem}_real_sources_preview{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
+    result = clone_offline_database(db_path, target, expected_sha256=expected_sha256)
+    return target, result.target_sha256
 
 
 def preview_candidate(importer: FileRawImporter, candidate: ImportCandidate) -> dict[str, object]:
@@ -110,12 +103,14 @@ def preview_candidate(importer: FileRawImporter, candidate: ImportCandidate) -> 
 
 def run(args: argparse.Namespace) -> int:
     db_path = Path(args.db)
-    store_path = db_path if args.execute else preview_database(db_path)
-    store = DuckDbStore(store_path)
-    importer = FileRawImporter(CsvRawImporter(store))
     candidates = curated_candidates(Path(args.usertransfer))
-
-    previews = [preview_candidate(importer, candidate) for candidate in candidates]
+    source_sha = None
+    with tempfile.TemporaryDirectory(prefix="steuerreport-real-sources-") as work_dir:
+        preview_path = Path(work_dir) / "preview.duckdb"
+        if os.path.lexists(db_path):
+            source_sha = clone_offline_database(db_path, preview_path).source_sha256
+        preview = FileRawImporter(CsvRawImporter(DuckDbStore(preview_path)))
+        previews = [preview_candidate(preview, candidate) for candidate in candidates]
     skipped_empty = [item for item in previews if item["rows"] == 0]
     rejected = [item for item in previews if item["rows"] != 0 and not item["can_import"]]
     accepted = [item for item in previews if item["can_import"] and item["rows"] != 0]
@@ -136,7 +131,11 @@ def run(args: argparse.Namespace) -> int:
     if not args.execute:
         return 0
 
-    backup = backup_database(db_path)
+    if (source_sha is not None) != os.path.lexists(db_path):
+        raise RuntimeError("database_changed_since_preview")
+    backup = backup_database(db_path, expected_sha256=source_sha)
+    store = DuckDbStore(db_path)
+    importer = FileRawImporter(CsvRawImporter(store))
     if args.replace_sources:
         for source in ("binance", "pionex", "helium", "bitget"):
             store.delete_import_batches_by_source(source)
@@ -164,7 +163,9 @@ def run(args: argparse.Namespace) -> int:
     print(
         json.dumps(
             {
-                "backup": str(backup) if backup is not None else None,
+                "backup": str(backup[0]) if backup is not None else None,
+                "backup_sha256": backup[1] if backup is not None else None,
+                "backup_scope": "database_only" if backup is not None else None,
                 "imported": imported,
                 "pipeline": pipeline.model_dump(mode="json"),
             },

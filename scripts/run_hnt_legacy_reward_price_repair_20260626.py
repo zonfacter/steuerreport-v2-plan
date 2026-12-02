@@ -5,7 +5,6 @@ from steuerreport_v2.paths import configured_import_path
 
 import argparse
 import json
-import shutil
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -531,15 +530,6 @@ def build_report(
         "failures": failures,
         "rows": rows,
     }
-
-
-def backup_database(db_path: Path) -> Path:
-    backup_dir = db_path.parent / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    target = backup_dir / f"{db_path.stem}_before_hnt_legacy_reward_price_repair_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
 
 
 def ensure_utc(value: datetime) -> datetime:

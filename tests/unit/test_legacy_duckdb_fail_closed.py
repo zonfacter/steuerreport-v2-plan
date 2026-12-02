@@ -18,6 +18,15 @@ JUP_SCRIPT = "import_jup_solscan_balance_change_v2"
 HELIUM_SCRIPT = "import_helium_solana_reward_evidence_v2"
 APPLY_HELPERS = {V1_SCRIPT: "_run_full_import", JUP_SCRIPT: "_apply", HELIUM_SCRIPT: "apply_import"}
 SCRIPTS = tuple(APPLY_HELPERS)
+LEGACY_APPLY_SCRIPTS = (
+    "apply_binance_earn_history_refresh_v2",
+    "apply_jup_deterministic_evidence_closure_v2",
+    "apply_main_solana_evidence_closure_v2",
+    "apply_mint_exact_solana_prices_v2",
+    "apply_moonpay_trade_history_evidence_v2",
+    "apply_pionex_hnt_reconciliation_v2",
+    "apply_solana_defi_position_principal_closure_v2",
+)
 
 
 def load_script(name):
@@ -25,6 +34,29 @@ def load_script(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("name", LEGACY_APPLY_SCRIPTS)
+def test_unverified_legacy_live_apply_refuses_before_reading_any_path(name, capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("STEUERREPORT_PRIVATE_PROFILE", "")
+    monkeypatch.setenv("STEUERREPORT_STATE_DIR", str(tmp_path / "state"))
+    module = load_script(name)
+    def forbidden(*args, **kwargs):
+        pytest.fail("Legacy CLI must not enter the database, copying, or follow-up work")
+
+    monkeypatch.setattr(module, "DuckDbStore", forbidden)
+    monkeypatch.setattr("shutil.copy2", forbidden)
+    outcome = module.run(SimpleNamespace(execute=True))
+    if isinstance(outcome, tuple):
+        result, code = outcome
+    else:
+        code = outcome
+        result = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert result["status"] == "blocked"
+    assert result["blocked_reason"] == "unsafe_database_snapshot_and_restore_unavailable"
+    assert result["target_changed"] is result["stage_attempted"] is result["restore_attempted"] is False
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("name", SCRIPTS)

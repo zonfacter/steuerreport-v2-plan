@@ -20,8 +20,18 @@ from steuerreport_v2.domain.derivative_cash import (
     BITGET_NEUTRAL_ACTIONS,
     bitget_financial_row,
 )
-from steuerreport_v2.domain.import_context import bitget_import_context
+from steuerreport_v2.domain.import_context import (
+    bind_bitget_account_context,
+    bitget_import_context,
+    bitget_market_symbol,
+    bitget_scoped_account,
+)
+from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reason
 from steuerreport_v2.importers.bitget_csv import dict_reader as bitget_dict_reader
+from steuerreport_v2.importers.bitget_trade_evidence import (
+    apply_bitget_trade_evidence_columns,
+    is_bitget_order_detail,
+)
 from steuerreport_v2.importers.binance_spot_lock import BINANCE_SPOT_IMPORT_LOCK
 from steuerreport_v2.importers.source_profiles import (
     inspect_profile_columns,
@@ -75,6 +85,12 @@ class CsvRawImporter:
                     source, filename, file_hash, rows, connection_id, import_context,
                     allow_binance_history_overlap,
                 )
+        if source == "bitget":
+            with self.store.exclusive_access():
+                return self._import_rows_locked(
+                    source, filename, file_hash, rows, connection_id, import_context,
+                    allow_binance_history_overlap,
+                )
         return self._import_rows_locked(
             source, filename, file_hash, rows, connection_id, import_context,
             allow_binance_history_overlap,
@@ -90,19 +106,14 @@ class CsvRawImporter:
         import_context: dict[str, str] | None,
         allow_binance_history_overlap: bool,
     ) -> ImportBatch:
-        import_context = dict(import_context or {})
-        if source.strip().lower() == "bitget" and not import_context:
-            import_context = bitget_import_context(
-                export_timezone=None, product_scope=None, margin_pair=None,
-                allow_legacy_defaults=True,
-            )
+        import_context = self.file_import_context(source, connection_id, import_context)
         existing = self.store.get_import_batch_by_file_hash(source, file_hash, connection_id)
         if source.strip().lower() == "mexc":
             raise ValueError("MEXC benoetigt den nativen Dateiimport mit Konto-/Exportartzuordnung.")
         if existing is not None:
             if source.strip().lower() == "bitget" and (
-                existing.connection_id != connection_id
-                or existing.import_context != import_context
+                str(existing.connection_id or "") != str(connection_id or "")
+                or not self.same_bitget_import_context(existing.import_context, import_context)
             ):
                 raise ValueError("duplicate_import_scope_mismatch")
             return existing
@@ -114,6 +125,9 @@ class CsvRawImporter:
         if import_context.get("timezone_basis") == "operator_selected":
             validate_row = self._bitget_row_validator(source, import_context)
         payloads = []
+        scoped_rows: list[dict[str, str | None]] = []
+        scoped_bitget = source == "bitget" and bitget_scoped_account(connection_id, import_context) is not None
+        check_overlap = scoped_bitget and import_context.get("timezone_basis") != "source_explicit_utc"
         for row_number, row in enumerate(rows, start=1):
             if self._is_ignorable_row(source, row):
                 continue
@@ -122,19 +136,25 @@ class CsvRawImporter:
                 reasons = validate_row(raw_row, row_number)
                 if reasons:
                     raise ValueError("; ".join(reasons))
+            if check_overlap:
+                scoped_rows.append(raw_row)
             payloads.append(RawObjectCreate(
                 row_number=row_number,
                 payload_json=json.dumps(raw_row, ensure_ascii=False, sort_keys=True),
             ))
 
-        batch = self.store.create_import_batch(
-            ImportBatchCreate(
-                source=source, filename=filename, file_hash=file_hash,
-                connection_id=connection_id,
-                import_context=import_context,
-            )
+        batch_create = ImportBatchCreate(
+            source=source, filename=filename, file_hash=file_hash,
+            connection_id=connection_id, import_context=import_context,
         )
+        if check_overlap:
+            reason = bitget_overlap_reason(self.store, scoped_rows, connection_id, import_context)
+            if reason:
+                raise ValueError(reason)
+        if scoped_bitget:
+            return self.store.create_import_batch_with_raw(batch_create, payloads)
 
+        batch = self.store.create_import_batch(batch_create)
         self.store.add_raw_objects(batch.batch_id, payloads)
         updated = self.store.get_import_batch(batch.batch_id)
         if updated is None:
@@ -189,15 +209,17 @@ class CsvRawImporter:
         matched, missing = inspect_profile_columns(profile, columns)
         file_hash = self.hash_text(content)
         duplicate = self.store.get_import_batch_by_file_hash(source, file_hash, connection_id)
-        import_context = dict(import_context or {})
-        if source.strip().lower() == "bitget" and not import_context and allow_legacy_bitget_context:
-            import_context = bitget_import_context(
-                export_timezone=None, product_scope=None, margin_pair=None,
-                allow_legacy_defaults=True,
-            )
+        import_context = self.file_import_context(source, connection_id, import_context, allow_legacy_bitget_context)
+        if source == "bitget":
+            matched, missing = apply_bitget_trade_evidence_columns(columns, matched, missing, import_context)
         sample_rows: list[dict[str, str | None]] = []
         blocking_reasons: list[str] = []
         validate_row = self._bitget_row_validator(source, import_context)
+        scoped_rows: list[dict[str, str | None]] = []
+        check_overlap = (
+            source == "bitget" and duplicate is None
+            and bitget_scoped_account(connection_id, import_context) is not None
+        )
         row_count = 0
         for row in reader:
             row_count += 1
@@ -205,6 +227,12 @@ class CsvRawImporter:
                 blocking_reasons.extend(validate_row(row, row_count))
             if len(sample_rows) < sample_limit:
                 sample_rows.append(dict(row))
+            if check_overlap and not self._is_ignorable_row(source, row):
+                scoped_rows.append(self._stringify_row(row))
+        if scoped_rows and not blocking_reasons:
+            reason = bitget_overlap_reason(self.store, scoped_rows, connection_id, import_context)
+            if reason:
+                blocking_reasons.append(reason)
         return CsvImportPreview(
             source=source,
             filename=filename,
@@ -229,6 +257,35 @@ class CsvRawImporter:
             file_sha256=file_hash,
             import_fingerprint=file_hash,
         )
+
+    @staticmethod
+    def file_import_context(
+        source: str,
+        connection_id: str | None,
+        import_context: dict[str, str] | None,
+        allow_legacy_bitget_context: bool = True,
+    ) -> dict[str, str]:
+        context = dict(import_context or {})
+        if source != "bitget":
+            return context
+        if not context and allow_legacy_bitget_context:
+            context = bitget_import_context(
+                export_timezone=None, product_scope=None, margin_pair=None,
+                allow_legacy_defaults=True,
+            )
+        return bind_bitget_account_context(connection_id, context)
+
+    @staticmethod
+    def same_bitget_import_context(existing: dict[str, str], incoming: dict[str, str]) -> bool:
+        # A byte-identical legacy batch is not converted into a new account by
+        # importing it again. Its time and product selection must still match.
+        def comparable(context: dict[str, str]) -> dict[str, str]:
+            return {
+                key: bitget_market_symbol(value) if key == "margin_pair" else value
+                for key, value in context.items() if key != "account_scope_version"
+            }
+
+        return comparable(existing) == comparable(incoming)
 
     def hash_text(self, content: str) -> str:
         return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -283,6 +340,26 @@ class CsvRawImporter:
             scope = import_context.get("product_scope")
             if scope not in {"spot", "usdt_futures", "isolated_margin"}:
                 return []
+            if scope == "isolated_margin":
+                pair = normalizer._first_value(normalized, ["trading pair", "pair", "symbol"])
+                selected_pair = import_context.get("margin_pair")
+                if pair and selected_pair and bitget_market_symbol(pair) != bitget_market_symbol(selected_pair):
+                    return [f"Zeile {row_number}: Handelspaar widerspricht dem ausgewaehlten Isolated-Margin-Konto."]
+            action = (normalizer._first_value(normalized, list(profile.type_columns)) or "").strip().lower()
+            native_futures = (
+                bitget_financial_row(normalized)
+                and action in BITGET_DERIVATIVE_ACTIONS | BITGET_NEUTRAL_ACTIONS
+                and any(str(normalized.get(column) or "").strip() for column in ("futures", "margin mode"))
+            )
+            legacy_futures = (
+                action in BITGET_DERIVATIVE_ACTIONS
+                and bool(str(normalized.get("trading pair") or "").strip())
+                and any(str(normalized.get(column) or "").strip() for column in (
+                    "surplus/deduction (after fee)", "surplus/deduction (before fee)",
+                ))
+            )
+            if (native_futures or legacy_futures) and scope != "usdt_futures":
+                return [f"Zeile {row_number}: Der Futures-Beleg widerspricht dem ausgewaehlten Bitget-Produktscope."]
             fee_raw = normalizer._first_value(normalized, list(profile.fee_quantity_columns))
             if fee_raw is None:
                 return []
@@ -291,24 +368,16 @@ class CsvRawImporter:
             if fee is None or not fee.is_finite():
                 return [f"Zeile {row_number}: {label}eintrag ist nicht als Zahl interpretierbar; Originalbeleg pruefen."]
             fee_asset = normalizer._first_value(normalized, list(profile.fee_asset_columns))
+            if (
+                scope == "spot" and import_context.get("account_scope_version") == "1"
+                and is_bitget_order_detail(normalized)
+            ):
+                fee_asset = fee_asset or normalizer._first_value(normalized, ["fee coin", "fee currency"])
             if fee == 0 or (fee_asset and fee_asset.strip()):
                 return []
             if scope == "usdt_futures":
-                action = (normalizer._first_value(normalized, list(profile.type_columns)) or "").strip().lower()
                 settlement_coin = str(normalized.get("coin") or "").strip().upper()
                 event_asset = (normalizer._first_value(normalized, list(profile.asset_columns)) or "").strip().upper()
-                native_futures = (
-                    bitget_financial_row(normalized)
-                    and action in BITGET_DERIVATIVE_ACTIONS | BITGET_NEUTRAL_ACTIONS
-                    and any(str(normalized.get(column) or "").strip() for column in ("futures", "margin mode"))
-                )
-                legacy_futures = (
-                    action in BITGET_DERIVATIVE_ACTIONS
-                    and bool(str(normalized.get("trading pair") or "").strip())
-                    and any(str(normalized.get(column) or "").strip() for column in (
-                        "surplus/deduction (after fee)", "surplus/deduction (before fee)",
-                    ))
-                )
                 if settlement_coin and settlement_coin == event_asset and (native_futures or legacy_futures):
                     return []
             return [f"Zeile {row_number}: {label} ohne belegte Gebuehrenwaehrung; Originalbeleg und separates Gebuehrenkonto pruefen."]

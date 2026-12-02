@@ -16,6 +16,7 @@ from steuerreport_v2.domain.history import HistoryService, _Signal
 from steuerreport_v2.domain.history_preview import HistoryPreview
 from steuerreport_v2.domain.history_storage import HistoryStorage
 from steuerreport_v2.domain.history_types import HistoryFetchError, HistoryRecord, HistoryTarget
+from steuerreport_v2.domain.import_context import bitget_import_context
 from steuerreport_v2.domain.portfolio import PortfolioService
 from steuerreport_v2.domain.request_limits import RequestCancelled, RequestLimiter
 from steuerreport_v2.domain.source_registry import SourceRegistryService
@@ -143,6 +144,46 @@ def test_connection_bound_accountless_binance_csv_still_hits_legacy_api_overlap_
         },
         "_records": {record.identity: storage.write_record(job_id, record)},
     }
+    with pytest.raises(HistoryFetchError, match="history_legacy_account_assignment_required"):
+        HistoryPreview(store).prepare(job, target)
+
+
+def test_bitget_api_history_checks_spot_bookings_but_accepts_futures_and_spot_evidence(history_store):
+    store = history_store
+    connection_id = str(uuid4())
+    account = f"connection:{connection_id}"
+    importer = CsvRawImporter(store)
+    normalizer = RawNormalizer(store)
+    futures_context = bitget_import_context(export_timezone="UTC", product_scope="usdt_futures", margin_pair=None)
+    spot_context = bitget_import_context(export_timezone="UTC", product_scope="spot", margin_pair=None)
+    futures = "Date,Coin,Type,Amount\n2025-01-01T11:00:00Z,USDT,deposit,1\n"
+    evidence = (
+        "Date,Order,Pair,Base Coin,Quote Coin,Side,Price,Amount,Total\n"
+        "2025-01-01T11:00:00Z,order-1,BTC/USDT,BTC,USDT,buy,28,1,28\n"
+    )
+    for data, context in [(futures, futures_context), (evidence, spot_context)]:
+        batch = importer.import_text("bitget", "fixture.csv", data, connection_id, import_context=context)
+        normalizer.normalize_batch(batch.batch_id)
+
+    record = HistoryRecord("fixture-api-fill", "bitget", [{
+        "date": "2025-01-01T12:00:00Z", "coin": "BTC", "type": "buy", "amount": "1",
+        "quote_asset": "USDT", "quote_quantity": "28", "account": account,
+        "id": "fixture-api-fill",
+    }], {"endpoint": "/api/v2/spot/trade/fills"})
+    target = HistoryTarget(source_ref(account), "Synthetic Bitget", "bitget", account,
+                           connection_id=connection_id)
+    job_id = str(uuid4())
+    storage = HistoryStorage(store)
+    job = {
+        "id": job_id,
+        "_options": {"start": "2025-01-01T00:00:00+00:00", "end": "2025-01-01T23:59:59+00:00"},
+        "_records": {record.identity: storage.write_record(job_id, record)},
+    }
+    assert HistoryPreview(store).prepare(job, target)["new_records"] == 1
+
+    spot = "Date,Coin,Type,Amount\n2025-01-01T12:00:00Z,BTC,deposit,1\n"
+    batch = importer.import_text("bitget", "spot.csv", spot, connection_id, import_context=spot_context)
+    assert normalizer.normalize_batch(batch.batch_id)[0].account == f"{account}:bitget:spot"
     with pytest.raises(HistoryFetchError, match="history_legacy_account_assignment_required"):
         HistoryPreview(store).prepare(job, target)
 

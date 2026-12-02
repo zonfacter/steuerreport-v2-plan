@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from dataclasses import dataclass
 import hashlib
@@ -13,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from typing import BinaryIO
 
 import duckdb
 
@@ -29,6 +32,18 @@ class OfflineDatabaseCloneResult:
     target_sha256: str
     size_bytes: int
     table_count: int
+
+
+def blocked_legacy_database_operation() -> dict[str, object]:
+    """Report refusal before touching any database or backup file."""
+    return {
+        "status": "blocked",
+        "blocked_reason": "unsafe_database_snapshot_and_restore_unavailable",
+        "target_changed": False,
+        "stage_attempted": False,
+        "restore_attempted": False,
+        "recovery_guide": "docs/OFFLINE_DATENBANKKOPIE.md",
+    }
 
 
 def _identifier(value: str) -> str:
@@ -63,6 +78,37 @@ def _validate_tables(connection: duckdb.DuckDBPyConnection) -> int:
         while rows.fetchmany(1024):
             pass
     return len(tables)
+
+
+def verify_locked_offline_file(path: Path, stream: BinaryIO, expected_sha256: str) -> None:
+    """Recheck a locked file before publishing or deleting its pathname."""
+    stream.seek(0)
+    if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha256:
+        raise OfflineDatabaseCloneError("source_changed")
+    _no_symlinks(path)
+    current = path.stat()
+    if _sidecars(path) or current.st_nlink != 1 or _identity(current) != _identity(os.fstat(stream.fileno())):
+        raise OfflineDatabaseCloneError("source_changed")
+
+
+@contextmanager
+def locked_offline_database_file(path: Path) -> Iterator[BinaryIO]:
+    """Guard a local database in a standalone maintenance process."""
+    path = path.expanduser().absolute()
+    if any(part.endswith((".wal", ".tmp")) for part in path.parts):
+        raise OfflineDatabaseCloneError("reserved_sidecar_path")
+    _no_symlinks(path)
+    initial = path.stat()
+    if not stat.S_ISREG(initial.st_mode) or initial.st_nlink != 1:
+        raise OfflineDatabaseCloneError("source_not_unique_regular_file")
+    if _sidecars(path):
+        raise OfflineDatabaseCloneError("source_pending_state")
+    with duckdb.connect(str(path), read_only=True, config={"enable_external_access": False}) as connection:
+        with path.open("rb") as stream:
+            if _sidecars(path) or _identity(os.fstat(stream.fileno())) != _identity(initial):
+                raise OfflineDatabaseCloneError("source_changed")
+            _validate_tables(connection)
+            yield stream
 
 
 def _clone_offline_database(

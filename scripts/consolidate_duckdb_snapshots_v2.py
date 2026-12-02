@@ -7,11 +7,17 @@ import argparse
 import hashlib
 import json
 import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from compact_duckdb_v2 import compact
+from steuerreport_v2.db.offline_snapshot import (
+    OfflineDatabaseCloneError,
+    locked_offline_database_file,
+    verify_locked_offline_file,
+)
 
 
 def _candidates(root: Path, recursive: bool) -> list[Path]:
@@ -25,35 +31,37 @@ def _candidates(root: Path, recursive: bool) -> list[Path]:
 
 def _compact_in_place(source: Path, report_dir: Path) -> dict[str, Any]:
     original_stat = source.stat()
-    temporary_compact = source.with_name(
-        source.name + f".compact-tmp-{os.getpid()}.duckdb"
-    )
-    temporary_original = source.with_name(
-        source.name + f".original-tmp-{os.getpid()}"
-    )
     path_id = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:12]
     report_path = report_dir / (
         f"{source.name}-{original_stat.st_mtime_ns}-{path_id}.json"
     )
-    verification = compact(source, temporary_compact, report_path)
-    if verification["status"] != "verified":
-        raise RuntimeError(f"Compaction was not verified for {source}")
-
-    os.replace(source, temporary_original)
-    try:
-        os.replace(temporary_compact, source)
-        os.chmod(source, original_stat.st_mode & 0o777)
-        os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-    except Exception:
-        source.unlink(missing_ok=True)
-        os.replace(temporary_original, source)
-        raise
-
-    if source.stat().st_size != verification["target_size_bytes"]:
-        source.unlink(missing_ok=True)
-        os.replace(temporary_original, source)
-        raise RuntimeError(f"Final compact file size mismatch for {source}")
-    temporary_original.unlink()
+    with tempfile.TemporaryDirectory(prefix=".duckdb-compaction-", dir=source.parent) as work_dir:
+        temporary_compact = Path(work_dir) / "compact.duckdb"
+        verification = compact(source, temporary_compact, report_path)
+        if verification["status"] != "verified":
+            raise RuntimeError(f"Compaction was not verified for {source}")
+        os.chmod(temporary_compact, original_stat.st_mode & 0o777)
+        os.utime(temporary_compact, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+        with (
+            locked_offline_database_file(source) as original,
+            locked_offline_database_file(temporary_compact) as replacement,
+        ):
+            verify_locked_offline_file(source, original, verification["source_sha256"])
+            verify_locked_offline_file(temporary_compact, replacement, verification["target_sha256"])
+            if os.fstat(replacement.fileno()).st_size != verification["target_size_bytes"]:
+                raise RuntimeError(f"Final compact file size mismatch for {source}")
+            os.fsync(replacement.fileno())
+            # One atomic publication, while both inodes are guarded by native DuckDB locks.
+            os.replace(temporary_compact, source)
+            try:
+                verify_locked_offline_file(source, replacement, verification["target_sha256"])
+                directory = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            except (OSError, OfflineDatabaseCloneError):
+                raise RuntimeError("compaction_publication_state_unknown") from None
     return {
         "status": "verified_compact_replacement",
         "path": str(source),

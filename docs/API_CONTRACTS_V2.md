@@ -783,11 +783,13 @@ Fuer Bitget-Dateien akzeptiert der Assistent zusaetzlich `connection_id`,
 `isolated_margin`) und bei Isolated Margin `bitget_margin_pair`. Der gefuehrte
 Import sperrt die Ausfuehrung, wenn eine bestehende Verbindung, eine gueltige
 IANA-Zeitzone bzw. ein fester Offset und ein Produktscope fehlen. Der Scope wird
-mit dem Batch persistiert und bildet zusammen mit der Verbindungs-ID den
-Importkontext; die normalisierte Kontoidentitaet bleibt `connection:<ID>`, damit
-die Quellenregistry die bestehende Verbindung eindeutig zuordnen kann. Der
-Produktscope erzeugt kein separates Eigentumskonto und ist kein
-Eigentumsnachweis. Explizite Offsets in Zeitwerten bleiben massgeblich. Ein
+mit dem Batch persistiert. Neue gebundene Batches fuehren `account_scope_version=1`
+und verwenden `connection:<ID>:bitget:<product_scope>` als Buchungskonto. Bei
+Isolated Margin wird das kanonische Handelspaar angehaengt. Zwei Verbindungen
+oder zwei Produktkonten bleiben auch bei gleichen Anzeigenamen und Order-IDs
+getrennt. Der Quellenbereich einer Verbindung schliesst ihre Produktkonten ein.
+Der Produktscope belegt kein wirtschaftliches Eigentum. Explizite Offsets in
+Zeitwerten bleiben massgeblich. Ein
 Widerspruch zwischen einem expliziten Zeitwert und dem UTC-Offset im Spaltenkopf
 blockiert die Vorschau. Bei Zeitwerten ohne Offset blockiert auch ein Widerspruch
 zwischen Spaltenkopf und ausgewaehlter Exportzeitzone; bei IANA-Zonen wird der
@@ -799,14 +801,22 @@ Speicherung auf `bitget` kanonisiert. Gefuehrte Importe akzeptieren keine leere
 oder nur aus Leerzeichen bestehende Zeitzone. Vorschau und `ImportBatch` liefern
 den geheimnisfreien `import_context` zur Nachvollziehbarkeit.
 
-Bei gefuehrtem Isolated-Margin-Import blockiert eine nicht interpretierbare
-Gebuehrenmenge oder eine von null verschiedene Gebuehr ohne ausgewiesenes
-Gebuehrenasset bereits die Vorschau. Ein vorhandenes Asset belegt noch nicht,
-ob eine separate Gebuehrenbuchung denselben Vorgang betrifft; eine automatische
-Zuordnung oder steuerliche Freigabe erfolgt nicht. Diese Sperre gilt nicht als
-Nachweis fuer alte direkte Rohimportpfade ohne Produktscope. Sie setzt eine
-zutreffende Auswahl von `isolated_margin` voraus; eine falsche Scope-Auswahl
-kann sie umgehen und wird nicht zuverlaessig automatisch erkannt.
+Die CSV-Pruefung kontrolliert nicht interpretierbare Gebuehren und die Waehrung
+belasteter Gebuehren vor dem Schreiben des Batches. Die belegte implizite
+Abrechnungswaehrung erkannter Derivateformate bleibt gueltig. Ein ausgewiesenes
+Gebuehrenasset allein belegt keine Verbindung zu einem separaten Spot-Debit.
+
+Neue gebundene Financial-Batches koennen gegensaetzliche `order_dealt_in`- und
+`order_dealt_out`-Zeilen desselben Kontos zu einer Handelsbuchung verbinden.
+Die Zuordnung erfordert eine eindeutige Order- bzw. Ausfuehrungsreferenz, zwei
+belegte Mengen in unterschiedlichen Assets und denselben belegten
+Ausfuehrungszeitpunkt. Jede Menge wirkt genau einmal. Auch die Originalzeile des
+Gegenbeins bleibt im Importbeleg erhalten. Mehrere Ausfuehrungen derselben Order
+benoetigen unterscheidbare Ausfuehrungs-IDs. Unvollstaendige, mehrdeutige oder
+dateiuebergreifend getrennte Financial-Beine bleiben in der fachlichen Pruefung.
+Ihre belegten Mengen bleiben sichtbar. Spot-OrderDetails duerfen als
+Ergaenzungsbelege erfasst werden und erzeugen keine zweite Bestandsbuchung.
+Technische Exporte bleiben bei offenen Pruefpunkten verfuegbar.
 
 Direkte Legacy-Rohimportpfade koennen den bisherigen UTC+08-Fallback zur
 Abwaertskompatibilitaet verwenden. In diesem Fall liefern Preview und Import
@@ -818,8 +828,8 @@ Schema 2 fuehrt das nullable Feld `raw_import_batches.connection_id` ein;
 Schema 3 fuehrt `import_context_json` fuer neue Importmetadaten ein. Vorhandene
 Nicht-Bitget-Batches erhalten den leeren Kontext `{}`; alte Bitget-Batches ohne
 Kontext erhalten nur einen Legacy-Marker fuer den nicht verifizierten UTC+8-
-Standard und einen nicht angegebenen Produktscope. Historische Rohdaten und
-Ereignisse werden nicht neu zugeordnet oder umgeschrieben. Die
+Standard und einen nicht angegebenen Produktscope. Bereits gespeicherte Bitget-
+Batches ohne Konto-Scope-Version behalten beim Replay ihre Kontozuordnung. Die
 Dateidublettenpruefung
 ist bei gebundenen Binance-Dateien verbindungsspezifisch: gleicher Hash und
 dieselbe Verbindung blockieren den Reimport; gleiche Bytes fuer eine andere

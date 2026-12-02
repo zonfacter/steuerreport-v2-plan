@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import shutil
 import tempfile
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+from steuerreport_v2.db.offline_snapshot import clone_offline_database
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = PROJECT_ROOT / "data" / "steuerreport_v2.duckdb"
@@ -39,11 +39,11 @@ def main() -> None:
     db_path = Path(args.db)
     audit_db_path = db_path
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
-    if not args.live_db:
-        temp_dir = tempfile.TemporaryDirectory(prefix="steuerreport_disposal_audit_")
-        audit_db_path = Path(temp_dir.name) / db_path.name
-        shutil.copy2(db_path, audit_db_path)
     try:
+        if not args.live_db:
+            temp_dir = tempfile.TemporaryDirectory(prefix="steuerreport_disposal_audit_")
+            audit_db_path = Path(temp_dir.name) / db_path.name
+            clone_offline_database(db_path, audit_db_path)
         with duckdb.connect(str(audit_db_path), read_only=True) as con:
             annual_rows = annual_status(con)
             top_rows = top_evidence_rows(con, year=args.focus_year, limit=max(1, args.top_limit))

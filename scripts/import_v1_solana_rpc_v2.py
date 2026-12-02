@@ -7,7 +7,6 @@ from steuerreport_v2.private_settings import private_value
 
 import argparse
 import json
-import shutil
 import sqlite3
 import tempfile
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.db.offline_snapshot import clone_offline_database
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
@@ -174,20 +174,20 @@ def _wallet(row: dict[str, Any]) -> str | None:
     return text or None
 
 
-def _snapshot_database(db_path: Path, purpose: str) -> Path:
+def _snapshot_database(db_path: Path, purpose: str) -> tuple[Path, str]:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = Path(tempfile.gettempdir()) / f"{db_path.stem}_{purpose}_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
+    result = clone_offline_database(db_path, target)
+    return target, result.source_sha256
 
 
-def _backup_database(db_path: Path) -> Path:
+def _backup_database(db_path: Path, *, expected_sha256: str) -> tuple[Path, str]:
     backup_dir = db_path.parent / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = backup_dir / f"{db_path.stem}_before_v1_solana_rpc_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
+    result = clone_offline_database(db_path, target, expected_sha256=expected_sha256)
+    return target, result.target_sha256
 
 
 def _apply(db_path: Path, rows: list[dict[str, Any]], *, replace_source: bool) -> dict[str, Any]:
@@ -232,7 +232,7 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2))
         return 2
 
-    stage_db = _snapshot_database(db_path, "v1_solana_rpc_stage")
+    stage_db, staged_source_sha = _snapshot_database(db_path, "v1_solana_rpc_stage")
     preflight = _apply(stage_db, rows, replace_source=args.replace_source)
     result["preflight_db"] = str(stage_db)
     result["preflight"] = preflight
@@ -244,9 +244,11 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2))
         return 0
 
-    backup = _backup_database(db_path)
+    backup, backup_sha = _backup_database(db_path, expected_sha256=staged_source_sha)
     applied = _apply(db_path, rows, replace_source=args.replace_source)
     result["backup"] = str(backup)
+    result["backup_sha256"] = backup_sha
+    result["backup_scope"] = "database_only"
     result["applied"] = applied
     result["target_changed"] = True
     print(json.dumps(result, indent=2))

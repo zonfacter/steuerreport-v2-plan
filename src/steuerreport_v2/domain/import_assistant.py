@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from datetime import datetime
 from uuid import UUID
 
@@ -15,7 +17,7 @@ from steuerreport_v2.contracts.imports import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.connections import ConnectionError, ConnectionService
-from steuerreport_v2.domain.import_context import bitget_import_context
+from steuerreport_v2.domain.import_context import bind_bitget_account_context, bitget_import_context
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.tax import TaxService
@@ -89,6 +91,8 @@ class ImportAssistantService:
             import_mode=request.import_mode,
             connection_id=request.connection_id,
         )
+        if request.source == "bitget":
+            import_context = bind_bitget_account_context(connection_id, import_context)
         if request.import_mode != "file":
             linked_preflights = self._linked_preflights(request)
             return ImportAssistantPreview(
@@ -152,7 +156,9 @@ class ImportAssistantService:
             warnings.append(f"Dublette erkannt: {preview.duplicate_batch_id}")
             if (
                 request.source.strip().lower() == "bitget"
-                and preview.duplicate_batch_import_context != import_context
+                and not CsvRawImporter.same_bitget_import_context(
+                    preview.duplicate_batch_import_context or {}, import_context,
+                )
             ):
                 warnings.append(
                     "Der vorhandene Batch wurde mit anderem oder unbekanntem Importkontext angelegt. Er wird nicht als Import mit der aktuellen Auswahl wiederverwendet."
@@ -180,7 +186,9 @@ class ImportAssistantService:
                 )
             if request.bitget_product_scope:
                 warnings.append(
-                    "Produktscope anhand des Originalexports pruefen: Eine falsche Auswahl kann produktspezifische Plausibilitaetspruefungen umgehen. Der Scope ist kein Eigentums- oder Unterkontonachweis."
+                    "Der gewaehlte Produktscope fuehrt ein eigenes Buchungskonto je Verbindung. "
+                    "Bei Isolated Margin trennt zusaetzlich das Handelspaar. "
+                    "Eine falsche Auswahl ordnet die Buchungen einem anderen Konto zu. Bitte den Originalexport pruefen."
                 )
             if context_error:
                 warnings.append(context_error)
@@ -245,31 +253,36 @@ class ImportAssistantService:
         )
 
     def execute(self, request: ImportAssistantRequest) -> ImportAssistantExecuteResult:
-        preview = self.preview(request)
-        if not preview.can_execute:
-            raise ValueError(preview.blocked_reason or "Import-Assistent ist blockiert.")
-        connection_id = str(request.connection_id) if request.connection_id else None
-        if request.content_base64:
-            batch = FileRawImporter(CsvRawImporter(self.store)).import_base64(
-                source=request.source,
-                filename=request.filename or "import.xlsx",
-                content_base64=request.content_base64,
-                sheet_name=request.sheet_name,
-                connection_id=str(connection_id) if connection_id else None,
-                mexc=request.mexc,
-                import_context=preview.import_context,
-            )
-        else:
-            batch = CsvRawImporter(self.store).import_text(
-                source=request.source,
-                filename=request.filename or "import.csv",
-                content=request.content or "",
-                connection_id=str(connection_id) if connection_id else None,
-                mexc=request.mexc,
-                import_context=preview.import_context,
-            )
-        run = PipelineService(self.store).rebuild_after_import(batch.batch_id)
-        return ImportAssistantExecuteResult(preview=preview, batch=batch, run=run)
+        # A concurrent Spot API preview must see the raw file and its normalized
+        # bookings together to detect a possible overlap.
+        access = self.store.exclusive_access() if request.source == "bitget" else nullcontext()
+        with access:
+            preview = self.preview(request)
+            if not preview.can_execute:
+                raise ValueError(preview.blocked_reason or "Import-Assistent ist blockiert.")
+            connection_id = str(request.connection_id) if request.connection_id else None
+            importer = CsvRawImporter(self.store)
+            if request.content_base64:
+                batch = FileRawImporter(importer).import_base64(
+                    source=request.source,
+                    filename=request.filename or "import.xlsx",
+                    content_base64=request.content_base64,
+                    sheet_name=request.sheet_name,
+                    connection_id=connection_id,
+                    mexc=request.mexc,
+                    import_context=preview.import_context,
+                )
+            else:
+                batch = importer.import_text(
+                    source=request.source,
+                    filename=request.filename or "import.csv",
+                    content=request.content or "",
+                    connection_id=connection_id,
+                    mexc=request.mexc,
+                    import_context=preview.import_context,
+                )
+            run = PipelineService(self.store).rebuild_after_import(batch.batch_id)
+            return ImportAssistantExecuteResult(preview=preview, batch=batch, run=run)
 
     def _file_preview(self, request: ImportAssistantRequest, import_context: dict[str, str]):
         connection_id = str(request.connection_id) if request.connection_id else None

@@ -6,7 +6,6 @@ from steuerreport_v2.paths import configured_import_path
 import argparse
 import importlib.util
 import json
-import shutil
 import sys
 from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
@@ -425,15 +424,6 @@ def decimal_value(value: Any) -> Decimal:
         return Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         return Decimal("0")
-
-
-def backup_database(db_path: Path) -> Path:
-    backup_dir = db_path.parent / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    target = db_path.parent / "backups" / f"{db_path.stem}_before_ready_income_price_repairs_{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, target)
-    return target
 
 
 if __name__ == "__main__":

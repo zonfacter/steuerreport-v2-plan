@@ -41,6 +41,7 @@ from steuerreport_v2.domain.price_lookup import fiat_price_point
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.domain.valuation import PriceCoverageService, PriceQualityService
+from steuerreport_v2.importers.bitget_trade_evidence import review_bitget_trade_evidence
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
 
@@ -97,6 +98,7 @@ class ReviewService:
         from steuerreport_v2.domain.lot_origin import LotOriginIndex
         origin_events = self.store.list_canonical_events()
         derivative_rows = derivative_raw_rows(self.store)
+        issues.extend(review_bitget_trade_evidence(origin_events, derivative_rows))
         stored_cash = defaultdict(dict)
         stored_derivatives = defaultdict(dict)
         with self.store.connect() as con:

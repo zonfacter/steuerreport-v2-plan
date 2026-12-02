@@ -8,14 +8,12 @@ from steuerreport_v2.private_settings import private_value
 import argparse
 from datetime import datetime, timezone
 from decimal import Decimal
-import hashlib
 import json
 from pathlib import Path
-import shutil
 from typing import Any
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
-from steuerreport_v2.domain.pipeline import PipelineService
+from steuerreport_v2.db.offline_snapshot import blocked_legacy_database_operation
 from steuerreport_v2.domain.portfolio import PortfolioService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.tax_time import event_reporting_year_sql, reporting_year_sql
@@ -86,14 +84,6 @@ def _decimal(value: object) -> Decimal:
         return Decimal("0")
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(16 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _wallet_balances(con: Any, wallet: str, assets: set[str]) -> dict[str, str]:
     rows = con.execute(
         """
@@ -109,93 +99,93 @@ def _wallet_balances(con: Any, wallet: str, assets: set[str]) -> dict[str, str]:
 
 
 def _state(db_path: Path, *, include_portfolio: bool = False) -> dict[str, Any]:
-    store = DuckDbStore(db_path)
-    with store.connect() as con:
-        counts = {
-            table: int(con.execute(f"select count(*) from {table}").fetchone()[0])
-            for table in EXPECTED_COUNTS
-        }
-        tax_rows = con.execute(
-            f"""
-            select {reporting_year_sql('disposed_at')}, count(*), coalesce(sum(gain_loss_eur), 0)
-            from tax_lines
-            where {reporting_year_sql('disposed_at')} between 2021 and 2026
-            group by 1 order by 1
-            """
-        ).fetchall()
-        principal_rows = con.execute(
-            """
-            select tx_id, event_type, asset, quantity, account
-            from canonical_events
-            where tx_id in (?, ?)
-              and upper(asset) = 'HNT'
-              and quantity != 0
-            order by event_time, event_id
-            """,
-            [HNT_LOCK_TX, HNT_RETURN_TX],
-        ).fetchall()
-        hnt_income = con.execute(
-            f"""
-            select count(*), coalesce(sum(lot.cost_basis_eur_total), 0)
-            from tax_lots lot
-            join canonical_events event on event.event_id = lot.source_event_id
-            left join raw_objects raw on raw.raw_object_id = event.raw_object_id
-            where {event_reporting_year_sql('event', 'raw')} = 2024
-              and event.event_type = 'income'
-              and upper(lot.asset) = 'HNT'
-            """
-        ).fetchone()
-        zero_proceeds = int(
-            con.execute(
-                "select count(*) from tax_lines where disposal_proceeds_eur is null or disposal_proceeds_eur <= 0"
-            ).fetchone()[0]
-        )
-        spcxx = con.execute(
-            """
-            select count(*), coalesce(sum(quantity), 0)
-            from canonical_events where asset = 'SPCXX'
-            """
-        ).fetchone()
-        main_balances = _wallet_balances(con, MAIN_WALLET, set(EXPECTED_MAIN_BALANCES))
-        jup_balances = _wallet_balances(con, JUP_WALLET, set(EXPECTED_JUP_BALANCES))
-    gate = ReviewService(store).gate()
-    result: dict[str, Any] = {
-        "counts": counts,
-        "tax_years": [
-            {"year": int(year), "tax_lines": int(count), "gain_loss_eur": str(gain)}
-            for year, count, gain in tax_rows
-        ],
-        "hnt_position_principal": [
-            {
-                "tx_id": str(tx_id),
-                "event_type": str(event_type),
-                "asset": str(asset),
-                "quantity": str(quantity),
-                "account": str(account),
+    with DuckDbStore(db_path).read_existing_snapshot() as store:
+        with store.connect() as con:
+            counts = {
+                table: int(con.execute(f"select count(*) from {table}").fetchone()[0])
+                for table in EXPECTED_COUNTS
             }
-            for tx_id, event_type, asset, quantity, account in principal_rows
-        ],
-        "hnt_income_2024": {
-            "lots": int(hnt_income[0]),
-            "cost_basis_eur_total": str(hnt_income[1]),
-        },
-        "main_wallet_balances": main_balances,
-        "jup_wallet_balances": jup_balances,
-        "zero_or_missing_proceeds": zero_proceeds,
-        "spcxx_events": int(spcxx[0]),
-        "spcxx_quantity": str(spcxx[1]),
-        "review_gate": {
-            "allow_export": gate.allow_export,
-            "issues_open": gate.issues_open,
-        },
-    }
-    if include_portfolio:
-        portfolio = PortfolioService(store).snapshot()
-        result["portfolio"] = {
-            "total_value_eur": str(portfolio.total_value_eur),
-            "positions_count": len(portfolio.positions),
+            tax_rows = con.execute(
+                f"""
+                select {reporting_year_sql('disposed_at')}, count(*), coalesce(sum(gain_loss_eur), 0)
+                from tax_lines
+                where {reporting_year_sql('disposed_at')} between 2021 and 2026
+                group by 1 order by 1
+                """
+            ).fetchall()
+            principal_rows = con.execute(
+                """
+                select tx_id, event_type, asset, quantity, account
+                from canonical_events
+                where tx_id in (?, ?)
+                  and upper(asset) = 'HNT'
+                  and quantity != 0
+                order by event_time, event_id
+                """,
+                [HNT_LOCK_TX, HNT_RETURN_TX],
+            ).fetchall()
+            hnt_income = con.execute(
+                f"""
+                select count(*), coalesce(sum(lot.cost_basis_eur_total), 0)
+                from tax_lots lot
+                join canonical_events event on event.event_id = lot.source_event_id
+                left join raw_objects raw on raw.raw_object_id = event.raw_object_id
+                where {event_reporting_year_sql('event', 'raw')} = 2024
+                  and event.event_type = 'income'
+                  and upper(lot.asset) = 'HNT'
+                """
+            ).fetchone()
+            zero_proceeds = int(
+                con.execute(
+                    "select count(*) from tax_lines where disposal_proceeds_eur is null or disposal_proceeds_eur <= 0"
+                ).fetchone()[0]
+            )
+            spcxx = con.execute(
+                """
+                select count(*), coalesce(sum(quantity), 0)
+                from canonical_events where asset = 'SPCXX'
+                """
+            ).fetchone()
+            main_balances = _wallet_balances(con, MAIN_WALLET, set(EXPECTED_MAIN_BALANCES))
+            jup_balances = _wallet_balances(con, JUP_WALLET, set(EXPECTED_JUP_BALANCES))
+        gate = ReviewService(store).gate()
+        result: dict[str, Any] = {
+            "counts": counts,
+            "tax_years": [
+                {"year": int(year), "tax_lines": int(count), "gain_loss_eur": str(gain)}
+                for year, count, gain in tax_rows
+            ],
+            "hnt_position_principal": [
+                {
+                    "tx_id": str(tx_id),
+                    "event_type": str(event_type),
+                    "asset": str(asset),
+                    "quantity": str(quantity),
+                    "account": str(account),
+                }
+                for tx_id, event_type, asset, quantity, account in principal_rows
+            ],
+            "hnt_income_2024": {
+                "lots": int(hnt_income[0]),
+                "cost_basis_eur_total": str(hnt_income[1]),
+            },
+            "main_wallet_balances": main_balances,
+            "jup_wallet_balances": jup_balances,
+            "zero_or_missing_proceeds": zero_proceeds,
+            "spcxx_events": int(spcxx[0]),
+            "spcxx_quantity": str(spcxx[1]),
+            "review_gate": {
+                "allow_export": gate.allow_export,
+                "issues_open": gate.issues_open,
+            },
         }
-    return result
+        if include_portfolio:
+            portfolio = PortfolioService(store).snapshot()
+            result["portfolio"] = {
+                "total_value_eur": str(portfolio.total_value_eur),
+                "positions_count": len(portfolio.positions),
+            }
+        return result
 
 
 def _quantity_mismatches(
@@ -284,12 +274,16 @@ def _write_report(report: dict[str, Any], output_dir: Path, generated_at: dateti
 
 
 def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if args.execute:
+        return blocked_legacy_database_operation(), 2
+
     db_path = Path(args.db).resolve()
     output_dir = Path(args.output_dir).resolve()
     generated_at = datetime.now(timezone.utc)
     report: dict[str, Any] = {
         "generated_at": generated_at.isoformat(),
-        "mode": "execute" if args.execute else "preview",
+        "mode": "preview",
+        "apply_available": False,
         "db": str(db_path),
         "target_changed": False,
     }
@@ -308,50 +302,20 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         report["status"] = "already_applied"
         _write_report(report, output_dir, generated_at)
         return report, 0
-    if not args.execute:
-        report["status"] = "ready"
-        _write_report(report, output_dir, generated_at)
-        return report, 0
-
-    backup = Path(args.backup_dir) / (
-        f"steuerreport_v2_before_solana_defi_principal_closure_{generated_at.strftime('%Y%m%dT%H%M%SZ')}.duckdb"
-    )
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(db_path, backup)
-    report.update(
-        {
-            "backup": str(backup),
-            "backup_size_bytes": backup.stat().st_size,
-            "backup_sha256": _sha256(backup),
-        }
-    )
-    try:
-        pipeline = PipelineService(DuckDbStore(db_path)).rebuild_all()
-        report["pipeline"] = pipeline.model_dump(mode="json")
-        final_state = _state(db_path, include_portfolio=True)
-        _assert_final_state(final_state)
-        report["post_state"] = final_state
-        report["status"] = "applied"
-        report["target_changed"] = True
-        exit_code = 0
-    except Exception as exc:
-        shutil.copy2(backup, db_path)
-        report["status"] = "rolled_back"
-        report["error"] = f"{type(exc).__name__}: {exc}"
-        report["restored_state"] = _state(db_path)
-        exit_code = 2
+    report["status"] = "ready"
     _write_report(report, output_dir, generated_at)
-    return report, exit_code
+    return report, 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Rollback-safe Solana DeFi position-principal tax closure"
+        description="Lesende Vorschau für den Solana-DeFi-Kapitalabgleich"
     )
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--backup-dir", default="/root/steuerreport_v2_backups")
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
-    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--execute", action="store_true",
+                        help="Historischer Schreibmodus. Ohne geprüften Restore gesperrt.")
     report, exit_code = run(parser.parse_args())
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return exit_code
