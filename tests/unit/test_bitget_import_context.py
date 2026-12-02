@@ -357,6 +357,60 @@ def test_bitget_internal_transfer_reference_is_local_to_one_connection(tmp_path,
     assert any(event.tx_id == "on-chain-hash" for event in store.list_canonical_events())
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+def test_bitget_order_details_with_native_fee_coin_import_as_evidence(tmp_path, monkeypatch, encoded):
+    store = DuckDbStore(tmp_path / "bitget-order-detail.duckdb")
+    connection_id = _bitget_connection(store, tmp_path, monkeypatch)
+    content = (
+        "Order,Trade ID,Date,Pair,Base Coin,Quote Coin,Side,Price,Amount,Total,Fee,Fee Coin\n"
+        "TEST-ORDER,FILL-1,2025-01-02T12:00:00Z,BTC/USDT,BTC,USDT,buy,7,4,28,0.25,BGB\n"
+    )
+    fields = {"content_base64": base64.b64encode(content.encode()).decode()} if encoded else {"content": content}
+    request = ImportAssistantRequest(
+        source="bitget", filename="order-details.csv", connection_id=connection_id,
+        export_timezone="UTC", bitget_product_scope="spot", **fields,
+    )
+    service = ImportAssistantService(store)
+    preview = service.preview(request)
+    assert preview.can_execute and preview.preview is not None
+    assert preview.preview.matched_columns["asset"] == "Base Coin"
+    result = service.execute(request)
+    event, = store.list_canonical_events()
+    assert event.source_ref == "TEST-ORDER"
+    assert event.quantity == 0
+    assert event.fee_quantity is None
+    assert len(store.list_raw_objects(result.batch.batch_id)) == 1
+
+
+def test_bitget_financial_overlap_checks_order_and_fill_across_different_exports(tmp_path, monkeypatch):
+    store = DuckDbStore(tmp_path / "bitget-order-fill-overlap.duckdb")
+    connection_id = _bitget_connection(store, tmp_path, monkeypatch)
+    other_connection = _bitget_connection(store, tmp_path, monkeypatch)
+    service = ImportAssistantService(store)
+
+    def content(order_header, fill_column, fill, *, order="TEST-ORDER"):
+        return (
+            f"{order_header},{fill_column},Date,Coin,Type,Amount\n"
+            f"{order},{fill},2025-01-02T12:00:00Z,BTC,order_dealt_in,4\n"
+            f"{order},{fill},2025-01-02T12:00:00Z,USDT,order_dealt_out,-28\n"
+        )
+
+    request = ImportAssistantRequest(
+        source="bitget", filename="financial.csv", connection_id=connection_id,
+        export_timezone="UTC", bitget_product_scope="spot",
+        content=content("Order", "Trade ID", "FILL-1"),
+    )
+    service.execute(request)
+    for overlapping_fill in ("FILL-1", ""):
+        repeated = request.model_copy(update={"content": content("Order ID", "Fill ID", overlapping_fill)})
+        preview = service.preview(repeated)
+        assert preview.preview is not None and not preview.can_execute
+        assert any("Ausfuehrung dieser Order" in reason for reason in preview.preview.blocking_reasons)
+    service.execute(request.model_copy(update={"content": content("Order ID", "Fill ID", "FILL-2")}))
+    service.execute(request.model_copy(update={"connection_id": other_connection}))
+    assert len([event for event in store.list_canonical_events() if event.event_type == "trade"]) == 3
+
+
 def test_bitget_assistant_blocks_missing_scope_timezone_or_connection(tmp_path):
     store = DuckDbStore(tmp_path / "blocked-context.duckdb")
     request = ImportAssistantRequest(

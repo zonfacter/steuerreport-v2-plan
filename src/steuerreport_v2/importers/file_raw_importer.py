@@ -11,6 +11,7 @@ import pandas as pd
 
 from steuerreport_v2.contracts.imports import CsvImportPreview, ImportBatch
 from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reason
+from steuerreport_v2.importers.bitget_trade_evidence import apply_bitget_trade_evidence_columns
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.bitget_csv import BitgetCsvStructureError, validate_extra_values
 from steuerreport_v2.importers.source_profiles import (
@@ -56,6 +57,8 @@ class FileRawImporter:
         )
         profile = profile_for_source(source)
         matched, missing = inspect_profile_columns(profile, columns)
+        if source == "bitget":
+            matched, missing = apply_bitget_trade_evidence_columns(columns, matched, missing, import_context)
         sample_rows = rows[:5]
         validate_row = self.csv_importer._bitget_row_validator(source, import_context)
         blocking_reasons = [

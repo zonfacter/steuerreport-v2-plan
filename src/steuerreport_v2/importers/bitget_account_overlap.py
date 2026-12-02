@@ -6,8 +6,11 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
+from duckdb import DuckDBPyConnection
+
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
+from steuerreport_v2.importers.bitget_trade_evidence import bitget_financial_keys
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 from steuerreport_v2.importers.source_profiles import normalize_column_name, profile_for_source
 
@@ -56,6 +59,10 @@ def bitget_overlap_reason(
                 if prior_account is None or prior_account == account:
                     return ("Eine referenzierte Bitget-Buchungszeile ist fuer dieses Konto bereits gespeichert "
                             "oder wurde frueher ohne eindeutigen Kontoscope importiert. Ueberlappung zuerst pruefen.")
+        financial_keys = bitget_financial_keys(rows)
+        if financial_keys and _has_financial_overlap(con, connection_id, account, financial_keys):
+            return ("Eine Bitget-Ausfuehrung dieser Order ist fuer dieses Konto bereits gespeichert "
+                    "oder laesst sich nicht eindeutig von vorhandenen Teilausfuehrungen trennen.")
         if context["product_scope"] != "spot":
             return None
         # The existing Bitget API adapter covers Spot fills and Spot wallet
@@ -93,3 +100,30 @@ def bitget_overlap_reason(
             return ("Fuer dieses Bitget-Spotkonto liegt bereits API-Historie zum selben Tag und Asset vor. "
                     "Datei und vorhandene API-Belege vor einer Uebernahme abgleichen.")
     return None
+
+
+def _has_financial_overlap(
+    con: DuckDBPyConnection,
+    connection_id: str | None,
+    account: str,
+    incoming_keys: dict[str, set[str | None]],
+) -> bool:
+    rows = con.execute(
+        """select b.connection_id, b.import_context_json, r.payload_json
+           from raw_import_batches b join raw_objects r using (batch_id)
+           where b.source='bitget' and (b.connection_id=? or b.connection_id is null)
+             and contains(lower(r.payload_json), 'order_dealt')""",
+        [connection_id],
+    ).fetchall()
+    candidates = []
+    for prior_connection, prior_context, payload in rows:
+        prior_account = bitget_scoped_account(
+            prior_connection, DuckDbStore._decode_import_context(prior_context),
+        )
+        if prior_account is None or prior_account == account:
+            candidates.append(json.loads(payload))
+    for order, prior_fills in bitget_financial_keys(candidates).items():
+        incoming_fills = incoming_keys.get(order)
+        if incoming_fills and (None in prior_fills or None in incoming_fills or prior_fills & incoming_fills):
+            return True
+    return False

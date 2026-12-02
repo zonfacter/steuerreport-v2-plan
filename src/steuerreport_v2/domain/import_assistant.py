@@ -185,7 +185,8 @@ class ImportAssistantService:
             if request.bitget_product_scope:
                 warnings.append(
                     "Der gewaehlte Produktscope fuehrt ein eigenes Buchungskonto je Verbindung. "
-                    "Bei Isolated Margin trennt zusaetzlich das Handelspaar. Bitte die Auswahl anhand des Originalexports pruefen."
+                    "Bei Isolated Margin trennt zusaetzlich das Handelspaar. "
+                    "Eine falsche Auswahl ordnet die Buchungen einem anderen Konto zu. Bitte den Originalexport pruefen."
                 )
             if context_error:
                 warnings.append(context_error)

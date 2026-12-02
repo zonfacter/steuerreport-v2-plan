@@ -28,6 +28,10 @@ from steuerreport_v2.domain.import_context import (
 )
 from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reason
 from steuerreport_v2.importers.bitget_csv import dict_reader as bitget_dict_reader
+from steuerreport_v2.importers.bitget_trade_evidence import (
+    apply_bitget_trade_evidence_columns,
+    is_bitget_order_detail,
+)
 from steuerreport_v2.importers.binance_spot_lock import BINANCE_SPOT_IMPORT_LOCK
 from steuerreport_v2.importers.source_profiles import (
     inspect_profile_columns,
@@ -206,6 +210,8 @@ class CsvRawImporter:
         file_hash = self.hash_text(content)
         duplicate = self.store.get_import_batch_by_file_hash(source, file_hash, connection_id)
         import_context = self.file_import_context(source, connection_id, import_context, allow_legacy_bitget_context)
+        if source == "bitget":
+            matched, missing = apply_bitget_trade_evidence_columns(columns, matched, missing, import_context)
         sample_rows: list[dict[str, str | None]] = []
         blocking_reasons: list[str] = []
         validate_row = self._bitget_row_validator(source, import_context)
@@ -362,6 +368,11 @@ class CsvRawImporter:
             if fee is None or not fee.is_finite():
                 return [f"Zeile {row_number}: {label}eintrag ist nicht als Zahl interpretierbar; Originalbeleg pruefen."]
             fee_asset = normalizer._first_value(normalized, list(profile.fee_asset_columns))
+            if (
+                scope == "spot" and import_context.get("account_scope_version") == "1"
+                and is_bitget_order_detail(normalized)
+            ):
+                fee_asset = fee_asset or normalizer._first_value(normalized, ["fee coin", "fee currency"])
             if fee == 0 or (fee_asset and fee_asset.strip()):
                 return []
             if scope == "usdt_futures":
