@@ -16,6 +16,7 @@ class PortfolioPosition(BaseModel):
     value_eur: Decimal | None = None
     price_source: str | None = None
     priced_at: datetime | None = None
+    price_conflict: bool = Field(default=False, description="Widerspruechliche Kurse zum juengsten geeigneten Preiszeitpunkt.")
     token_name: str | None = None
     token_symbol: str | None = None
     token_mint: str | None = None
@@ -32,6 +33,7 @@ class PortfolioAssetSummary(BaseModel):
     price_sources: list[str] = Field(default_factory=list)
     priced_at_latest: datetime | None = None
     price_age_days: int | None = None
+    price_conflict: bool = False
     price_status: str = Field(
         default="missing",
         description=(
@@ -191,7 +193,11 @@ class PortfolioPriceSelectionDiagnostic(BaseModel):
     future_count: int = 0
     nonpositive_count: int = 0
     event_quote_count: int = 0
-    eligible_price_found: bool = False
+    eligible_price_found: bool = Field(default=False, description="Der juengste geeignete Preiszeitpunkt hat einen eindeutigen Kurs.")
+    latest_timestamp_conflict: bool = False
+    latest_timestamp_quote_count: int = 0
+    previous_timestamp_conflict: bool = False
+    previous_timestamp_quote_count: int = 0
 
 
 class PortfolioSnapshot(BaseModel):
@@ -231,6 +237,7 @@ class PortfolioValuationAuditRow(BaseModel):
     previous_value_eur: Decimal | None = None
     previous_price_source: str | None = None
     previous_priced_at: datetime | None = None
+    previous_price_conflict: bool = False
     price_delta_pct: Decimal | None = None
     value_delta_eur: Decimal | None = None
     accounts: int = 0

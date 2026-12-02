@@ -13,7 +13,11 @@ from steuerreport_v2.domain.request_limits import RequestCancelled, RequestDeadl
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ("run_v1_solana_rpc_migration_v2", "import_jup_solscan_balance_change_v2")
+V1_SCRIPT = "run_v1_solana_rpc_migration_v2"
+JUP_SCRIPT = "import_jup_solscan_balance_change_v2"
+HELIUM_SCRIPT = "import_helium_solana_reward_evidence_v2"
+APPLY_HELPERS = {V1_SCRIPT: "_run_full_import", JUP_SCRIPT: "_apply", HELIUM_SCRIPT: "apply_import"}
+SCRIPTS = tuple(APPLY_HELPERS)
 
 
 def load_script(name):
@@ -32,9 +36,11 @@ def test_no_stage_live_fetch_or_restore_even_on_injected_failure(name, execute, 
     def forbidden(*args, **kwargs):
         raise AssertionError("blocked workflow must not reach stage, live, fetch or restore")
 
-    monkeypatch.setattr(module, "_run_full_import" if name == SCRIPTS[0] else "_apply", forbidden)
-    if name == SCRIPTS[1]:
+    monkeypatch.setattr(module, APPLY_HELPERS[name], forbidden)
+    if name == JUP_SCRIPT:
         monkeypatch.setattr(module, "_fetch_balance_changes", forbidden)
+    if name == HELIUM_SCRIPT:
+        monkeypatch.setattr(module, "rows_from_artifact", forbidden)
     monkeypatch.setattr("shutil.copy2", forbidden)
     db = tmp_path / "missing.duckdb"
     monkeypatch.setattr(sys, "argv", [name, "--db", str(db)] + (["--execute"] if execute else []))
@@ -44,6 +50,7 @@ def test_no_stage_live_fetch_or_restore_even_on_injected_failure(name, execute, 
     assert result["target_changed"] is False
     assert result["stage_attempted"] is False
     assert result["restore_attempted"] is False
+    assert "restored" not in result["blocked_reason"]
     assert not db.exists()
     assert not (tmp_path / "backups").exists()
 
@@ -126,9 +133,11 @@ def test_cancellation_cannot_enter_blocked_cli_or_leak_exception(name, signal, t
     def abort(*args, **kwargs):
         calls.append("called")
         raise signal("synthetic-sensitive-detail")
-    monkeypatch.setattr(module, "_run_full_import" if name == SCRIPTS[0] else "_apply", abort)
-    if name == SCRIPTS[1]:
+    monkeypatch.setattr(module, APPLY_HELPERS[name], abort)
+    if name == JUP_SCRIPT:
         monkeypatch.setattr(module, "_fetch_balance_changes", abort)
+    if name == HELIUM_SCRIPT:
+        monkeypatch.setattr(module, "rows_from_artifact", abort)
     monkeypatch.setattr("shutil.copy2", abort)
     monkeypatch.setattr(sys, "argv", [name, "--db", str(tmp_path / "unused"), "--execute"])
     assert module.main() == 2
@@ -153,7 +162,7 @@ def test_direct_helper_propagates_cancellation_after_prior_steps(name, signal, t
     def no_restore(*args, **kwargs):
         pytest.fail("automatic restore must not run")
     monkeypatch.setattr("shutil.copy2", no_restore)
-    if name == SCRIPTS[0]:
+    if name == V1_SCRIPT:
         monkeypatch.setattr(module, "_load_v1_rows", lambda *a, **kw: [])
         monkeypatch.setattr(module, "_apply_solana_rpc", lambda *a, **kw: effects.append("prior_write"))
         monkeypatch.setattr(module, "_import_wallet_month", lambda *a: {})
@@ -165,7 +174,7 @@ def test_direct_helper_propagates_cancellation_after_prior_steps(name, signal, t
                 wallet_month_csv=tmp_path / "wallet",
                 price_config=tmp_path / "config", max_year=2024,
             )
-    else:
+    elif name == JUP_SCRIPT:
         monkeypatch.setattr(module, "DuckDbStore", lambda path: object())
         monkeypatch.setattr(module, "_delete_existing_jup_batches", lambda *a: effects.append("prior_write"))
         monkeypatch.setattr(module, "CsvRawImporter", lambda store: SimpleNamespace(import_rows=lambda *a: object()))
@@ -175,6 +184,15 @@ def test_direct_helper_propagates_cancellation_after_prior_steps(name, signal, t
         monkeypatch.setattr(module, "PortfolioService", no_restore)
         def call():
             return module._apply(tmp_path / "unused", wallet="synthetic", rows=[], fx_db=tmp_path / "fx")
+    else:
+        monkeypatch.setattr(module, "DuckDbStore", lambda path: object())
+        monkeypatch.setattr(module, "delete_existing_batches", lambda *a: effects.append("prior_write"))
+        monkeypatch.setattr(module, "CsvRawImporter", lambda store: SimpleNamespace(
+            import_rows=lambda **kwargs: SimpleNamespace(batch_id="synthetic"),
+        ))
+        monkeypatch.setattr(module, "PipelineService", lambda store: SimpleNamespace(rebuild_after_import=abort))
+        def call():
+            return module.apply_import(tmp_path / "unused", rows=[], fx_db=tmp_path / "fx")
     with pytest.raises(signal):
         call()
     assert effects == ["prior_write"]
@@ -183,7 +201,7 @@ def test_direct_helper_propagates_cancellation_after_prior_steps(name, signal, t
 def test_fetch_only_uses_synthetic_cache_without_provider_or_database(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("STEUERREPORT_PRIVATE_PROFILE", "")
     monkeypatch.setenv("STEUERREPORT_STATE_DIR", str(tmp_path / "state"))
-    module = load_script(SCRIPTS[1])
+    module = load_script(JUP_SCRIPT)
     cache = tmp_path / "cache.json"
     cache.write_text(json.dumps({"data": [{"trans_id": "synthetic"}]}))
     def forbidden(*args, **kwargs):
@@ -191,7 +209,7 @@ def test_fetch_only_uses_synthetic_cache_without_provider_or_database(tmp_path, 
     monkeypatch.setattr(module, "managed_urlopen", forbidden)
     monkeypatch.setattr(module, "_solscan_api_key", forbidden)
     monkeypatch.setattr(module, "_apply", forbidden)
-    monkeypatch.setattr(sys, "argv", [SCRIPTS[1], "--fetch-only", "--wallet", "synthetic",
+    monkeypatch.setattr(sys, "argv", [JUP_SCRIPT, "--fetch-only", "--wallet", "synthetic",
                                      "--db", str(tmp_path / "missing.duckdb"), "--cache-path", str(cache)])
     assert module.main() == 0
     assert json.loads(capsys.readouterr().out)["fetch"]["status"] == "cache"

@@ -3,15 +3,17 @@ export type DashboardAsset = {
   quantity: string;
   value_eur: string;
   price_status: string;
+  price_conflict?: boolean;
   priced_at_latest: string | null;
   price_sources: string[];
 };
 
-export type DashboardPriceState = "fiat" | "fresh" | "old" | "future" | "missing" | "unknown" | "derived";
+export type DashboardPriceState = "fiat" | "fresh" | "old" | "future" | "missing" | "conflict" | "unknown" | "derived";
 
 export function dashboardPriceState(row: DashboardAsset, now = new Date()): DashboardPriceState {
   const sources = row.price_sources || [];
   if (row.asset.toUpperCase() === "EUR" && sources.includes("fiat:EUR")) return "fiat";
+  if (row.price_conflict) return "conflict";
   if (row.price_status === "missing") return "missing";
   if (!row.priced_at_latest || !sources.length) return "unknown";
   const value = /(?:Z|[+-]\d\d:\d\d)$/.test(row.priced_at_latest) ? row.priced_at_latest : row.priced_at_latest + "Z";
@@ -29,13 +31,14 @@ export const dashboardPriceLabels: Record<DashboardPriceState, string> = {
   old: "Gespeicherter Kurs veraltet",
   future: "Kurszeitpunkt liegt in der Zukunft",
   missing: "Kurs fehlt",
+  conflict: "Widersprüchliche Kurse zum selben Zeitpunkt",
   unknown: "Kursstand nicht verlässlich ausgewiesen",
   derived: "Abgeleiteter Kurs, unabhängiger Preisnachweis offen"
 };
 
 export function dashboardValuationState(assets: DashboardAsset[], missingAssets: string[], now = new Date()) {
   const states = assets.map((asset) => dashboardPriceState(asset, now));
-  const incomplete = missingAssets.length > 0 || states.some((state) => state === "missing");
+  const incomplete = missingAssets.length > 0 || states.some((state) => state === "missing" || state === "conflict");
   const uncertain = states.some((state) => state !== "fiat");
   return { incomplete, uncertain };
 }

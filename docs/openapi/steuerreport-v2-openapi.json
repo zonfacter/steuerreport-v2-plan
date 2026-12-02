@@ -43865,6 +43865,11 @@
             ],
             "title": "Price Age Days"
           },
+          "price_conflict": {
+            "default": false,
+            "title": "Price Conflict",
+            "type": "boolean"
+          },
           "price_sources": {
             "items": {
               "type": "string"
@@ -44363,6 +44368,12 @@
             "title": "Asset",
             "type": "string"
           },
+          "price_conflict": {
+            "default": false,
+            "description": "Widerspruechliche Kurse zum juengsten geeigneten Preiszeitpunkt.",
+            "title": "Price Conflict",
+            "type": "boolean"
+          },
           "price_eur": {
             "anyOf": [
               {
@@ -44578,6 +44589,7 @@
           },
           "eligible_price_found": {
             "default": false,
+            "description": "Der juengste geeignete Preiszeitpunkt hat einen eindeutigen Kurs.",
             "title": "Eligible Price Found",
             "type": "boolean"
           },
@@ -44591,9 +44603,29 @@
             "title": "Future Count",
             "type": "integer"
           },
+          "latest_timestamp_conflict": {
+            "default": false,
+            "title": "Latest Timestamp Conflict",
+            "type": "boolean"
+          },
+          "latest_timestamp_quote_count": {
+            "default": 0,
+            "title": "Latest Timestamp Quote Count",
+            "type": "integer"
+          },
           "nonpositive_count": {
             "default": 0,
             "title": "Nonpositive Count",
+            "type": "integer"
+          },
+          "previous_timestamp_conflict": {
+            "default": false,
+            "title": "Previous Timestamp Conflict",
+            "type": "boolean"
+          },
+          "previous_timestamp_quote_count": {
+            "default": 0,
+            "title": "Previous Timestamp Quote Count",
             "type": "integer"
           }
         },
@@ -45871,6 +45903,11 @@
             "default": 0,
             "title": "Position Count",
             "type": "integer"
+          },
+          "previous_price_conflict": {
+            "default": false,
+            "title": "Previous Price Conflict",
+            "type": "boolean"
           },
           "previous_price_eur": {
             "anyOf": [

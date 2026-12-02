@@ -19,6 +19,7 @@ test("stored prices distinguish fresh, old, future, missing and unproven values"
   assert.equal(dashboardPriceState({ ...asset, price_status: "outdated" }, now), "old");
   assert.equal(dashboardPriceState({ ...asset, priced_at_latest: "2026-10-30T12:00:01Z" }, now), "future");
   assert.equal(dashboardPriceState({ ...asset, price_status: "missing", priced_at_latest: null }, now), "missing");
+  assert.equal(dashboardPriceState({ ...asset, price_status: "missing", price_conflict: true, priced_at_latest: null }, now), "conflict");
   assert.equal(dashboardPriceState({ ...asset, priced_at_latest: null }, now), "unknown");
   assert.equal(dashboardPriceState({ ...asset, priced_at_latest: "invalid" }, now), "unknown");
   assert.equal(dashboardPriceState({ ...asset, price_sources: [] }, now), "unknown");
@@ -31,6 +32,7 @@ test("valuation remains incomplete or uncertain even when it has a numeric total
   assert.deepEqual(dashboardValuationState([asset], ["MISSING"], now), { incomplete: true, uncertain: true });
   assert.deepEqual(dashboardValuationState([{ ...asset, asset: "EUR", price_status: "fiat", price_sources: ["fiat:EUR"] }], [], now), { incomplete: false, uncertain: false });
   assert.deepEqual(dashboardValuationState([{ ...asset, price_status: "missing" }], [], now), { incomplete: true, uncertain: true });
+  assert.deepEqual(dashboardValuationState([{ ...asset, price_conflict: true }], [], now), { incomplete: true, uncertain: true });
   assert.deepEqual(dashboardValuationState([{ ...asset, priced_at_latest: "2026-10-30T13:00:00Z" }], [], now), { incomplete: false, uncertain: true });
 });
 

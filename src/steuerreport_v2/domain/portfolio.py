@@ -217,10 +217,12 @@ class PortfolioService:
             price = fiat_price_point(asset) or prices.get(asset)
             if price is None:
                 missing.add(asset)
+                diagnostic = selection.diagnostics.get(asset)
                 position = PortfolioPosition(
                     account=account,
                     asset=asset,
                     quantity=quantity,
+                    price_conflict=diagnostic.latest_timestamp_conflict if diagnostic else False,
                     **self._token_metadata_fields(asset),
                 )
                 if self._is_portfolio_excluded_account(account):
@@ -262,7 +264,7 @@ class PortfolioService:
             ),
             total_value_semantics=(
                 "Summe der bewerteten Portfolio-Positionen ohne ausgeschlossene Konten; "
-                "bei fehlenden Preisen nur ein Teilwert."
+                "bei fehlenden oder widerspruechlichen Preisen nur ein Teilwert."
             ),
             price_selection_diagnostics=[
                 selection.diagnostics.get(asset, PortfolioPriceSelectionDiagnostic(asset=asset))
@@ -506,12 +508,14 @@ class PortfolioService:
 
     def valuation_audit(self) -> PortfolioValuationAuditReport:
         snapshot = self.snapshot()
-        previous_prices = self._current_portfolio_prices().previous
+        selection = self._current_portfolio_prices()
         rows: list[PortfolioValuationAuditRow] = []
         previous_total = Decimal("0")
         has_previous = False
         for asset in snapshot.asset_summary:
-            previous = previous_prices.get(asset.asset.upper())
+            previous = selection.previous.get(asset.asset.upper())
+            diagnosis = selection.diagnostics.get(asset.asset.upper())
+            previous_conflict = bool(diagnosis and diagnosis.previous_timestamp_conflict)
             previous_value = None
             price_delta_pct = None
             value_delta = None
@@ -544,11 +548,12 @@ class PortfolioService:
                     previous_value_eur=previous_value,
                     previous_price_source=previous_source,
                     previous_priced_at=_priced_at,
+                    previous_price_conflict=previous_conflict,
                     price_delta_pct=price_delta_pct,
                     value_delta_eur=value_delta,
                     accounts=asset.accounts,
                     position_count=asset.position_count,
-                    note=self._valuation_audit_note(asset, previous is not None, value_delta),
+                    note=self._valuation_audit_note(asset, previous is not None, previous_conflict, value_delta),
                 )
             )
         complete_comparison = (
@@ -2462,11 +2467,13 @@ class PortfolioService:
                     "accounts": set(),
                     "price_sources": set(),
                     "priced_at_latest": None,
+                    "price_conflict": False,
                 },
             )
             item["quantity"] = item["quantity"] + position.quantity  # type: ignore[operator]
             item["value_eur"] = item["value_eur"] + (position.value_eur or Decimal("0"))  # type: ignore[operator]
             item["position_count"] = int(item["position_count"]) + 1
+            item["price_conflict"] = bool(item["price_conflict"]) or position.price_conflict
             item["accounts"].add(position.account)  # type: ignore[union-attr]
             if position.price_source:
                 item["price_sources"].add(position.price_source)  # type: ignore[union-attr]
@@ -2499,6 +2506,7 @@ class PortfolioService:
                     price_sources=price_sources,
                     priced_at_latest=priced_at,  # type: ignore[arg-type]
                     price_age_days=age_days,
+                    price_conflict=bool(item["price_conflict"]),
                     price_status="fiat" if is_fiat else self._portfolio_price_status(age_days),
                     **self._token_metadata_fields(asset),
                 )
@@ -2541,10 +2549,15 @@ class PortfolioService:
     def _valuation_audit_note(
         asset: PortfolioAssetSummary,
         has_previous: bool,
+        previous_conflict: bool,
         value_delta: Decimal | None,
     ) -> str:
+        if asset.price_conflict:
+            return "Widersprüchliche Kurse zum aktuellen Preiszeitpunkt. Für die Position ist keine Bewertung möglich."
         if asset.price_status == "missing":
             return "Keine aktuelle EUR-Bewertung vorhanden."
+        if previous_conflict:
+            return "Widersprüchliche Kurse zum vorherigen Zeitpunkt. Der Preisvergleich bleibt offen."
         if not has_previous:
             return "Kein vorheriger Preisledger-Punkt fuer Delta-Vergleich vorhanden."
         if value_delta is None:

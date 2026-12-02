@@ -48,19 +48,74 @@ def test_selector_rejects_invalid_candidates_and_falls_back(tmp_path):
             diagnostic.event_quote_count, diagnostic.eligible_price_found) == (5, 1, 2, 1, True)
 
 
-def test_equal_timestamp_uses_confidence_then_source_not_insertion_order(tmp_path):
+def test_equivalent_duplicate_prices_preserve_selection_and_real_previous_quote(tmp_path):
     cutoff = datetime(2024, 5, 10, 12, tzinfo=timezone.utc)
     results = []
     for index, entries in enumerate((
-        [("z-source", "10", "0.9"), ("a-source", "20", "0.9"), ("high-source", "30", "0.95")],
-        [("high-source", "30", "0.95"), ("a-source", "20", "0.9"), ("z-source", "10", "0.9")],
+        [("z-source", "10", "0.9"), ("a-source", "10", "0.9"), ("high-source", "10", "0.95")],
+        [("high-source", "10", "0.95"), ("a-source", "10", "0.9"), ("z-source", "10", "0.9")],
     )):
         store = DuckDbStore(tmp_path / f"synthetic-{index}.duckdb")
+        prior = add_price(store, "TEST", "8", cutoff - timedelta(seconds=1), "older-source")
         for source, value, confidence in entries:
             add_price(store, "TEST", value, cutoff, source, confidence)
         selection = select_current_portfolio_prices(store, cutoff)
+        assert selection.previous["TEST"].price_id == prior.price_id
+        assert not selection.diagnostics["TEST"].latest_timestamp_conflict
+        assert selection.diagnostics["TEST"].latest_timestamp_quote_count == 3
+        assert not selection.diagnostics["TEST"].previous_timestamp_conflict
         results.append((selection.selected["TEST"].source, selection.previous["TEST"].source))
-    assert results == [("high-source", "a-source"), ("high-source", "a-source")]
+    assert results == [("high-source", "older-source"), ("high-source", "older-source")]
+
+
+def test_conflicting_latest_prices_are_unvalued_and_make_the_total_partial(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    add_balance(store, "CONFLICT")
+    add_balance(store, "PRICED")
+    now = datetime.now(timezone.utc) - timedelta(minutes=5)
+    add_price(store, "CONFLICT", "19", now, "a-source")
+    add_price(store, "CONFLICT", "20", now, "b-source", "0.9")
+    add_price(store, "CONFLICT", "15", now - timedelta(seconds=1), "a-source")
+    add_price(store, "PRICED", "3", now, "a-source")
+
+    client = TestClient(create_app(store))
+    snapshot = client.get("/api/v1/portfolio/snapshot").json()["data"]
+    position = next(item for item in snapshot["positions"] if item["asset"] == "CONFLICT")
+    assert position["price_conflict"] and position["price_eur"] is None and position["value_eur"] is None
+    summary = next(item for item in snapshot["asset_summary"] if item["asset"] == "CONFLICT")
+    assert summary["price_conflict"] and summary["price_status"] == "missing"
+    diagnostic = next(item for item in snapshot["price_selection_diagnostics"] if item["asset"] == "CONFLICT")
+    assert diagnostic["latest_timestamp_conflict"] and not diagnostic["eligible_price_found"]
+    assert diagnostic["latest_timestamp_quote_count"] == 2
+    assert snapshot["valuation_coverage_status"] == "partial"
+    assert Decimal(snapshot["total_value_eur"]) == Decimal("6")
+
+    audit = client.get("/api/v1/portfolio/valuation-audit").json()["data"]
+    row = next(item for item in audit["rows"] if item["asset"] == "CONFLICT")
+    assert row["current_price_eur"] is None and row["value_delta_eur"] is None
+    assert "Widersprüchliche" in row["note"]
+    assert audit["value_delta_eur"] is None
+
+
+def test_previous_conflict_does_not_create_a_comparison_or_change_current_total(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    add_balance(store, "TEST")
+    now = datetime.now(timezone.utc) - timedelta(minutes=5)
+    add_price(store, "TEST", "7", now - timedelta(days=2), "stable-older-source")
+    add_price(store, "TEST", "8", now - timedelta(days=1), "a-source")
+    add_price(store, "TEST", "9", now - timedelta(days=1), "b-source")
+    add_price(store, "TEST", "10", now, "a-source")
+
+    service = PortfolioService(store)
+    audit = service.valuation_audit()
+    row, = audit.rows
+    assert row.current_price_eur == Decimal("10")
+    assert audit.valuation_coverage_status == "complete" and audit.total_value_eur == Decimal("20")
+    assert row.previous_price_conflict and row.previous_price_eur is None and row.previous_priced_at is None
+    assert row.value_delta_eur is None and audit.previous_total_value_eur is None and audit.value_delta_eur is None
+    assert "vorherigen Zeitpunkt" in row.note
+    diagnostics, = service.snapshot().price_selection_diagnostics
+    assert diagnostics.previous_timestamp_conflict and diagnostics.previous_timestamp_quote_count == 2
 
 
 def test_snapshot_api_reports_unpriced_position_and_partial_total(tmp_path, monkeypatch):
