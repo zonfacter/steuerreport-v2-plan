@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc42 - 2026-12-02 (Releasekandidat)
+
+- Wallet-FIFO ordnet belegte HNT-Tageslose nach dem ursprünglichen
+  Anschaffungszeitpunkt ein, auch wenn ein späterer Claim oder ein weiterer
+  interner Transfer sie nach jüngeren Losen ins Zielkonto bringt.
+
 ## 0.2.0rc41 - 2026-12-02 (Releasekandidat)
 
 - PDF-Berichte und Jahrespakete können mit offenen Prüfpunkten exportiert
