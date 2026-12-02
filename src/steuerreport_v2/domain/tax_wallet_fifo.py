@@ -938,6 +938,14 @@ class WalletFifoPreviewService:
             mappings=service_swap_mappings,
         )
         grouped_transfer_ids = self._grouped_transfer_ids(events)
+        hnt_daily_reward_ids = frozenset(
+            event.event_id for event in events
+            if event.source == "helium"
+            and event.event_type == "mining"
+            and event.asset.upper() == "HNT"
+            and str(event.account or "").startswith("hnt-earned:")
+            and str(event.source_ref or "").startswith("hnt-hotspotty-daily-2025-jan-jun-v1:daily:")
+        )
         legacy_evidence_mirrors = self._legacy_counterparty_evidence_mirrors(events)
         manual_cex_deposit_anchors, manual_cex_evidence_mirrors = (
             self._documented_manual_cex_deposit_anchors(events)
@@ -1346,7 +1354,7 @@ class WalletFifoPreviewService:
                     and item.event_id not in processed_transfer_event_ids
                 ]
                 moved, missing = self._process_transfer_group(
-                    tx_events, lots_by_pool_asset
+                    tx_events, lots_by_pool_asset, hnt_daily_reward_ids=hnt_daily_reward_ids
                 )
                 transfers.extend(moved)
                 unmatched.extend(missing)
@@ -12822,6 +12830,8 @@ class WalletFifoPreviewService:
         self,
         events: list[CanonicalEvent],
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
+        *,
+        hnt_daily_reward_ids: frozenset[str] = frozenset(),
     ) -> tuple[list[WalletFifoTransferTrace], list[WalletFifoPreviewUnmatched]]:
         traces: list[WalletFifoTransferTrace] = []
         unmatched: list[WalletFifoPreviewUnmatched] = []
@@ -12861,14 +12871,26 @@ class WalletFifoPreviewService:
                     )
                 )
                 continue
+            target_lots = lots_by_pool_asset[(target_pool, asset)]
             moved_lots, missing = self._move_lots(
                 source_event=source_event,
                 target_event=target_event,
                 asset=asset,
                 quantity=quantity,
                 source_lots=lots_by_pool_asset[(source_pool, asset)],
-                target_lots=lots_by_pool_asset[(target_pool, asset)],
+                target_lots=target_lots,
             )
+            # The verified HNT claim may arrive after a newer day's reward.
+            # Merge the original acquisition dates when carrying these lots.
+            if (
+                asset == "HNT"
+                and hnt_daily_reward_ids
+                and moved_lots
+                and any(lot.source_event_id in hnt_daily_reward_ids for lot in target_lots)
+            ):
+                ordered = sorted(target_lots, key=lambda lot: self._as_utc(lot.acquired_at))
+                target_lots.clear()
+                target_lots.extend(ordered)
             unmatched.extend(missing)
             traces.append(
                 WalletFifoTransferTrace(

@@ -1,11 +1,11 @@
 # Steuerreport V2
 
-Version 0.2.0rc41, Releasekandidat mit PDF- und Belegexporten bei offenen
-Prüfpunkten. Die Anwendung zeigt den fachlichen Abgabestatus gesondert.
+Version 0.2.0rc42, Releasekandidat mit korrigierter FIFO-Reihenfolge bei
+Überträgen belegter HNT-Tagesrewards.
 Steuerreport erstellt nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und
 Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
-[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc41](docs/RELEASE_0.2.0rc41.md) ·
+[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc42](docs/RELEASE_0.2.0rc42.md) ·
 [Inbetriebnahme](docs/INBETRIEBNAHME.md) ·
 [Speicherdiagnose](docs/STORAGE_DIAGNOSE.md) ·
 [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) ·
@@ -26,11 +26,11 @@ eigenen privaten Paketbereitstellung ein GitHub Personal Access Token (classic) 
 `read:packages` verwenden. Token nur lokal beim Docker-Login eingeben,
 nicht in Dateien dieses Repositorys oder in Chats hinterlegen.
 
-Der Pull-Befehl setzt voraus, dass rc41 zuvor durch den separaten Releaseworkflow
+Der Pull-Befehl setzt voraus, dass rc42 zuvor durch den separaten Releaseworkflow
 gebaut und veroeffentlicht wurde.
 
 ```bash
-docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc41
+docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc42
 docker compose -f compose.ghcr.yml up -d
 ```
 
