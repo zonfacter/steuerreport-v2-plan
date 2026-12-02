@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_context import bitget_import_context
 from steuerreport_v2.domain.review import ReviewService
@@ -165,9 +166,25 @@ def test_order_details_and_financial_exports_preserve_all_originals_without_doub
 
 def test_prior_unversioned_financial_batch_stays_legacy_on_replay(tmp_path):
     store = DuckDbStore(tmp_path / "bitget-legacy-replay.duckdb")
-    batch, old = _load(store, _FINANCIAL_HEADER + _pair(), str(uuid4()), context=_context(versioned=False))
+    connection = uuid4()
+    content = _FINANCIAL_HEADER + _pair()
+    # Persist a batch in the previous release's format, before the importer
+    # assigned the account scope version on creation.
+    batch = store.create_import_batch_with_raw(
+        ImportBatchCreate(
+            source="bitget", filename="legacy.csv", file_hash=CsvRawImporter(store).hash_text(content),
+            connection_id=connection, import_context=_context(versioned=False),
+        ),
+        [
+            RawObjectCreate(row_number=index, payload_json=json.dumps(row, sort_keys=True))
+            for index, row in enumerate(CsvRawImporter._dict_reader(content, "bitget"), start=1)
+        ],
+    )
+    assert "account_scope_version" not in batch.import_context
+    old = RawNormalizer(store).normalize_batch(batch.batch_id)
     rebuilt = RawNormalizer(store).normalize_batch(batch.batch_id)
     assert old == rebuilt
+    assert {event.account for event in rebuilt} == {f"connection:{connection}"}
     assert all(event.event_type == "trade" and event.quote_quantity is None for event in rebuilt)
     assert _positions(store) == {"DEMOCOIN": Decimal(4), "DEMOUSD": Decimal(-28)}
     assert {issue.code for issue in _issues(store)} == {"bitget_trade_counterleg_unresolved"}
