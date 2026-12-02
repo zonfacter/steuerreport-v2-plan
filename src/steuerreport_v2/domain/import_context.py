@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import timedelta, timezone, tzinfo
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 _FIXED_OFFSET = re.compile(r"^UTC([+-])(\d{2}):(\d{2})$")
 _PAIR = re.compile(r"^[A-Z0-9]{2,20}(?:_[A-Z0-9]{2,20})?$")
+BITGET_ACCOUNT_SCOPE_VERSION = "1"
+BITGET_PRODUCT_SCOPES = frozenset({"spot", "usdt_futures", "isolated_margin"})
+
+
+def bitget_market_symbol(pair: str) -> str:
+    """Compare the exchange's native compact symbol independent of display delimiters."""
+    return re.sub(r"[/_\-]", "", pair.strip().upper())
 
 
 def timezone_from_name(value: str) -> tzinfo:
@@ -48,7 +57,7 @@ def bitget_import_context(
         timezone_from_name(name)
         context.update({"export_timezone": name, "timezone_basis": "operator_selected"})
 
-    if product_scope not in {"spot", "usdt_futures", "isolated_margin"}:
+    if product_scope not in BITGET_PRODUCT_SCOPES:
         if not allow_legacy_defaults:
             raise ValueError("bitget_product_scope_required")
         context["product_scope"] = "unspecified_legacy"
@@ -63,3 +72,39 @@ def bitget_import_context(
     elif margin_pair:
         raise ValueError("bitget_margin_pair_not_applicable")
     return context
+
+
+def bind_bitget_account_context(
+    connection_id: str | UUID | None, context: Mapping[str, str],
+) -> dict[str, str]:
+    """Version new, explicitly scoped batches without reassigning stored batches."""
+    bound = dict(context)
+    if not connection_id or bound.get("product_scope") not in BITGET_PRODUCT_SCOPES:
+        return bound
+    if not bound.get("export_timezone") or bound.get("timezone_basis") == "legacy_default_unverified":
+        return bound
+    if bound["product_scope"] == "isolated_margin":
+        pair = bound.get("margin_pair", "").strip().upper().replace("/", "_").replace("-", "_")
+        if not _PAIR.fullmatch(pair):
+            raise ValueError("bitget_margin_pair_required")
+        bound["margin_pair"] = pair
+    bound["account_scope_version"] = BITGET_ACCOUNT_SCOPE_VERSION
+    return bound
+
+
+def bitget_scoped_account(
+    connection_id: str | UUID | None, context: Mapping[str, str],
+) -> str | None:
+    scope = context.get("product_scope")
+    if (
+        not connection_id or scope not in BITGET_PRODUCT_SCOPES
+        or context.get("account_scope_version") != BITGET_ACCOUNT_SCOPE_VERSION
+    ):
+        return None
+    account = f"connection:{connection_id}:bitget:{scope}"
+    if scope == "isolated_margin":
+        pair = context.get("margin_pair", "")
+        if not _PAIR.fullmatch(pair):
+            return None
+        return f"{account}:{bitget_market_symbol(pair)}"
+    return account

@@ -10,6 +10,8 @@ from typing import Any
 import pandas as pd
 
 from steuerreport_v2.contracts.imports import CsvImportPreview, ImportBatch
+from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reason
+from steuerreport_v2.importers.bitget_trade_evidence import apply_bitget_trade_evidence_columns
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.bitget_csv import BitgetCsvStructureError, validate_extra_values
 from steuerreport_v2.importers.source_profiles import (
@@ -50,15 +52,13 @@ class FileRawImporter:
             file_hash,
             connection_id,
         )
-        import_context = dict(import_context or {})
-        if source.strip().lower() == "bitget" and not import_context and allow_legacy_bitget_context:
-            from steuerreport_v2.domain.import_context import bitget_import_context
-            import_context = bitget_import_context(
-                export_timezone=None, product_scope=None, margin_pair=None,
-                allow_legacy_defaults=True,
-            )
+        import_context = self.csv_importer.file_import_context(
+            source, connection_id, import_context, allow_legacy_bitget_context,
+        )
         profile = profile_for_source(source)
         matched, missing = inspect_profile_columns(profile, columns)
+        if source == "bitget":
+            matched, missing = apply_bitget_trade_evidence_columns(columns, matched, missing, import_context)
         sample_rows = rows[:5]
         validate_row = self.csv_importer._bitget_row_validator(source, import_context)
         blocking_reasons = [
@@ -66,6 +66,15 @@ class FileRawImporter:
             for index, row in enumerate(rows, start=1)
             for reason in (validate_row(row, index) if validate_row is not None else [])
         ]
+        if source == "bitget" and duplicate is None and not blocking_reasons:
+            reason = bitget_overlap_reason(
+                self.csv_importer.store,
+                [row for row in rows if not self.csv_importer._is_ignorable_row(source, row)],
+                connection_id,
+                import_context,
+            )
+            if reason:
+                blocking_reasons.append(reason)
         return CsvImportPreview(
             source=source,
             filename=filename,
