@@ -41,7 +41,7 @@ LAYOUTS = {
         "note": (
             "Beispiel fuer Ein-/Auszahlungshistorie. Der gefuehrte Import verlangt pro Datei eine bestehende Bitget-Verbindung, "
             "einen Produktscope und eine Exportzeitzone. Neue Dateien werden dem Produktkonto der Verbindung zugeordnet. "
-            "Bei Isolated Margin fuehrt jedes Handelspaar ein eigenes Konto. Der Produktscope belegt kein wirtschaftliches Eigentum. "
+            "Bei Isolated-Margin-Importen fuehrt jedes Handelspaar ein eigenes Konto. Der Produktscope belegt kein wirtschaftliches Eigentum. "
             "Vollstaendige Handelsgegenbeine brauchen belegte Vorzeichen, Mengen und eine eindeutige Referenz. "
             "Fehlende oder mehrdeutige Gegenbeine bleiben fachlich offen. Originalzeilen bleiben als Belege erhalten. "
             "Zeitwerte mit eigenem Offset behalten diesen. Widersprueche zum UTC-Spaltenkopf, ungueltige oder mehrdeutige "
