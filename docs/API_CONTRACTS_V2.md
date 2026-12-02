@@ -2742,19 +2742,21 @@ Endpunkt ist fuer UI- und Smoke-Tests gedacht, nicht fuer produktive Daten.
 
 `POST /api/v1/export/pdf`
 
-Erzeugt PDF-Pakete. Das 100-Seiten-Limit je Datei ist verbindlich. Ein Export
-mit 230 Seiten muss in 100/100/30 Seiten zerfallen. Blockierende Review-Gates
-erzeugen nur ein blockiertes Paket mit `page_count=0`.
+Erzeugt ein einseitiges technisches Status-PDF. Offene Prüfpunkte stehen in
+`warnings` und im PDF. Die optionale Legacy-Eingabe `estimated_pages` wird
+ignoriert.
 
 `GET /api/v1/export/packages`
 
-Listet erzeugte oder blockierte Exportpakete mit Seitenzahl, Status und
-Blockierungsgrund.
+Listet erzeugte Exportpakete und historische Einträge mit Seitenzahl,
+Status und gegebenenfalls historischem Blockierungsgrund.
 
 `GET /api/v1/export/packages/{package_id}/download.pdf`
 
-Laedt ein erzeugtes PDF-Exportpaket als Datei herunter. Blockierte oder
-unbekannte Pakete liefern `status=error` und werden nicht als PDF ausgeliefert.
+Lädt ein erzeugtes PDF-Exportpaket für den gebundenen Daten- und Methodenstand
+herunter. Unbekannte IDs liefern HTTP 404. Historische Einträge ohne Datei
+und veraltete Bindungen liefern HTTP 409. Ein neues Paket kann sofort erstellt
+werden.
 
 `DELETE /api/v1/export/packages/{package_id}`
 
@@ -2763,10 +2765,18 @@ Wenn das Paket nicht existiert, kommt `status=warning`.
 
 `GET /api/v1/export/readiness`
 
-Liefert eine kompakte Export-Freigabe mit Review-Gate, V1/V2-Parity-Gate,
-Anzahl offener Issues, Tax-Line-Stand, Derivate-Stand, unmatched FIFO-Abgaengen
-und hartem PDF-Seitenlimit. `allow_export` ist nur `true`, wenn Review-Gate und
-Parity-Release-Gate beide frei sind.
+Liefert Exportverfügbarkeit, offene Review- und V1/V2-Abweichungen,
+Steuerlauf, Derivate, nicht zugeordnete FIFO-Abgänge und PDF-Seitenlimit.
+`allow_export` und `technical_export_allowed` sind auch bei offenen
+Prüfpunkten `true`. `warnings` enthält Code und Text der Hinweise.
+Die technische Auswertung setzt `final_filing_allowed` auf `false`.
+
+Die Jahres-PDF-Erzeugung unter `POST /api/v1/tax-years/{year}/reports/pdf`
+liefert bei fehlendem Steuerlauf eine Vorschau mit `calculation_run_id: null`
+und `null` für unberechnete Werte. Das 100-Seiten-Limit gilt je Teil-PDF.
+Das ZIP unter `GET /api/v1/export/tax-years/{year}/evidence-package.zip`
+meldet `download_available: true` und enthält die Hinweise in Manifest und
+README. `export_ready` im Manifest bezeichnet die fachliche Jahresfreigabe.
 
 Wichtige Felder:
 

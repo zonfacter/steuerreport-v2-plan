@@ -48,6 +48,7 @@ DOCUMENTS = {
     "docs/audit/2026-11-15/price_admission_readonly_review_original.py",
     "docs/STICHTAG_ZEITBELEGE.md",
     "docs/ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md",
+    "docs/RELEASE_0.2.0rc41.md",
     "docs/RELEASE_0.2.0rc40.md",
     "docs/RELEASE_0.2.0rc39.md",
     "docs/STORAGE_DIAGNOSE.md",
