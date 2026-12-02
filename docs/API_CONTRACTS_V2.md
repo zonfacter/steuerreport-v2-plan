@@ -809,7 +809,7 @@ Gebuehrenasset allein belegt keine Verbindung zu einem separaten Spot-Debit.
 Neue gebundene Financial-Batches koennen gegensaetzliche `order_dealt_in`- und
 `order_dealt_out`-Zeilen desselben Kontos zu einer Handelsbuchung verbinden.
 Die Zuordnung erfordert eine eindeutige Order- bzw. Ausfuehrungsreferenz, zwei
-belegte Mengen in unterschiedlichen Assets und einen kompatiblen
+belegte Mengen in unterschiedlichen Assets und denselben belegten
 Ausfuehrungszeitpunkt. Jede Menge wirkt genau einmal. Auch die Originalzeile des
 Gegenbeins bleibt im Importbeleg erhalten. Mehrere Ausfuehrungen derselben Order
 benoetigen unterscheidbare Ausfuehrungs-IDs. Unvollstaendige, mehrdeutige oder
