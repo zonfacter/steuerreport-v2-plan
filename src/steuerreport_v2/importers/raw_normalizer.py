@@ -18,6 +18,12 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.derivative_cash import BITGET_NEUTRAL_ACTIONS, bitget_financial_row
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
+from steuerreport_v2.importers.bitget_trade_evidence import (
+    bitget_financial_side,
+    bitget_order_detail_event,
+    is_bitget_order_detail,
+    normalize_bitget_financial_trades,
+)
 from steuerreport_v2.importers.source_profiles import (
     SourceProfile,
     normalize_column_name,
@@ -125,8 +131,15 @@ class RawNormalizer:
         bound_account = bitget_product_account or bound_account
         skipped = 0
         event_rows: list[tuple[CanonicalEventCreate, dict[str, str | None]]] = []
+        scoped_bitget = (
+            batch.source == "bitget" and batch.connection_id is not None
+            and batch.import_context.get("account_scope_version") == "1"
+        )
+        bitget_raw_rows: dict[str, dict[str, str | None]] = {}
         for raw in raw_objects:
             row = json.loads(raw.payload_json)
+            if scoped_bitget:
+                bitget_raw_rows[raw.raw_object_id] = row
             if batch.source == "mexc":
                 from steuerreport_v2.importers.mexc_native import event_from_raw
                 event = event_from_raw(batch, raw)
@@ -137,6 +150,7 @@ class RawNormalizer:
                     row,
                     default_timezone=batch_timezone,
                     bound_account=bound_account,
+                    bitget_trade_evidence_scope=batch.import_context.get("product_scope") if scoped_bitget else None,
                 )
             if event is not None:
                 if bitget_product_account and event.event_type == "transfer" and event.tx_id:
@@ -177,6 +191,11 @@ class RawNormalizer:
             batch.file_hash,
             event_rows,
         )
+        if scoped_bitget:
+            event_rows = normalize_bitget_financial_trades(
+                event_rows, bitget_raw_rows, product_scope=batch.import_context.get("product_scope"),
+                margin_pair=batch.import_context.get("margin_pair"),
+            )
         event_payloads = [event for event, _row in event_rows]
         events = self.store.add_canonical_events(event_payloads)
         return events, NormalizationReport(
@@ -507,6 +526,7 @@ class RawNormalizer:
         *,
         default_timezone: tzinfo | None = None,
         bound_account: str | None = None,
+        bitget_trade_evidence_scope: str | None = None,
     ) -> CanonicalEventCreate | None:
         if source.strip().lower() == "mexc":
             return None
@@ -514,6 +534,18 @@ class RawNormalizer:
             return None
         profile = profile_for_source(source)
         normalized = {self._normalize_key(key): value for key, value in row.items()}
+        if bitget_trade_evidence_scope == "spot" and is_bitget_order_detail(normalized):
+            base_asset = normalized.get("base coin")
+            time_raw = self._first_value(normalized, list(profile.time_columns))
+            if not base_asset or not time_raw:
+                return None
+            return bitget_order_detail_event(CanonicalEventCreate(
+                source=source, asset=self._canonical_asset(base_asset), event_type="unknown", quantity=Decimal(0),
+                event_time=self._parse_event_datetime_for_row(
+                    str(time_raw), profile, normalized, default_timezone=default_timezone,
+                ), account=bound_account, raw_object_id=raw_object_id,
+            ), normalized)
+        preserve_bitget_leg = bitget_trade_evidence_scope is not None and bitget_financial_side(normalized) is not None
         if (
             profile.source == "pionex"
             and str(normalized.get("state") or "").strip().upper() == "CANCELED"
@@ -548,7 +580,7 @@ class RawNormalizer:
                 profile,
                 default_timezone=default_timezone,
             )
-        is_bitget_spot_financial_quote_shadow = self._is_bitget_spot_financial_quote_shadow(normalized)
+        is_bitget_spot_financial_quote_shadow = not preserve_bitget_leg and self._is_bitget_spot_financial_quote_shadow(normalized)
         is_failed_binance_status = (
             profile.source == "binance" and self._is_failed_binance_status(normalized)
         )
@@ -589,6 +621,8 @@ class RawNormalizer:
         try:
             quantity = Decimal(self._normalize_decimal_text(str(quantity_raw)))
         except InvalidOperation:
+            return None
+        if preserve_bitget_leg and not quantity.is_finite():
             return None
 
         event_type = self._event_type(normalized, profile)
