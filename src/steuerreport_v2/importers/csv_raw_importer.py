@@ -15,6 +15,11 @@ from steuerreport_v2.contracts.imports import (
     RawObjectCreate,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.derivative_cash import (
+    BITGET_DERIVATIVE_ACTIONS,
+    BITGET_NEUTRAL_ACTIONS,
+    bitget_financial_row,
+)
 from steuerreport_v2.domain.import_context import bitget_import_context
 from steuerreport_v2.importers.bitget_csv import dict_reader as bitget_dict_reader
 from steuerreport_v2.importers.binance_spot_lock import BINANCE_SPOT_IMPORT_LOCK
@@ -105,6 +110,23 @@ class CsvRawImporter:
                 and self._has_binance_spot_history(connection_id)):
             raise ValueError("binance_spot_history_requires_guided_import")
 
+        validate_row = None
+        if import_context.get("timezone_basis") == "operator_selected":
+            validate_row = self._bitget_row_validator(source, import_context)
+        payloads = []
+        for row_number, row in enumerate(rows, start=1):
+            if self._is_ignorable_row(source, row):
+                continue
+            raw_row = self._stringify_row(row)
+            if validate_row is not None:
+                reasons = validate_row(raw_row, row_number)
+                if reasons:
+                    raise ValueError("; ".join(reasons))
+            payloads.append(RawObjectCreate(
+                row_number=row_number,
+                payload_json=json.dumps(raw_row, ensure_ascii=False, sort_keys=True),
+            ))
+
         batch = self.store.create_import_batch(
             ImportBatchCreate(
                 source=source, filename=filename, file_hash=file_hash,
@@ -113,18 +135,6 @@ class CsvRawImporter:
             )
         )
 
-        payloads = [
-                RawObjectCreate(
-                    row_number=row_number,
-                    payload_json=json.dumps(
-                        self._stringify_row(row),
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ),
-            )
-            for row_number, row in enumerate(rows, start=1)
-            if not self._is_ignorable_row(source, row)
-        ]
         self.store.add_raw_objects(batch.batch_id, payloads)
         updated = self.store.get_import_batch(batch.batch_id)
         if updated is None:
@@ -270,15 +280,38 @@ class CsvRawImporter:
                 if reason == "bitget_local_time_does_not_exist_in_selected_timezone":
                     return [f"Zeile {row_number}: lokale Uhrzeit existiert in der ausgewaehlten Zeitzone nicht; Export mit Offset waehlen."]
                 return [f"Zeile {row_number}: Zeitstempel ist ungueltig oder fuer die ausgewaehlte Zeitzone nicht interpretierbar."]
-            if import_context.get("product_scope") == "isolated_margin":
-                fee_raw = normalizer._first_value(normalized, list(profile.fee_quantity_columns))
-                fee = normalizer._decimal_or_none(fee_raw)
-                fee_asset = normalizer._first_value(normalized, list(profile.fee_asset_columns))
-                if fee_raw and (fee is None or not fee.is_finite()):
-                    return [f"Zeile {row_number}: Margin-Gebuehreintrag ist nicht als Zahl interpretierbar; Originalbeleg pruefen."]
-                if fee is not None and fee != 0 and not fee_asset:
-                    return [f"Zeile {row_number}: Margin-Gebuehr ohne belegte Gebuehrenwaehrung; Originalbeleg und separates Gebuehrenkonto pruefen."]
-            return []
+            scope = import_context.get("product_scope")
+            if scope not in {"spot", "usdt_futures", "isolated_margin"}:
+                return []
+            fee_raw = normalizer._first_value(normalized, list(profile.fee_quantity_columns))
+            if fee_raw is None:
+                return []
+            fee = normalizer._decimal_or_none(fee_raw)
+            label = "Margin-Gebuehr" if scope == "isolated_margin" else "Bitget-Gebuehr"
+            if fee is None or not fee.is_finite():
+                return [f"Zeile {row_number}: {label}eintrag ist nicht als Zahl interpretierbar; Originalbeleg pruefen."]
+            fee_asset = normalizer._first_value(normalized, list(profile.fee_asset_columns))
+            if fee == 0 or (fee_asset and fee_asset.strip()):
+                return []
+            if scope == "usdt_futures":
+                action = (normalizer._first_value(normalized, list(profile.type_columns)) or "").strip().lower()
+                settlement_coin = str(normalized.get("coin") or "").strip().upper()
+                event_asset = (normalizer._first_value(normalized, list(profile.asset_columns)) or "").strip().upper()
+                native_futures = (
+                    bitget_financial_row(normalized)
+                    and action in BITGET_DERIVATIVE_ACTIONS | BITGET_NEUTRAL_ACTIONS
+                    and any(str(normalized.get(column) or "").strip() for column in ("futures", "margin mode"))
+                )
+                legacy_futures = (
+                    action in BITGET_DERIVATIVE_ACTIONS
+                    and bool(str(normalized.get("trading pair") or "").strip())
+                    and any(str(normalized.get(column) or "").strip() for column in (
+                        "surplus/deduction (after fee)", "surplus/deduction (before fee)",
+                    ))
+                )
+                if settlement_coin and settlement_coin == event_asset and (native_futures or legacy_futures):
+                    return []
+            return [f"Zeile {row_number}: {label} ohne belegte Gebuehrenwaehrung; Originalbeleg und separates Gebuehrenkonto pruefen."]
 
         return validate
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import base64
 import hashlib
 import os
@@ -244,12 +245,14 @@ def test_bitget_timezone_conflicts_are_explicit_in_preview(
 
 
 @pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("scope", ["spot", "usdt_futures", "isolated_margin"])
 @pytest.mark.parametrize(("fee", "fee_asset", "allowed"), [
     ("-0.25", "", False), ("invalid", "", False),
+    ("NaN", "BGB", False), ("Infinity", "BGB", False),
     ("0", "", True), ("-0.25", "BGB", True),
 ])
-def test_guided_bitget_margin_fee_requires_evidenced_currency(
-    tmp_path, monkeypatch, encoded, fee, fee_asset, allowed,
+def test_guided_bitget_fee_requires_evidenced_currency(
+    tmp_path, monkeypatch, encoded, scope, fee, fee_asset, allowed,
 ):
     store = DuckDbStore(tmp_path / "margin-fee.duckdb")
     connection_id = _bitget_connection(store, tmp_path, monkeypatch)
@@ -258,20 +261,66 @@ def test_guided_bitget_margin_fee_requires_evidenced_currency(
     source = {"content_base64": base64.b64encode(content.encode()).decode()} if encoded else {"content": content}
     request = ImportAssistantRequest(
         source="bitget", filename="synthetic.csv", connection_id=connection_id,
-        export_timezone="UTC", bitget_product_scope="isolated_margin", bitget_margin_pair="DEMOCOIN_USDT",
+        export_timezone="UTC", bitget_product_scope=scope,
+        bitget_margin_pair="DEMOCOIN_USDT" if scope == "isolated_margin" else None,
         **source,
     )
 
     preview = ImportAssistantService(store).preview(request)
 
     assert preview.can_execute is allowed
-    assert any("falsche Auswahl" in warning for warning in preview.warnings)
+    if scope == "isolated_margin":
+        assert any("falsche Auswahl" in warning for warning in preview.warnings)
     if not allowed:
         assert preview.preview is not None
-        assert any("Margin-Gebuehr" in message for message in preview.preview.blocking_reasons)
+        assert any("Gebuehr" in message for message in preview.preview.blocking_reasons)
         with pytest.raises(ValueError):
             ImportAssistantService(store).execute(request)
     assert store.list_import_batches() == []
+
+
+@pytest.mark.parametrize("content", [
+    "Date,Coin,Futures,Margin Mode,Type,Amount,Fee,Wallet balance\n"
+    "2025-01-02 12:00:00,USDT,DEMOCOINUSDT,Single-asset,close_long,5,-0.25,25\n",
+    "Timestamp UTC+8 (Order),Coin,Trading Pair,Action (English),Surplus/Deduction (after fee),Fee\n"
+    "2025-01-02 12:00:00,USDT,DEMOCOINUSDT,close_long,5,-0.25\n",
+])
+def test_bitget_recognized_futures_formats_keep_the_settlement_fee(tmp_path, content):
+    store = DuckDbStore(tmp_path / "futures-fee.duckdb")
+    importer = CsvRawImporter(store)
+    context = bitget_import_context(export_timezone="UTC+08:00", product_scope="usdt_futures", margin_pair=None)
+    assert importer.preview_text("bitget", "synthetic.csv", content, import_context=context).can_import
+    batch = importer.import_text("bitget", "synthetic.csv", content, import_context=context)
+    event, = RawNormalizer(store).normalize_batch(batch.batch_id)
+    assert event.fee_asset == "USDT" and event.fee_quantity == Decimal("-0.25")
+
+
+def test_bitget_futures_headers_alone_do_not_prove_a_fee_currency(tmp_path):
+    importer = CsvRawImporter(DuckDbStore(tmp_path / "incomplete-futures.duckdb"))
+    context = bitget_import_context(export_timezone="UTC", product_scope="usdt_futures", margin_pair=None)
+    content = ("Date,Coin,Futures,Margin Mode,Type,Amount,Fee,Wallet balance\n"
+               "2025-01-02 12:00:00,USDT,,,close_long,5,-0.25,25\n")
+    preview = importer.preview_text("bitget", "synthetic.csv", content, import_context=context)
+    assert not preview.can_import
+    assert any("ohne belegte Gebuehrenwaehrung" in reason for reason in preview.blocking_reasons)
+
+
+@pytest.mark.parametrize("scope", ["spot", "usdt_futures", "isolated_margin"])
+def test_direct_guided_bitget_import_rejects_all_rows_before_creating_a_batch(tmp_path, scope):
+    store = DuckDbStore(tmp_path / "direct-fee.duckdb")
+    importer = CsvRawImporter(store)
+    context = bitget_import_context(
+        export_timezone="UTC", product_scope=scope,
+        margin_pair="DEMOCOIN_USDT" if scope == "isolated_margin" else None,
+    )
+    rows = (row for row in [
+        {"Time": "2025-01-02 12:00:00", "Coin": "DEMOCOIN", "Type": "buy", "Amount": "5", "Fee": "0"},
+        {"Time": "2025-01-02 12:01:00", "Coin": "DEMOCOIN", "Type": "buy", "Amount": "5", "Fee": "-0.25"},
+    ])
+    with pytest.raises(ValueError, match="Zeile 2: .*ohne belegte Gebuehrenwaehrung"):
+        importer.import_rows("bitget", "synthetic.csv", "sha256:test", rows, import_context=context)
+    assert store.list_import_batches() == []
+    assert store.list_raw_objects(limit=None) == []
 
 
 @pytest.mark.parametrize("timestamp", ["not-a-date", ""])
