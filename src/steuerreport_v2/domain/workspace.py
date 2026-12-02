@@ -1,6 +1,7 @@
 """Read models for the UI, using existing valuation, ownership and review rules."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -10,6 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from steuerreport_v2.contracts.events import CanonicalEvent
+from steuerreport_v2.contracts.exports import ExportWarning
 from steuerreport_v2.contracts.sources import SourceDetail
 from steuerreport_v2.contracts.review import ReviewTask
 from steuerreport_v2.contracts.workspace import (
@@ -480,6 +482,23 @@ class WorkspaceService:
         stale = bool(last_import and calculation and last_import > calculation)
         preview = bool(year_events and calculation)
         final = bool(preview and not stale and review.allow_export and readiness.can_file_without_review and year in readiness.ready_years)
+        export_warnings = []
+        if not final:
+            export_warnings.append(ExportWarning(code="filing_readiness_open", message="Die Prüfung für die Einreichung dieses Jahres ist offen."))
+        if not calculation:
+            export_warnings.append(ExportWarning(code="tax_calculation_missing", message="Für diesen Datenstand liegt noch keine Steuerberechnung vor."))
+        elif stale:
+            export_warnings.append(ExportWarning(code="stale_tax_calculation", message="Seit der letzten Steuerberechnung wurden Daten importiert."))
+        if not year_events:
+            export_warnings.append(ExportWarning(code="no_year_transactions", message="Für das gewählte Jahr liegen keine Buchungen vor."))
+        review_warnings = Counter(
+            (issue.code, issue.message) for issue in review.issues
+            if issue.tax_year == year or (issue.tax_year is None and issue.is_current_scope)
+        )
+        export_warnings.extend(
+            ExportWarning(code=code, message=f"{count} × {message}" if count > 1 else message)
+            for (code, message), count in sorted(review_warnings.items())
+        )
         if not owned:
             next_section, next_action = "sources", "Erste Quelle hinzufügen"
         elif not events:
@@ -495,6 +514,7 @@ class WorkspaceService:
         return WorkspaceStatus(generated_at=datetime.now(UTC), year=year, events_count=events, year_events_count=year_events, imports_count=imports,
             balance_entries=balances, owned_sources_count=owned, last_import_at=utc(last_import), calculation_at=utc(calculation),
             calculation_stale=stale, review=review, readiness=readiness, preview_available=preview, final_available=final,
+            export_warnings=export_warnings,
             summary="Finaler Bericht verfügbar" if final else "Vorschau verfügbar — finale Abgabe nicht freigegeben" if preview else "Noch keine berechnete Jahresvorschau",
             next_section=next_section, next_action=next_action,
             dimensions={"data": "Historie vorhanden — Abdeckung prüfen" if events else "Noch keine Transaktionshistorie",
@@ -505,7 +525,7 @@ class WorkspaceService:
                                         "missing": "Noch kein Methoden-Prüfstand"}[readiness.snapshot_binding_status],
                         "review": ("1 offener Hinweis" if review.issues_open == 1 else f"{review.issues_open} offene Hinweise") if review.issues_open else "Keine Gate-Hinweise im geprüften Datenstand" if events else "Noch nicht prüfbar",
                         "year": "Freigegeben" if final else "Jahresbestätigung / Belege prüfen",
-                        "export": "Final verfügbar" if final else "Nur Vorschau" if preview else "Noch nicht verfügbar"})
+                        "export": "Download verfügbar" if final else "Download mit Hinweisen möglich"})
 
     def review_page(self, query: WorkspaceReviewQuery) -> WorkspaceReviewPage:
         summary = ReviewService(self.store).tasks(limit=None)

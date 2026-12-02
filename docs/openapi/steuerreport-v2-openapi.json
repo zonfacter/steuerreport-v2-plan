@@ -33979,6 +33979,13 @@
           "unmatched_disposals": {
             "title": "Unmatched Disposals",
             "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ExportWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -34008,6 +34015,13 @@
             },
             "title": "Packages",
             "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ExportWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -34016,6 +34030,24 @@
           "blocked"
         ],
         "title": "ExportResult",
+        "type": "object"
+      },
+      "ExportWarning": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ExportWarning",
         "type": "object"
       },
       "ExternalPriceBackfillJob": {
@@ -72407,8 +72439,15 @@
             "type": "string"
           },
           "calculation_run_id": {
-            "title": "Calculation Run Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calculation Run Id"
           },
           "created_at": {
             "format": "date-time",
@@ -72437,8 +72476,15 @@
             "title": "Derivative Run Id"
           },
           "fifo_method": {
-            "title": "Fifo Method",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fifo Method"
           },
           "files": {
             "items": {
@@ -72529,9 +72575,16 @@
             "$ref": "#/components/schemas/TaxYearPdfTechnicalStatus"
           },
           "unmatched_disposals": {
-            "minimum": 0.0,
-            "title": "Unmatched Disposals",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unmatched Disposals"
           },
           "year": {
             "maximum": 2100.0,
@@ -72570,14 +72623,28 @@
       "TaxYearPdfReportSummary": {
         "properties": {
           "acquisition_cost_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Acquisition Cost Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Cost Eur"
           },
           "derivative_pnl_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Derivative Pnl Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Derivative Pnl Eur"
           },
           "rewards_mining_staking_income_eur": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -72585,23 +72652,51 @@
             "type": "string"
           },
           "tax_free_lines_count": {
-            "title": "Tax Free Lines Count",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Free Lines Count"
           },
           "tax_free_private_disposals_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Tax Free Private Disposals Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Free Private Disposals Eur"
           },
           "taxable_disposal_proceeds_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Taxable Disposal Proceeds Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxable Disposal Proceeds Eur"
           },
           "taxable_private_disposals_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Taxable Private Disposals Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxable Private Disposals Eur"
           }
         },
         "required": [
@@ -72659,6 +72754,13 @@
           "technical_export_allowed": {
             "title": "Technical Export Allowed",
             "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ExportWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -87199,6 +87301,13 @@
           "events_count": {
             "title": "Events Count",
             "type": "integer"
+          },
+          "export_warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ExportWarning"
+            },
+            "title": "Export Warnings",
+            "type": "array"
           },
           "final_available": {
             "title": "Final Available",

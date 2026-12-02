@@ -343,8 +343,8 @@ def test_cockpit_summary_reports_review_and_price_tasks(tmp_path):
 
     summary = CockpitService(store).summary()
 
-    assert summary.export_allowed is False
-    assert summary.export_status == "blockiert"
+    assert summary.export_allowed is True
+    assert summary.export_status == "mit Hinweisen"
     assert summary.price_coverage.missing_assets == ["BTC"]
     assert summary.open_tasks >= 2
     assert {task.target for task in summary.tasks} >= {"review", "portfolio"}

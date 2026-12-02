@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PDF-Berichte und Jahrespakete können mit offenen Prüfpunkten exportiert
+  werden. Der Download-Dialog zeigt die Hinweise, die auch im Bericht stehen.
+  Der Abgabestatus wird weiterhin gesondert ausgewiesen.
+
 - DuckDB-Sitzungen der Anwendung verwenden UTC. Damit behalten Prüf- und
   Freigabeprotokolle auch auf Hosts in `Europe/Berlin` die gleiche Zeit wie
   ihre gebundenen Belege. Bestehende Datensätze und Belege bleiben erhalten.

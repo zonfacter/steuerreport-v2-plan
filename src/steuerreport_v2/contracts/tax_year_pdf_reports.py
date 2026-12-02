@@ -6,15 +6,17 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from steuerreport_v2.contracts.exports import ExportWarning
+
 
 class TaxYearPdfReportSummary(BaseModel):
-    taxable_private_disposals_eur: Decimal
-    taxable_disposal_proceeds_eur: Decimal
-    acquisition_cost_eur: Decimal
+    taxable_private_disposals_eur: Decimal | None
+    taxable_disposal_proceeds_eur: Decimal | None
+    acquisition_cost_eur: Decimal | None
     rewards_mining_staking_income_eur: Decimal
-    derivative_pnl_eur: Decimal
-    tax_free_private_disposals_eur: Decimal
-    tax_free_lines_count: int
+    derivative_pnl_eur: Decimal | None
+    tax_free_private_disposals_eur: Decimal | None
+    tax_free_lines_count: int | None
 
 
 class TaxYearPdfTechnicalStatus(BaseModel):
@@ -27,6 +29,7 @@ class TaxYearPdfTechnicalStatus(BaseModel):
     parity_release_ready: bool
     parity_unresolved_groups: int
     parity_blocking_groups: int
+    warnings: list[ExportWarning] = Field(default_factory=list)
 
 
 class TaxYearPdfReportFile(BaseModel):
@@ -45,9 +48,9 @@ class TaxYearPdfReportManifest(BaseModel):
     created_at: datetime
     report_status: Literal["preview"] = "preview"
     final_filing_allowed: Literal[False] = False
-    calculation_run_id: str
+    calculation_run_id: str | None
     derivative_run_id: str | None = None
-    fifo_method: str
+    fifo_method: str | None
     input_binding_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     filing_summary_status: str
     filing_summary_export_ready: bool
@@ -58,7 +61,7 @@ class TaxYearPdfReportManifest(BaseModel):
     reward_missing_value_count: int = Field(ge=0)
     derivative_line_count: int = Field(ge=0)
     derivative_missing_price_count: int = Field(ge=0)
-    unmatched_disposals: int = Field(ge=0)
+    unmatched_disposals: int | None = Field(ge=0)
     missing_price_groups: int = Field(ge=0)
     sections: list[str]
     source_read_models: list[str]

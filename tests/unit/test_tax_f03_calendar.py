@@ -113,7 +113,7 @@ def test_fifo_reports_and_year_services_end_to_end(tmp_path, acquired, disposed,
     assert service._stablecoin_fifo_lines(year)[0].taxable is within
     assert bool(service.gain_evidence_review(year).lines) is within
     cards = ReportCenterService(store)._year_cards(
-        allow_export=False, has_created_package=False, latest_created_at=None,
+        review_required=True, has_created_package=False, latest_created_at=None,
     )
     card = next(card for card in cards if card.year == year)
     assert Decimal(card.realized_gain_loss_eur) == taxable_gain

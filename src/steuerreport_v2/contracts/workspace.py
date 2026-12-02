@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from steuerreport_v2.contracts.events import CanonicalEvent, EventType
+from steuerreport_v2.contracts.exports import ExportWarning
 from steuerreport_v2.contracts.product_readiness import ProductReadinessReport
 from steuerreport_v2.contracts.review import ReviewGate
 from steuerreport_v2.contracts.review import ReviewTask, ReviewTaskCategory, ReviewTaskPriority
@@ -177,6 +178,7 @@ class WorkspaceStatus(BaseModel):
     readiness: ProductReadinessReport
     preview_available: bool
     final_available: bool
+    export_warnings: list[ExportWarning] = Field(default_factory=list)
     summary: str
     next_section: Literal["sources", "import", "dashboard", "review", "tax", "export"]
     next_action: str

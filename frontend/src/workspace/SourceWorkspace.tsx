@@ -121,7 +121,7 @@ function SourceIssues({ detail }: { detail: SourceDetail }) {
       <p>{source.blocking_review_tasks_count || 0} blockierend{source.ambiguous_review_tasks_count ? ` · ${source.ambiguous_review_tasks_count} mit mehrdeutiger Zuordnung` : ""}. Keine automatische fachliche Bestätigung.</p>
       {tasks.length < reviewTaskCount(source) && <p>{tasks.length} von {reviewTaskCount(source)} Aufgaben angezeigt. Die vollständige gefilterte Liste bleibt über „Review-Aufgaben dieser Quelle“ erreichbar.</p>}
       {tasks.map((item) => <article className="wsTaskRow" key={item.task.task_id}>
-        <div><strong>{item.task.title}</strong><p>{item.task.detail}</p><ContextNote item={item} />{item.task.blocks_export && <Badge tone="danger">Blockiert das Fach-Gate</Badge>}</div>
+        <div><strong>{item.task.title}</strong><p>{item.task.detail}</p><ContextNote item={item} />{item.task.blocks_export && <Badge tone="warning">Für die Abgabe relevant</Badge>}</div>
         <div className="wsActionFooter">
           {item.account_ref && <button type="button" onClick={() => openLedgerContext(item)}><ArrowRight size={16} /> {item.task.asset || "Betroffenen"} Ledger prüfen</button>}
           <button type="button" onClick={() => navigateView("review", { detail: item.task.task_id })}><ClipboardCheck size={16} /> Review-Aufgabe öffnen</button>

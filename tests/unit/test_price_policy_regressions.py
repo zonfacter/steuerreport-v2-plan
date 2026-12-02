@@ -55,7 +55,7 @@ def test_stale_or_future_price_cannot_finalize_real_service_chain(tmp_path, offs
     observed = (lookup is None, coverage.missing_count, requirements.requirements_count,
                 line.acquisition_cost_eur, line.disposal_proceeds_eur,
                 gate.allow_export, package.blocked)
-    assert observed == (True, 1, 1, Decimal("8"), Decimal("0"), False, True)
+    assert observed == (True, 1, 1, Decimal("8"), Decimal("0"), False, False)
     assert coverage.missing[0].sample_event_ids == [disposal.event_id]
     assert requirements.requirements[0].price_date == EVENT_TIME.date()
     assert line.gain_loss_eur == Decimal("-8")  # Provisional, not a final tax conclusion.
@@ -63,9 +63,11 @@ def test_stale_or_future_price_cannot_finalize_real_service_chain(tmp_path, offs
     assert issue.blocks_export
     assert issue.scope == ("price_coverage:asset:HNT:year:2025:source:manual-test:"
                            "event_type:trade:role:asset")
-    assert not exports.readiness().allow_export
-    assert package.packages[0].status == "blocked"
-    assert exports.render_pdf_package(package.packages[0].package_id) is None
+    assert exports.readiness().allow_export
+    assert not exports.readiness().final_filing_allowed
+    assert any(warning.code == issue.code for warning in package.warnings)
+    assert package.packages[0].status == "created"
+    assert exports.render_pdf_package(package.packages[0].package_id) is not None
 
 
 @pytest.mark.parametrize("offset", [timedelta(days=-1642), timedelta(seconds=1)])
@@ -96,7 +98,8 @@ def test_old_quote_cannot_be_laundered_into_fresh_derived_price(tmp_path, offset
     income_lot = next(lot for lot in tax.lots if lot.source_event_id == income.event_id)
     observed = (result.created, HistoricalPriceLookup(store).at_or_before("HNT", EVENT_TIME),
                 income_lot.cost_basis_eur_total, gate.allow_export, exports.blocked)
-    assert observed == (0, None, Decimal("0"), False, True)
+    assert observed == (0, None, Decimal("0"), False, False)
+    assert any(warning.code == "missing_event_price" for warning in exports.warnings)
     assert not any(point.source == "derived:event_quote" for point in store.list_price_points())
     assert any(item.asset == "HNT" and item.event_type == "income" for item in coverage.missing)
     assert any(item.asset == "HNT" and item.price_date == EVENT_TIME.date()

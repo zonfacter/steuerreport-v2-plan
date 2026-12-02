@@ -141,7 +141,37 @@ def test_pdf_split_uses_parser_page_count_and_never_duplicates_pages():
     assert set(extracted_markers) == {f"SOURCE_PAGE_{page:03d}" for page in range(207)}
 
 
-def test_report_remains_preview_when_technical_export_gate_is_blocked(tmp_path):
+def test_year_report_includes_disposals_inside_and_outside_the_holding_period(tmp_path):
+    store = DuckDbStore(tmp_path / "mixed-holding-periods.duckdb")
+    batch = CsvRawImporter(store).import_text(
+        source="synthetic-cex",
+        filename="holding-periods.csv",
+        content=(
+            "time,asset,amount,type,quote_asset,quote_quantity\n"
+            "2023-01-01T00:00:00Z,SOL,1,buy,EUR,10\n"
+            "2024-02-01T00:00:00Z,SOL,-1,sell,EUR,100\n"
+            "2024-03-01T00:00:00Z,HNT,10,buy,EUR,20\n"
+            "2024-04-01T00:00:00Z,HNT,-10,sell,EUR,50\n"
+        ),
+    )
+    RawNormalizer(store).normalize_batch(batch.batch_id)
+    tax = TaxService(store)
+    tax.rebuild_fifo()
+    service = TaxYearPdfReportService(store)
+
+    manifest = service.create(2024).manifest
+
+    assert manifest.tax_line_count == 2
+    assert manifest.summary.tax_free_lines_count == 1
+    assert manifest.summary.tax_free_private_disposals_eur == Decimal("90")
+    assert manifest.summary.taxable_private_disposals_eur == Decimal("30")
+    _, content = service.get_pdf_bytes(2024, manifest.artifact_id, 1)
+    _, text = _extract_pdf(content)
+    compact_text = re.sub(r"\s+", "", text)
+    assert all(compact_text.count(line.tax_line_id) == 1 for line in tax.list_tax_lines())
+
+
+def test_report_remains_preview_and_shows_unresolved_parity_as_warning(tmp_path):
     store = _store_with_two_years(tmp_path, year_2024_lines=2)
     store.add_v1_reference_metric(
         V1ReferenceMetricCreate(
@@ -158,8 +188,10 @@ def test_report_remains_preview_when_technical_export_gate_is_blocked(tmp_path):
 
     artifact = TaxYearPdfReportService(store).create(2024)
 
-    assert artifact.manifest.technical_status.technical_export_allowed is False
-    assert artifact.manifest.technical_status.status == "blocked"
+    assert artifact.manifest.technical_status.technical_export_allowed is True
+    assert artifact.manifest.technical_status.status == "technical_only"
+    assert not artifact.manifest.technical_status.parity_release_ready
+    assert any(item.code == "parity_review_open" for item in artifact.manifest.technical_status.warnings)
     assert artifact.manifest.final_filing_allowed is False
     assert artifact.manifest.report_status == "preview"
     _, content = TaxYearPdfReportService(store).get_pdf_bytes(
@@ -169,6 +201,39 @@ def test_report_remains_preview_when_technical_export_gate_is_blocked(tmp_path):
     assert "VORSCHAU" in text
     assert "Finale Jahresfreigabe" in text
     assert "Nicht erteilt" in text
+    assert "Paritätsgruppen im Datenbestand sind noch zu prüfen" in text
+
+
+def test_existing_warningless_manifest_keeps_archive_integrity_binding(tmp_path):
+    store = _store_with_two_years(tmp_path, year_2024_lines=1)
+    service = TaxYearPdfReportService(store)
+    artifact = service.create(2024)
+    manifest = artifact.manifest
+    original_pdf = service.get_pdf_bytes(2024, manifest.artifact_id, 1)
+    assert original_pdf is not None
+    payload = manifest.model_dump(mode="json", exclude={"manifest_sha256"})
+    technical_status = payload["technical_status"]
+    technical_status.pop("warnings")
+    technical_status.update(status="blocked", technical_export_allowed=False)
+    digest = hashlib.sha256(json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    payload["manifest_sha256"] = digest
+    legacy = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2)
+    manifest_path = service.archive_root / "2024" / manifest.artifact_id / "manifest.json"
+    manifest_path.write_bytes(legacy.encode("utf-8"))
+    with store.connect() as con:
+        con.execute(
+            "update tax_year_report_pdf_artifacts set manifest_sha256=?, manifest_json=? where artifact_id=?",
+            [digest, legacy, manifest.artifact_id],
+        )
+
+    loaded = service.get(2024, manifest.artifact_id)
+    assert loaded is not None
+    assert loaded.manifest.technical_status.status == "blocked"
+    assert loaded.manifest.technical_status.warnings == []
+    assert service.get_pdf_bytes(2024, manifest.artifact_id, 1) == original_pdf
+    assert service.get_manifest_bytes(2024, manifest.artifact_id)[1] == legacy.encode("utf-8")
 
 
 def test_archived_report_bytes_and_manifest_survive_new_calculation_run(tmp_path):
@@ -208,15 +273,46 @@ def test_archive_download_rejects_modified_pdf_bytes(tmp_path):
         service.get_pdf_bytes(2024, artifact.manifest.artifact_id, file_model.file_index)
 
 
-def test_report_requires_a_calculation_run_without_inventing_zero_values(tmp_path):
-    store = DuckDbStore(tmp_path / "empty.duckdb")
+def test_report_without_a_calculation_exports_available_income_without_inventing_zero_values(tmp_path):
+    store = DuckDbStore(tmp_path / "not-calculated.duckdb")
+    batch = CsvRawImporter(store).import_text(
+        source="synthetic-cex",
+        filename="income-and-pending-sale.csv",
+        content=(
+            "time,asset,amount,type,quote_asset,quote_quantity\n"
+            "2024-01-03T00:00:00Z,MOBILE,200,reward,EUR,3\n"
+            "2024-01-05T00:00:00Z,MOBILE,-4,sell,EUR,1\n"
+        ),
+    )
+    RawNormalizer(store).normalize_batch(batch.batch_id)
+    service = TaxYearPdfReportService(store)
 
-    try:
-        TaxYearPdfReportService(store).create(2024)
-    except TaxYearPdfReportError as exc:
-        assert exc.code == "tax_calculation_run_missing"
-    else:
-        raise AssertionError("report without a tax run must be blocked")
+    manifest = service.create(2024).manifest
+
+    assert manifest.report_status == "preview"
+    assert manifest.final_filing_allowed is False
+    assert manifest.filing_summary_status == "Berechnung ausstehend"
+    assert manifest.filing_summary_export_ready is False
+    assert manifest.calculation_run_id is None
+    assert manifest.fifo_method is None
+    assert manifest.unmatched_disposals is None
+    assert manifest.summary.taxable_private_disposals_eur is None
+    assert manifest.summary.taxable_disposal_proceeds_eur is None
+    assert manifest.summary.acquisition_cost_eur is None
+    assert manifest.summary.tax_free_private_disposals_eur is None
+    assert manifest.summary.derivative_pnl_eur is None
+    assert manifest.summary.rewards_mining_staking_income_eur == Decimal("3")
+    assert manifest.reward_asset_row_count == 1
+    assert manifest.technical_status.technical_export_allowed is True
+    assert "tax_calculation_missing" in {warning.code for warning in manifest.technical_status.warnings}
+    assert service.list(2024).artifacts[0].manifest == manifest
+    _, stored_manifest = service.get_manifest_bytes(2024, manifest.artifact_id)
+    assert json.loads(stored_manifest)["calculation_run_id"] is None
+    _, content = service.get_pdf_bytes(2024, manifest.artifact_id, 1)
+    _, text = _extract_pdf(content)
+    assert "Berechnung ausstehend" in text
+    assert "Veräußerungserlöse\nnicht berechnet" in text
+    assert "MOBILE" in text
 
 
 def test_input_change_during_render_requires_a_new_report(tmp_path, monkeypatch):

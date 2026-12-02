@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Download, FileText, RefreshCw } from "lucide-react";
 import { API_BASE } from "../api-base";
+import { ExportConfirmation, ExportWarnings, exportWarningMessages } from "./ExportWarnings";
 import { money, readApi, timestamp, useResource } from "./resource";
 
 type PdfFile = {
@@ -17,26 +18,26 @@ type PdfManifest = {
   created_at: string;
   report_status: "preview";
   final_filing_allowed: false;
-  calculation_run_id: string;
+  calculation_run_id: string | null;
   input_binding_sha256: string;
   manifest_sha256: string;
   summary: {
-    taxable_private_disposals_eur: string;
-    taxable_disposal_proceeds_eur: string;
-    acquisition_cost_eur: string;
+    taxable_private_disposals_eur: string | null;
+    taxable_disposal_proceeds_eur: string | null;
+    acquisition_cost_eur: string | null;
     rewards_mining_staking_income_eur: string;
-    derivative_pnl_eur: string;
-    tax_free_private_disposals_eur: string;
-    tax_free_lines_count: number;
+    derivative_pnl_eur: string | null;
+    tax_free_private_disposals_eur: string | null;
+    tax_free_lines_count: number | null;
   };
   tax_line_count: number;
   reward_asset_row_count: number;
   reward_missing_value_count: number;
   derivative_line_count: number;
   derivative_missing_price_count: number;
-  unmatched_disposals: number;
+  unmatched_disposals: number | null;
   missing_price_groups: number;
-  technical_status: { status: "technical_only" | "blocked"; technical_export_allowed: boolean };
+  technical_status: { status: "technical_only" | "blocked"; technical_export_allowed: boolean; warnings?: { code: string; message: string }[] };
   files: PdfFile[];
 };
 type PdfArtifact = { manifest: PdfManifest; manifest_endpoint: string };
@@ -84,23 +85,28 @@ function sizeLabel(bytes: number): string {
     : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function TaxYearPdfReports({ year, canGenerate }: { year: string; canGenerate: boolean }) {
+function amountLabel(value: string | null): string {
+  return value == null ? "Nicht berechnet" : money(value);
+}
+
+export function TaxYearPdfReports({ year, warnings }: { year: string; warnings: readonly string[] }) {
   const path = `/api/v1/tax-years/${year}/reports/pdf`;
   const archive = useResource<PdfArchive>(`tax-year-pdf-archive:${year}`, (signal) => readApi<PdfArchive>(path, signal));
   const [creating, setCreating] = useState(false);
+  const [confirm, setConfirm] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const creatingRef = useRef(false);
 
   const create = async () => {
-    if (creatingRef.current || !canGenerate) return;
+    if (creatingRef.current) return;
     creatingRef.current = true;
     setCreating(true);
     setError("");
     setNotice("");
     try {
       await createPdfReport(year);
-      setNotice("Jahres-PDF-Vorschau wurde archiviert. Sie ist nicht final und erteilt keine Abgabefreigabe.");
+      setNotice("Jahres-PDF-Vorschau wurde archiviert. Die Dateien stehen zum Download bereit.");
       window.dispatchEvent(new Event("steuerreport:refresh"));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Bericht konnte nicht erstellt werden.");
@@ -113,13 +119,13 @@ export function TaxYearPdfReports({ year, canGenerate }: { year: string; canGene
   const artifacts = archive.data?.artifacts ?? [];
   return <section aria-label={`Jahres-PDF-Berichte ${year}`} className="wsYearPdf">
     <div className="wsYearPdfHeading">
-      <div><strong>Jahresbericht als PDF-Vorschau</strong><small>Steuerjahr {year} · gebundener Berechnungslauf · append-only Archiv · niemals finale Freigabe</small></div>
-      <button type="button" disabled={!canGenerate || creating} onClick={() => void create()}>
+      <div><strong>Jahresbericht als PDF-Vorschau</strong><small>Steuerjahr {year} · mit Erstellungsstand und Prüfpunkten</small></div>
+      <button type="button" disabled={creating} onClick={() => { if (warnings.length) setConfirm(true); else void create(); }}>
         {creating ? <RefreshCw size={16} className="spin" /> : <FileText size={16} />}
         {creating ? "Vorschau wird erstellt" : "Jahres-PDF-Vorschau erzeugen"}
       </button>
     </div>
-    {!canGenerate && <p className="wsInlineNote">Erst den aktuellen Jahresstand laden. Ohne bestätigte Jahresvorschau ist die Berichtserstellung gesperrt.</p>}
+    {confirm && <ExportConfirmation title="Jahres-PDF exportieren" warnings={warnings} onClose={() => setConfirm(false)} onConfirm={() => { setConfirm(false); void create(); }} />}
     {archive.status === "loading" && <p role="status">Archivierte Jahresberichte werden geladen.</p>}
     {archive.status === "error" && <div role="alert" className="error">{archive.error} <button type="button" className="ghostButton" onClick={archive.reload}>Archiv erneut laden</button></div>}
     {archive.stale && archive.data && <p role="status">Vorheriger Archivstand vom {timestamp(archive.updatedAt)}; Aktualisierung läuft oder ist fehlgeschlagen.</p>}
@@ -132,12 +138,14 @@ export function TaxYearPdfReports({ year, canGenerate }: { year: string; canGene
           <strong>{timestamp(manifest.created_at)}</strong>
           <span>Vorschau · nicht final</span>
           <span>{manifest.tax_line_count} Steuerzeilen · {manifest.reward_asset_row_count} Reward-/Einkommensgruppen · {manifest.derivative_line_count} Derivatezeilen</span>
-          <span>{manifest.technical_status.technical_export_allowed ? "Technischer Export möglich; keine Abgabefreigabe" : "Technisches Fach-Gate blockiert"}</span>
-          <span>Private Veräußerungen, Gewinn/Verlust: {money(manifest.summary.taxable_private_disposals_eur)} · steuerfreie Veräußerungen, Gewinn/Verlust: {money(manifest.summary.tax_free_private_disposals_eur)}</span>
-          <span>Rewards/Mining/Staking-Einkünfte: {money(manifest.summary.rewards_mining_staking_income_eur)} · Derivate-Ergebnis: {money(manifest.summary.derivative_pnl_eur)}</span>
-          <span>Veräußerungserlöse (kein EUR-Auszahlungsbetrag): {money(manifest.summary.taxable_disposal_proceeds_eur)} · Anschaffungskosten: {money(manifest.summary.acquisition_cost_eur)}</span>
-          {(manifest.reward_missing_value_count > 0 || manifest.derivative_missing_price_count > 0 || manifest.unmatched_disposals > 0 || manifest.missing_price_groups > 0) && <span className="wsYearPdfWarning">Offene Beleg-/Bewertungspunkte: {manifest.reward_missing_value_count} Reward-Werte, {manifest.derivative_missing_price_count} Derivatepreise, {manifest.unmatched_disposals} nicht zugeordnete Veräußerungen, {manifest.missing_price_groups} fehlende Preisgruppen.</span>}
-          <code title={manifest.calculation_run_id}>Lauf {manifest.calculation_run_id}</code>
+          <ExportWarnings warnings={manifest.technical_status.warnings?.length
+            ? exportWarningMessages(manifest.technical_status.warnings)
+            : manifest.technical_status.technical_export_allowed ? [] : ["Zum Erstellungszeitpunkt waren fachliche Prüfpunkte offen."]} />
+          <span>Private Veräußerungen, Gewinn/Verlust: {amountLabel(manifest.summary.taxable_private_disposals_eur)} · steuerfreie Veräußerungen, Gewinn/Verlust: {amountLabel(manifest.summary.tax_free_private_disposals_eur)}</span>
+          <span>Rewards/Mining/Staking-Einkünfte: {money(manifest.summary.rewards_mining_staking_income_eur)} · Derivate-Ergebnis: {amountLabel(manifest.summary.derivative_pnl_eur)}</span>
+          <span>Veräußerungserlöse (kein EUR-Auszahlungsbetrag): {amountLabel(manifest.summary.taxable_disposal_proceeds_eur)} · Anschaffungskosten: {amountLabel(manifest.summary.acquisition_cost_eur)}</span>
+          {(manifest.reward_missing_value_count > 0 || manifest.derivative_missing_price_count > 0 || (manifest.unmatched_disposals ?? 0) > 0 || manifest.missing_price_groups > 0) && <span className="wsYearPdfWarning">Offene Beleg-/Bewertungspunkte: {manifest.reward_missing_value_count} Reward-Werte, {manifest.derivative_missing_price_count} Derivatepreise, {manifest.unmatched_disposals == null ? "Zuordnung von Veräußerungen nicht berechnet" : `${manifest.unmatched_disposals} nicht zugeordnete Veräußerungen`}, {manifest.missing_price_groups} fehlende Preisgruppen.</span>}
+          {manifest.calculation_run_id ? <code title={manifest.calculation_run_id}>Lauf {manifest.calculation_run_id}</code> : <span>Kein Berechnungslauf für dieses Jahr vorhanden.</span>}
         </div>
         <div className="wsYearPdfFiles">
           <a className="wsButton" href={`${API_BASE}${manifest_endpoint}`} download><Download size={16} /> Manifest JSON</a>
