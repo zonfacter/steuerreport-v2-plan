@@ -135,6 +135,7 @@ class RawNormalizer:
             batch.source == "bitget" and batch.connection_id is not None
             and batch.import_context.get("account_scope_version") == "1"
         )
+        bitget_scope = batch.import_context.get("product_scope") if scoped_bitget else None
         bitget_raw_rows: dict[str, dict[str, str | None]] = {}
         for raw in raw_objects:
             row = json.loads(raw.payload_json)
@@ -150,9 +151,16 @@ class RawNormalizer:
                     row,
                     default_timezone=batch_timezone,
                     bound_account=bound_account,
-                    bitget_trade_evidence_scope=batch.import_context.get("product_scope") if scoped_bitget else None,
+                    bitget_trade_evidence_scope=bitget_scope,
                 )
             if event is not None:
+                if bitget_scope == "cross_margin":
+                    # Preserve the selected account and original document. The
+                    # native format cannot establish complete cash or fee legs alone.
+                    event = event.model_copy(update={
+                        "event_type": "unknown", "quantity": Decimal(0),
+                        "quote_asset": None, "quote_quantity": None, "fee_asset": None, "fee_quantity": None,
+                    })
                 if bitget_product_account and event.event_type == "transfer" and event.tx_id:
                     tx_hash = self._first_value(
                         {self._normalize_key(key): value for key, value in row.items()},
@@ -191,7 +199,7 @@ class RawNormalizer:
             batch.file_hash,
             event_rows,
         )
-        if scoped_bitget:
+        if scoped_bitget and bitget_scope != "cross_margin":
             event_rows = normalize_bitget_financial_trades(
                 event_rows, bitget_raw_rows, product_scope=batch.import_context.get("product_scope"),
                 margin_pair=batch.import_context.get("margin_pair"),
