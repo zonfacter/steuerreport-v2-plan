@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Der Docker-Wiederherstellungstest und der Restore pruefen vorab Speicherplatz
+  und Dateikapazitaet der tatsaechlich verwendeten Ziel-Dateisysteme. Geteilte
+  Laufwerke werden gemeinsam gerechnet.
+- Die Installationsanleitung zeigt Quellstand, GitHub-Release-Entwurf und
+  oeffentlichen Latest-Eintrag getrennt an.
 - Gefuehrte Bitget-Importe ordnen neue Dateien dem gewaehlten Produktkonto
   der Verbindung zu. Isolated Margin fuehrt das Handelspaar als eigenes Konto.
   Eindeutige Financial-Handelsbeine werden gemeinsam gebucht. Fehlende oder
