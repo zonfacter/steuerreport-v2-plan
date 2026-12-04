@@ -115,7 +115,7 @@ def bitget_overlap_reason(
             continue  # The shared row validator reports malformed time values.
         if any((event_time.date(), coin.strip().upper()) in stored for coin in (asset, quote) if coin):
             return ("Für diesen Bitget-Produktbereich liegen bereits Buchungen zum selben Tag und Asset vor. "
-                    "Vorhandene API- oder Archivbelege und die Kontenzuordnung vor einer Übernahme prüfen.")
+                    "API-Historie oder Archivbelege und die Kontenzuordnung vor einer Übernahme prüfen.")
     return None
 
 
