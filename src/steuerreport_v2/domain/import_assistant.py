@@ -192,8 +192,8 @@ class ImportAssistantService:
                 )
             if request.bitget_product_scope == "cross_margin":
                 warnings.append(
-                    "Cross-Margin-Dateien werden dem gewaehlten Konto als Belege zur Pruefung zugeordnet. "
-                    "Mengen, Gegenbeine und Gebuehren daraus aendern den Bestand oder die Steuerrechnung erst nach Klaerung."
+                    "Cross-Margin-Handel wird anhand der Finanzdatei und vollstaendig ausgefuehrter Auftraege zusammengefuehrt. "
+                    "Offene Zuordnungen bleiben als Belege zur Pruefung sichtbar."
                 )
             if context_error:
                 warnings.append(context_error)

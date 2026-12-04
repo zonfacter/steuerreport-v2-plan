@@ -14,10 +14,12 @@ from zoneinfo import ZoneInfo
 
 from steuerreport_v2.contracts.events import CanonicalEvent, CanonicalEventCreate
 from steuerreport_v2.contracts.installation import SolanaV1OwnershipScopeConfig
+from steuerreport_v2.contracts.imports import ImportBatch
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.derivative_cash import BITGET_NEUTRAL_ACTIONS, bitget_financial_row
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
+from steuerreport_v2.importers.bitget_cross_margin import refresh_cross_margin_account
 from steuerreport_v2.importers.bitget_trade_evidence import (
     bitget_financial_side,
     bitget_order_detail_event,
@@ -99,13 +101,30 @@ class RawNormalizer:
         batch = self.store.get_import_batch(batch_id)
         if batch is None:
             raise ValueError(f"unknown import batch: {batch_id}")
+        is_cross_margin = (
+            batch.source == "bitget" and batch.import_context.get("product_scope") == "cross_margin"
+            and bitget_scoped_account(batch.connection_id, batch.import_context) is not None
+        )
+        if is_cross_margin:
+            with self.store.exclusive_access():
+                return self._normalize_loaded_batch(batch, keep_cross_margin_ids=True)
+        return self._normalize_loaded_batch(batch)
 
+    def _normalize_loaded_batch(
+        self, batch: ImportBatch, *, keep_cross_margin_ids: bool = False,
+    ) -> tuple[list[CanonicalEvent], NormalizationReport]:
+        batch_id = batch.batch_id
         with self.store.connect() as con:
             con.execute(
                 "update raw_import_batches set status = 'loaded' where batch_id = ? and status = 'normalized'",
                 [batch_id],
             )
-        self.store.delete_canonical_events_for_batch(batch_id)
+        if not keep_cross_margin_ids:
+            self.store.delete_canonical_events_for_batch(batch_id)
+        existing_raw_ids = (
+            {event.raw_object_id for event in self.store.list_canonical_events(batch_id)}
+            if keep_cross_margin_ids else set()
+        )
         events: list[CanonicalEvent] = []
         event_payloads: list[CanonicalEventCreate] = []
         raw_objects = self.store.list_raw_objects(batch_id, limit=None)
@@ -139,6 +158,8 @@ class RawNormalizer:
         bitget_scope = batch.import_context.get("product_scope") if scoped_bitget else None
         bitget_raw_rows: dict[str, dict[str, str | None]] = {}
         for raw in raw_objects:
+            if raw.raw_object_id in existing_raw_ids:
+                continue
             row = json.loads(raw.payload_json)
             if scoped_bitget:
                 bitget_raw_rows[raw.raw_object_id] = row
@@ -207,11 +228,14 @@ class RawNormalizer:
             )
         event_payloads = [event for event, _row in event_rows]
         events = self.store.add_canonical_events(event_payloads)
+        if keep_cross_margin_ids:
+            refresh_cross_margin_account(self.store, str(batch.connection_id))
+            events = self.store.list_canonical_events(batch_id)
         return events, NormalizationReport(
             batch_id=batch_id,
             raw_objects=len(raw_objects),
             created_events=len(events),
-            skipped_raw_objects=skipped,
+            skipped_raw_objects=len(raw_objects) - len(events) if keep_cross_margin_ids else skipped,
         )
 
     def _add_binance_simple_earn_internal_mirrors(

@@ -1,6 +1,9 @@
 """Product checks backed by Bitget browser export formats."""
 
 from collections.abc import Mapping
+from datetime import date
+
+from duckdb import DuckDBPyConnection
 
 from steuerreport_v2.domain.import_context import BITGET_PRODUCT_SCOPES
 
@@ -11,6 +14,29 @@ _MARGIN_FINANCIAL_COLUMNS = frozenset({"time", "pair", "coin", "type", "amount",
 def bitget_margin_financial_row(row: Mapping[str, object]) -> bool:
     # Financial records for Cross and Isolated Margin use the same columns.
     return row.keys() == _MARGIN_FINANCIAL_COLUMNS
+
+
+def bitget_prior_product_movements(
+    con: DuckDBPyConnection, connection_id: str | None, product_scope: str,
+) -> set[tuple[date, str]]:
+    """Booked API and archive proof that an overlapping file must not book again."""
+    history = con.execute(
+        """select e.event_time, e.asset, e.quote_asset
+           from raw_import_batches b join raw_objects r using (batch_id)
+           join canonical_events e using (raw_object_id)
+           where b.source='bitget' and (b.connection_id=? or b.connection_id is null)
+             and e.quantity<>0
+             and (
+                (?='spot' and coalesce(json_extract_string(r.payload_json, '$.history_scope_identity'), '')<>'')
+                or (
+                   coalesce(json_extract_string(b.import_context_json, '$.archived_receipt_migration'), '')<>''
+                   and json_extract_string(b.import_context_json, '$.product_scope')=?
+                   and coalesce(json_extract_string(r.payload_json, '$.receipt_provenance_json'), '')<>''
+                )
+             )""",
+        [connection_id, product_scope, product_scope],
+    ).fetchall()
+    return {(stamp.date(), asset.upper()) for stamp, base, quote in history for asset in (base, quote) if asset}
 
 
 def bitget_filename_scope_error(filename: str, context: Mapping[str, str]) -> str | None:

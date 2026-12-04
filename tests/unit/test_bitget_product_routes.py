@@ -113,11 +113,12 @@ def test_cross_margin_preserves_native_rows_on_separate_account_for_review(appli
     events = store.list_canonical_events()
     assert len(events) == 3
     assert {event.account for event in events} == {f"connection:{connection}:bitget:cross_margin"}
-    assert all(event.event_type == "unknown" and event.quantity == 0 for event in events)
+    assert all(event.event_type == "unknown" for event in events)
+    assert sorted(event.quantity for event in events) == [0, 0, 50]
     assert all(event.fee_quantity is None and event.quote_quantity is None for event in events)
     raw_data = {json.loads(row.payload_json)["Amount"] for row in store.list_raw_objects(result.batch.batch_id)}
     assert raw_data == {"4", "-80", "50"}
-    assert not any(row.quantity for row in BalanceLedgerBuilder(store).positions())
+    assert [row.quantity for row in BalanceLedgerBuilder(store).positions() if row.quantity] == [50]
     issues = [issue for issue in ReviewService(store).gate().issues
               if issue.code == "bitget_cross_margin_evidence_unresolved"]
     assert len(issues) == 3

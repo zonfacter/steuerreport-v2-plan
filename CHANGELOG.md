@@ -11,6 +11,11 @@
   die Gebuehrenwaehrung beweisen. Cross Margin hat ein eigenes Produktkonto und
   bewahrt seine Originalzeilen zur Pruefung auf. USDT-M-Liquidationen bilden die
   belegten Cash- und Gebuehrenbetraege auf dem zugehoerigen Konto ab.
+- Native Bitget-Cross-Margin-Finanzdateien und Orderhistorien werden im
+  gefuehrten Import kontogebunden und wiederholbar abgeglichen. Der Abgleich
+  nutzt Originalmengen, Zeitpunkte und Salden. Eindeutige Handelsbeine werden
+  einmal gebucht. Gebuehren mit belegter Saldenwirkung werden einmal erfasst.
+  Unvollstaendige Nachweise bleiben zur Pruefung sichtbar.
 - Alte DuckDB-Wartungsskripte pruefen Offline-Kopien und Einzeldateiarchive.
   Die frueheren automatischen Rueckkopien liefern im alten Schreibmodus einen
   eindeutigen Fehlerstatus. Unterstuetzte lesende Vorschauen sind verfuegbar.

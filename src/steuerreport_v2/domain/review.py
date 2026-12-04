@@ -41,6 +41,7 @@ from steuerreport_v2.domain.price_lookup import fiat_price_point
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.domain.valuation import PriceCoverageService, PriceQualityService
+from steuerreport_v2.importers.bitget_cross_margin import CROSS_MARGIN_TRADE_PREFIX
 from steuerreport_v2.importers.bitget_trade_evidence import review_bitget_trade_evidence
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
@@ -113,13 +114,14 @@ class ReviewService:
             row = derivative_rows.get(event.event_id, {})
             account = event.account or ""
             if (
-                event.source == "bitget" and event.event_type == "unknown" and event.quantity == 0
+                event.source == "bitget" and event.event_type == "unknown"
                 and account.startswith("connection:") and account.endswith(":bitget:cross_margin")
+                and not (event.tx_id or "").startswith(CROSS_MARGIN_TRADE_PREFIX)
             ):
                 issues.append(ReviewIssue(
                     code="bitget_cross_margin_evidence_unresolved", severity="high", scope=f"event:{event.event_id}",
                     tax_year=reporting_tax_year(event.event_time), blocks_export=True,
-                    message="Bitget-Cross-Margin-Beleg ohne bestaetigte Bestandswirkung. Finanzbuchungen, Gegenbeine und Gebuehren anhand der Originalabrechnung pruefen.",
+                    message="Fuer diesen Bitget-Cross-Margin-Beleg fehlt eine vollstaendige Zuordnung. Gegenbeine, Finanzierung oder Gebuehren pruefen.",
                 ))
             action = str(row.get("type") or row.get("action") or row.get("action (english)") or "").strip().lower()
             neutral = action in BITGET_NEUTRAL_ACTIONS and bitget_financial_row(row)

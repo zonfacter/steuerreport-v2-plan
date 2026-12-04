@@ -333,7 +333,7 @@ def review_bitget_trade_evidence(
             result.append(ReviewIssue(
                 code="bitget_cross_margin_fee_tax_treatment_unresolved", severity="high",
                 scope=f"event:{event.event_id}", tax_year=reporting_tax_year(event.event_time), blocks_export=True,
-                message="Bitget-Cross-Margin-Gebühr ist im Beleg ausgewiesen. Der Kontosaldo enthält bereits die belegte Bewegung. Steuerliche Behandlung der Gebühr prüfen.",
+                message="Bitget-Cross-Margin-Gebühr ist im Beleg ausgewiesen. Eine nachfolgende Saldenbuchung muss den Gebührenabzug belegen. Steuerliche Kostenrolle prüfen.",
             ))
         raw_fee = _text(row, "fee")
         if (
