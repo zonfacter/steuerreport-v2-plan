@@ -99,7 +99,11 @@ test "$(hostname)" != "$(cat "$work/cold.host")"
 docker load --input "$work/cold.image.tar.gz"
 docker run --detach --name "$registry" --publish "$registry_address:5000" \
   docker.io/library/registry:3.0.0@sha256:5b12b22f21522fe69443079df04c0f3f42cb9977857f3c20404386652a6c6d8e
-curl --noproxy '*' --fail --silent --show-error --retry 8 --retry-connrefused "http://$registry_address/v2/"
+if ! curl --noproxy '*' --fail --silent --show-error --retry 8 --retry-all-errors \
+  --retry-delay 1 --max-time 3 "http://$registry_address/v2/"; then
+  docker logs --tail 20 "$registry" >&2
+  exit 1
+fi
 cache_tag="$registry_address/sr-cache:cold"
 docker tag "$image:cold" "$cache_tag"
 docker push "$cache_tag"
