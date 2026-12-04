@@ -1,6 +1,6 @@
 # Steuerreport V2
 
-Der Quellstand in `main` trägt die Versionskennung `0.2.0rc42`.
+Der Quellstand in `main` trägt Version 0.2.0rc42, den aktuellen Releasekandidaten.
 Steuerreport erstellt nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und
 Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
