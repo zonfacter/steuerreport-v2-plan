@@ -20,7 +20,7 @@ from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
 
 _FUTURES_HEADER = "Order,Date,Coin,Futures,Margin Mode,Type,Amount,Fee,Wallet balance\n"
-_MARGIN_HEADER = "Time,Pair,Coin,Type,Amount,Fee\n"
+_MARGIN_HEADER = "Time,Pair,Coin,Type,Amount,fee,Balance\n"
 
 
 @pytest.fixture
@@ -98,9 +98,9 @@ def test_liquidation_with_incomplete_cash_record_stays_open(application):
 def test_cross_margin_preserves_native_rows_on_separate_account_for_review(application, encoded):
     store, service, connection = application
     input_rows = (
-        "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,-0.1\n"
-        "2025-01-02T12:00:00Z,DEMOUSDT,USDT,Sell,-80,0\n"
-        "2025-01-02T12:00:01Z,DEMOUSDT,USDT,Borrow,50,0\n"
+        "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,-0.1,4\n"
+        "2025-01-02T12:00:00Z,DEMOUSDT,USDT,Sell,-80,0,20\n"
+        "2025-01-02T12:00:01Z,DEMOUSDT,USDT,Borrow,50,0,70\n"
     )
     request = _request(_MARGIN_HEADER + input_rows, connection, "cross_margin",
                        "Export cross margin transactions fixture.csv", encoded=encoded)
@@ -128,7 +128,7 @@ def test_cross_margin_preserves_native_rows_on_separate_account_for_review(appli
 
 def test_genuine_margin_headers_and_unchanged_filename_guard_wrong_scope(application):
     _, service, connection = application
-    content = _MARGIN_HEADER + "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,0\n"
+    content = _MARGIN_HEADER + "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,0,11\n"
     as_spot = service.preview(_request(content, connection, "spot"))
     assert not as_spot.can_execute
     assert any("Margin-Finanzbeleg" in reason for reason in as_spot.preview.blocking_reasons)

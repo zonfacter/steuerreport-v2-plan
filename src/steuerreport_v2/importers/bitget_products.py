@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from steuerreport_v2.domain.import_context import BITGET_PRODUCT_SCOPES
 
 
-_MARGIN_FINANCIAL_COLUMNS = frozenset({"time", "pair", "coin", "type", "amount", "fee"})
+_MARGIN_FINANCIAL_COLUMNS = frozenset({"time", "pair", "coin", "type", "amount", "fee", "balance"})
 
 
 def bitget_margin_financial_row(row: Mapping[str, object]) -> bool:
