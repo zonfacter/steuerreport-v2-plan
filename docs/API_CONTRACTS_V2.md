@@ -779,8 +779,9 @@ Datei eine eigene Konto-/Wallet-Bezeichnung enthaelt; diese Originalspalte
 bleibt als Rohbeleg erhalten.
 
 Fuer Bitget-Dateien akzeptiert der Assistent zusaetzlich `connection_id`,
-`export_timezone`, `bitget_product_scope` (`spot`, `usdt_futures` oder
-`isolated_margin`) und bei Isolated Margin `bitget_margin_pair`. Der gefuehrte
+`export_timezone`, `bitget_product_scope` (`spot`, `usdt_futures`,
+`cross_margin` oder `isolated_margin`) und bei Isolated Margin
+`bitget_margin_pair`. Der gefuehrte
 Import sperrt die Ausfuehrung, wenn eine bestehende Verbindung, eine gueltige
 IANA-Zeitzone bzw. ein fester Offset und ein Produktscope fehlen. Der Scope wird
 mit dem Batch persistiert. Neue gebundene Batches fuehren `account_scope_version=1`
@@ -805,6 +806,10 @@ Die CSV-Pruefung kontrolliert nicht interpretierbare Gebuehren und die Waehrung
 belasteter Gebuehren vor dem Schreiben des Batches. Die belegte implizite
 Abrechnungswaehrung erkannter Derivateformate bleibt gueltig. Ein ausgewiesenes
 Gebuehrenasset allein belegt keine Verbindung zu einem separaten Spot-Debit.
+Bei nativen USDT-M-Liquidationen ist die im Finanzbeleg ausgewiesene
+Abrechnungswaehrung USDT massgeblich. Als Coin-M oder USDC-M erkennbare Exporte
+werden abgewiesen. Cross Margin bewahrt die Rohzeilen auf seinem Produktkonto
+als Belege zur fachlichen Zuordnung auf.
 
 Neue gebundene Financial-Batches koennen gegensaetzliche `order_dealt_in`- und
 `order_dealt_out`-Zeilen desselben Kontos zu einer Handelsbuchung verbinden.
@@ -814,8 +819,13 @@ Ausfuehrungszeitpunkt. Jede Menge wirkt genau einmal. Auch die Originalzeile des
 Gegenbeins bleibt im Importbeleg erhalten. Mehrere Ausfuehrungen derselben Order
 benoetigen unterscheidbare Ausfuehrungs-IDs. Unvollstaendige, mehrdeutige oder
 dateiuebergreifend getrennte Financial-Beine bleiben in der fachlichen Pruefung.
-Ihre belegten Mengen bleiben sichtbar. Spot-OrderDetails duerfen als
-Ergaenzungsbelege erfasst werden und erzeugen keine zweite Bestandsbuchung.
+Ihre belegten Mengen bleiben sichtbar. Native Spot-Finanzzeilen mit `Buy` oder
+`Sell` behalten ihre gebuchten, vorzeichenbehafteten Mengen. Eine in derselben
+Waehrung separat belastete Gebuehr wird nur angesetzt, wenn die laufenden Salden
+den Abzug belegen. Orderuebersichten und Spot-Ausfuehrungsdetails bewahren die
+Rohbelege und erzeugen keine Bestandsbuchung. Bei den Ausfuehrungsdetails werden
+auch die nativen Spalten `Trading pair`, `Base Asset`, `Quote Asset`,
+`Direction` und `Fee Coin` beruecksichtigt.
 Technische Exporte bleiben bei offenen Pruefpunkten verfuegbar.
 
 Direkte Legacy-Rohimportpfade koennen den bisherigen UTC+08-Fallback zur

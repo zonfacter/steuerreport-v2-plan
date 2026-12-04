@@ -37119,7 +37119,8 @@
                 "enum": [
                   "spot",
                   "usdt_futures",
-                  "isolated_margin"
+                  "isolated_margin",
+                  "cross_margin"
                 ],
                 "type": "string"
               },
