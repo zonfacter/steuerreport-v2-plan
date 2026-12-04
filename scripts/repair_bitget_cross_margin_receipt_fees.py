@@ -28,14 +28,43 @@ def detached_database(volume: str) -> Path:
         raise ValueError("bitget_cross_margin_volume_must_be_detached")
     details, = json.loads(subprocess.check_output(["docker", "volume", "inspect", volume], text=True))
     root = Path(details["Mountpoint"])
-    database = root / "data" / "steuerreport_v2.duckdb"
     if (
         details["Name"] != volume or details["Driver"] != "local"
         or root != Path("/var/lib/docker/volumes") / volume / "_data"
-        or not database.is_file() or database.resolve() != database or database.stat().st_nlink != 1
+    ):
+        raise ValueError("bitget_cross_margin_invalid_detached_volume")
+    return checked_database(root)
+
+
+def checked_database(root: Path) -> Path:
+    database = root / "data" / "steuerreport_v2.duckdb"
+    if (
+        not database.is_file() or database.resolve() != database or database.stat().st_nlink != 1
         or any(os.path.lexists(str(database) + suffix) for suffix in (".wal", ".tmp"))
     ):
         raise ValueError("bitget_cross_margin_invalid_detached_database")
+    return database
+
+
+def mounted_database() -> Path:
+    root = Path("/state")
+    runtime_paths = {
+        "STEUERREPORT_STATE_DIR": root,
+        "STEUERREPORT_V2_DB": root / "data" / "steuerreport_v2.duckdb",
+        "STEUERREPORT_PRIVATE_PROFILE": root / "private_profile.json",
+        "STEUERREPORT_PRIVATE_CONFIG_DIR": root / "configs",
+        "STEUERREPORT_V2_SECRET_VAULT_KEY_FILE": root / "keys" / "vault.key",
+        "STEUERREPORT_USERTRANSFER_ROOT": root / "imports",
+    }
+    if (
+        os.getpid() != 1 or (os.getuid(), os.getgid()) != (10001, 10001)
+        or not root.is_mount() or {entry.name for entry in Path("/sys/class/net").iterdir()} != {"lo"}
+        or any(os.environ.get(key) != str(path) for key, path in runtime_paths.items())
+    ):
+        raise ValueError("bitget_cross_margin_isolated_runtime_required")
+    database = checked_database(root)
+    if (database.stat().st_uid, database.stat().st_gid) != (10001, 10001):
+        raise ValueError("bitget_cross_margin_wrong_database_owner")
     return database
 
 
@@ -46,12 +75,16 @@ def latest_run_id(connection) -> str | None:
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--volume", required=True, help="Name einer Docker-Datenkopie ohne zugeordneten Container")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--volume", help="Docker-Datenkopie ohne zugeordneten Container, nur Prüfplan")
+    target.add_argument("--mounted-state", action="store_true", help="Kopie unter /state in separatem Container ohne Netzwerk")
     parser.add_argument("--archive", required=True, help="Vollständiger ursprünglicher Bitget-ZIP-Export oder - für stdin")
     parser.add_argument("--date", required=True, type=date.fromisoformat, help="Buchungstag in Europe/Berlin")
     parser.add_argument("--apply-plan", help="Prüfplan-SHA-256 zur Übernahme in die nicht eingebundene Datenkopie")
     args = parser.parse_args()
-    database = detached_database(args.volume)
+    if args.apply_plan is not None and not args.mounted_state:
+        parser.error("--apply-plan erfordert einen isolierten Container mit --mounted-state")
+    database = mounted_database() if args.mounted_state else detached_database(args.volume)
     if args.archive == "-":
         limit = 64 * 1024**2
         content = sys.stdin.buffer.read(limit + 1)
@@ -69,11 +102,11 @@ def main() -> None:
         if args.apply_plan != plan.sha256:
             raise ValueError("bitget_cross_margin_plan_changed")
         if plan.changes:
-            detached_database(args.volume)
+            mounted_database()
             workflow = AiChangeService(DuckDbStore(database))
             draft = workflow.create(fee_repair_draft(plan), origin="manual")
             preview = workflow.preview(draft.change_set_id, AiChangePreview(selected_indices=list(range(len(plan.changes)))))
-            detached_database(args.volume)
+            mounted_database()
             workflow.apply(draft.change_set_id, AiChangeApply(
                 preview_sha256=preview.preview["preview_sha256"],
                 actor="bitget_archived_fee_repair",

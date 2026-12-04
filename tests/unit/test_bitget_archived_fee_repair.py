@@ -3,6 +3,8 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO, StringIO
 import json
+import runpy
+import sys
 from zipfile import ZipFile
 
 import pytest
@@ -108,3 +110,15 @@ def test_archive_repair_is_explicit_audited_idempotent_and_survives_replay(tmp_p
     ledger.rebuild()
     assert {row.asset: row.quantity for row in ledger.positions() if row.quantity} == {"TEST": Decimal("3.75"), "USD": Decimal("-28")}
     assert any(issue.code == "swap_fee_allocation_review_required" for issue in ReviewService(store).gate().issues)
+
+
+def test_host_volume_mode_cannot_apply(monkeypatch, capsys):
+    cli = runpy.run_path("scripts/repair_bitget_cross_margin_receipt_fees.py")
+    monkeypatch.setattr(sys, "argv", [
+        "repair_bitget_cross_margin_receipt_fees.py", "--volume", "detached-fixture",
+        "--archive", "-", "--date", "2025-03-08", "--apply-plan", "f" * 64,
+    ])
+    with pytest.raises(SystemExit) as exc:
+        cli["main"]()
+    assert exc.value.code == 2
+    assert "--mounted-state" in capsys.readouterr().err
