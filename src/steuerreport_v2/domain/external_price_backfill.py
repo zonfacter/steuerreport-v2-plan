@@ -45,6 +45,7 @@ PRICE_CANDIDATE_OUT_OF_RANGE = "price_candidate_out_of_range"
 PRICE_OUT_OF_RANGE = "price_out_of_range"
 FX_SOURCE_UNREADABLE = "usd_eur_source_unreadable"
 PRICE_PROVIDER_ERROR = "price_provider_error"
+HISTORICAL_PRICE_IDENTITY_MISMATCH = "historical_price_identity_mismatch"
 FX_REFERENCE_INVALID_MESSAGE = (
     "USD/EUR-Referenz nicht verwendet: Quelltag, Quelllabel oder Waehrungseinheit fehlen "
     "oder sind ungueltig; der Quelltag muss innerhalb von sieben Tagen vor dem Bewertungstag liegen. "
@@ -63,6 +64,10 @@ logger = logging.getLogger(__name__)
 
 class HistoricalBackfillIncompleteError(RuntimeError):
     """A backfill did not complete; callers must stop and inspect state."""
+
+
+class CoinGeckoHistoryIdentityMismatch(ValueError):
+    """The historical quote cannot be attributed to the requested CoinGecko asset."""
 
 
 class HistoricalBackfillStorageUnknown(HistoricalBackfillIncompleteError):
@@ -180,6 +185,11 @@ def fx_reference_warnings(jobs: list) -> list[ApiMessage]:
         warnings.append(ApiMessage(code=FX_SOURCE_UNREADABLE, message="Die FX-Quelle konnte nicht gelesen werden."))
     if any(job.reason == PRICE_PROVIDER_ERROR or PRICE_PROVIDER_ERROR in getattr(job, "additional_reasons", []) for job in jobs):
         warnings.append(ApiMessage(code=PRICE_PROVIDER_ERROR, message="Ein Preisabruf ist fehlgeschlagen."))
+    if any(job.reason == HISTORICAL_PRICE_IDENTITY_MISMATCH for job in jobs):
+        warnings.append(ApiMessage(
+            code=HISTORICAL_PRICE_IDENTITY_MISMATCH,
+            message="CoinGecko hat die angefragte Asset-ID im historischen Kursbeleg nicht bestätigt. Der betroffene Kurs wurde verworfen.",
+        ))
     if any(job.reason == PRICE_CANDIDATE_OUT_OF_RANGE for job in jobs):
         warnings.append(ApiMessage(code=PRICE_CANDIDATE_OUT_OF_RANGE, message=(
             "Ein nicht darstellbarer Preiskandidat wurde verworfen; ein anderer Kurs wurde verwendet. "
@@ -356,13 +366,17 @@ class ExternalPriceBackfillService:
                     price_usd, source = self._fetch_price_usd(**fetch_kwargs)
                 except (RequestCancelled, RequestDeadlineExceeded):
                     raise
-                except Exception:
+                except Exception as exc:
                     logger.error("Historical price backfill provider request failed")
                     failed += 1
+                    reason = (
+                        HISTORICAL_PRICE_IDENTITY_MISMATCH
+                        if isinstance(exc, CoinGeckoHistoryIdentityMismatch) else PRICE_PROVIDER_ERROR
+                    )
                     jobs.append(ExternalPriceBackfillJob(
                         asset=requirement.asset, price_date=requirement.price_date,
                         provider_id=asset.coingecko_id or asset.defillama_id,
-                        status="failed", reason=PRICE_PROVIDER_ERROR,
+                        status="failed", reason=reason,
                     ))
                     continue
                 price_source_date = requirement.price_date.isoformat()
@@ -439,7 +453,7 @@ class ExternalPriceBackfillService:
             )
         visible_jobs = jobs[:200]
         tracked_reasons = (FX_REFERENCE_INVALID, FX_REFERENCE_UNVERIFIED, PRICE_OUT_OF_RANGE,
-                           FX_SOURCE_UNREADABLE, PRICE_PROVIDER_ERROR)
+                           FX_SOURCE_UNREADABLE, PRICE_PROVIDER_ERROR, HISTORICAL_PRICE_IDENTITY_MISMATCH)
         for reason in tracked_reasons:
             if any(job.reason == reason for job in jobs) and not any(job.reason == reason for job in visible_jobs):
                 counts = Counter(job.reason for job in visible_jobs)
@@ -835,7 +849,7 @@ class ExternalPriceBackfillService:
     @staticmethod
     def _validate_status_result(result) -> None:
         reasons = {FX_REFERENCE_INVALID, FX_REFERENCE_UNVERIFIED, PRICE_CANDIDATE_OUT_OF_RANGE,
-                   PRICE_OUT_OF_RANGE, FX_SOURCE_UNREADABLE, PRICE_PROVIDER_ERROR,
+                   PRICE_OUT_OF_RANGE, FX_SOURCE_UNREADABLE, PRICE_PROVIDER_ERROR, HISTORICAL_PRICE_IDENTITY_MISMATCH,
                    "asset_not_configured", "token_risk_spam_review", "asset_usd_missing", "asset_eur_missing"}
         for job in result.jobs:
             if (job.status not in {"planned", "imported", "skipped", "failed"}
@@ -1108,8 +1122,12 @@ class ExternalPriceBackfillService:
         if response.status_code in {401, 403, 404, 429} or response.status_code >= 500:
             return Decimal("0")
         response.raise_for_status()
-        data = response.json()
-        market_data = data.get("market_data") if isinstance(data, dict) else None
+        data = response.json(parse_float=Decimal)
+        if not isinstance(data, dict) or data.get("id") != coingecko_id:
+            # An identity error is not an ordinary missing quote. Propagate it
+            # so the calling workflow cannot fall back for this asset and day.
+            raise CoinGeckoHistoryIdentityMismatch(HISTORICAL_PRICE_IDENTITY_MISMATCH)
+        market_data = data.get("market_data")
         current_price = market_data.get("current_price") if isinstance(market_data, dict) else None
         if not isinstance(current_price, dict):
             return Decimal("0")

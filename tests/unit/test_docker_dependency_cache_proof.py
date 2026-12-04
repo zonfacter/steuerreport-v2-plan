@@ -29,6 +29,14 @@ def test_repeated_header_for_same_buildkit_step_is_accepted():
     assert proof.valid_cache_evidence(GOOD + header + "\n#11 CACHED\n")
 
 
+def test_dependency_invalidation_requires_a_completed_uncached_step():
+    assert not proof.valid_cache_evidence(GOOD, expect_dependency_hit=False)
+    assert not proof.valid_cache_evidence(GOOD.replace("#11 CACHED", ""), expect_dependency_hit=False)
+    rebuilt = GOOD.replace("#11 CACHED", "#11 DONE 3.2s")
+    assert proof.valid_cache_evidence(rebuilt, expect_dependency_hit=False)
+    assert not proof.valid_cache_evidence(rebuilt)
+
+
 @pytest.mark.parametrize("bad", [
     GOOD.replace("#11 CACHED", "#99 CACHED"),
     GOOD.replace("#17 DONE 2.6s", "#17 CACHED"),

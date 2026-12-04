@@ -76,6 +76,11 @@ class FileRawImporter:
             )
             if reason:
                 blocking_reasons.append(reason)
+        if duplicate is None and self.csv_importer._bound_binance_csv(source, filename, connection_id):
+            eligible = ((number, row) for number, row in enumerate(rows, start=1)
+                        if not self.csv_importer._is_ignorable_row(source, row))
+            if reason := self.csv_importer._binance_csv_overlap_reason(eligible, filename, connection_id):
+                blocking_reasons.append(reason)
         return CsvImportPreview(
             source=source,
             filename=filename,

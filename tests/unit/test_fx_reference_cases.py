@@ -243,7 +243,7 @@ def test_G08_external_same_day_crypto_import_remains_positive(tmp_path, monkeypa
         calls.append(request)
         assert request.url.host == "api.coingecko.com"
         assert request.url.path == "/api/v3/coins/bitcoin/history"
-        return httpx.Response(200, json={"market_data": {"current_price": {"usd": "100"}}})
+        return httpx.Response(200, json={"id": "bitcoin", "market_data": {"current_price": {"usd": "100"}}})
 
     monkeypatch.setattr(external, "managed_client", lambda **kw: httpx.Client(transport=httpx.MockTransport(handle), **kw))
     result = ExternalPriceBackfillService(store).run(config_path=str(config), v1_fx_db_path=str(cache),

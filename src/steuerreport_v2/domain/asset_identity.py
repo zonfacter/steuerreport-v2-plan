@@ -20,6 +20,22 @@ def network_name(value: str) -> str:
     return _ALIASES.get(normalized, normalized)
 
 
+def _normalize_contract(value: object, network: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("asset_contract_invalid")
+    contract = value.strip()
+    if network == "solana":
+        if _MINT.fullmatch(contract) is None:
+            raise ValueError("asset_contract_invalid")
+    elif contract.startswith("0x"):
+        if _EVM.fullmatch(contract) is None:
+            raise ValueError("asset_contract_invalid")
+        contract = contract.lower()
+    elif re.fullmatch(r"[A-Za-z0-9_.:/-]{1,150}", contract) is None:
+        raise ValueError("asset_contract_invalid")
+    return contract
+
+
 @dataclass(frozen=True)
 class TokenIdentity:
     network: str
@@ -39,27 +55,26 @@ def identity_from_payload(payload: dict, *, role: str, source: str,
                           quantity: Decimal) -> TokenIdentity | None:
     prefix = "" if role == "asset" else "quote_" if role == "quote_asset" else "fee_"
     mint = payload.get(prefix + "mint")
-    contract = mint or payload.get(prefix + "contract_address") or payload.get(prefix + "token_address")
-    if contract is None:
+    contract_address = payload.get(prefix + "contract_address")
+    token_address = payload.get(prefix + "token_address")
+    address = mint or contract_address or token_address
+    if address is None:
         return None
-    if not isinstance(contract, str) or not contract.strip():
+    if not isinstance(address, str) or not address.strip():
         raise ValueError("asset_contract_invalid")
-    contract = contract.strip()
     network = payload.get(prefix + "network") or payload.get(prefix + "chain")
     if network is None and (mint is not None or "solana" in source.lower()):
         network = "solana"
     if not isinstance(network, str) or not network.strip():
         raise ValueError("asset_network_missing")
     network = network_name(network)
-    if network == "solana":
-        if _MINT.fullmatch(contract) is None:
-            raise ValueError("asset_contract_invalid")
-    elif contract.startswith("0x"):
-        if _EVM.fullmatch(contract) is None:
-            raise ValueError("asset_contract_invalid")
-        contract = contract.lower()
-    elif re.fullmatch(r"[A-Za-z0-9_.:/-]{1,150}", contract) is None:
-        raise ValueError("asset_contract_invalid")
+    contracts = {
+        _normalize_contract(value, network)
+        for value in (mint, contract_address, token_address)
+        if value is not None and value != ""
+    }
+    if len(contracts) > 1:
+        raise ValueError("asset_identity_conflict")
     decimals = payload.get(prefix + "decimals")
     if decimals is not None:
         if isinstance(decimals, bool) or not isinstance(decimals, (int, str)):
@@ -83,7 +98,7 @@ def identity_from_payload(payload: dict, *, role: str, source: str,
                     raise ValueError("asset_quantity_decimals_mismatch")
         except InvalidOperation as exc:
             raise ValueError("asset_raw_amount_invalid") from exc
-    return TokenIdentity(network, contract, decimals)
+    return TokenIdentity(network, contracts.pop(), decimals)
 
 
 class AssetIdentityIndex:
@@ -115,8 +130,11 @@ class AssetIdentityIndex:
                     if identity:
                         candidates.setdefault(symbol, []).append(identity)
                 except ValueError as exc:
-                    self.problems[symbol] = str(exc)
+                    if self.problems.get(symbol) != "asset_identity_conflict":
+                        self.problems[symbol] = str(exc)
         for symbol, identities in candidates.items():
+            if self.problems.get(symbol) == "asset_identity_conflict":
+                continue
             if len({row.key for row in identities}) > 1:
                 self.problems[symbol] = "asset_identity_conflict"
             elif len({row.decimals for row in identities if row.decimals is not None}) > 1:

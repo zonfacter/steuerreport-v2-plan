@@ -156,6 +156,14 @@ CI bestehen. Die Docker-Eingaben des Tags muessen mit dem geprueften
 Quellstand uebereinstimmen; README und reine Test-/Workflow-Infrastruktur
 duerfen abweichen. Der Build verwendet ausschliesslich den Release-Commit.
 
+Bei einem manuellen Start vom Hauptbranch kann `cache_release_tag` auf einen
+bereits veröffentlichten Release dieses Repositorys zeigen. Der Build liest
+dessen Inline-Cache aus demselben GHCR-Paket über den unveränderlichen Digest.
+Ohne abrufbaren Cache läuft der Build kalt. Die bestehenden Image- und
+Containerprüfungen gelten in beiden Fällen. Der getrennte Workflow
+`Docker-Cache auf getrennten Runnern` misst den Cache-Transfer und prüft
+Layer-Identität, Lockfile-Invalidierung und Vault-Neustart mit Testdaten.
+
 Vor dem Push werden Gitleaks, leere Betreiber-Vorlagen und ein leerer
 Containerstart geprueft. Bekannte Scanner-Fehlalarme sind einzeln an exakte
 Quellzeilen-Hashes gebunden; neue oder geaenderte Funde blockieren den Push.

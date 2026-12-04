@@ -77,6 +77,38 @@ def test_g18_chain_collision_blocks_plan_and_gate_even_with_existing_price(tmp_p
     assert any(i.code == "asset_identity_conflict" and i.blocks_export for i in ReviewService(store).gate().issues)
 
 
+@pytest.mark.parametrize("role,prefix,first,second", [
+    ("asset", "", "mint", "contract_address"),
+    ("quote_asset", "quote_", "contract_address", "token_address"),
+    ("fee_asset", "fee_", "mint", "token_address"),
+])
+def test_g18_contract_aliases_cannot_disagree(role, prefix, first, second):
+    payload = {prefix + "network": "sol", prefix + first: "A" * 40, prefix + second: "a" * 40}
+    with pytest.raises(ValueError, match="^asset_identity_conflict$"):
+        identity_from_payload(payload, role=role, source="synthetic", quantity=Decimal("1"))
+
+
+def test_g18_contract_aliases_agree_after_evm_normalization():
+    contract = "0x" + "aB" * 20
+    identity = identity_from_payload({"network": "eth", "contract_address": contract + " ",
+        "token_address": contract.lower(), "mint": ""}, role="asset", source="synthetic", quantity=Decimal("1"))
+    assert identity.key == ("ethereum", contract.lower())
+
+
+def test_g18_conflicting_aliases_block_price_plan_despite_clean_raw_object(tmp_path):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    mint = "A" * 40
+    event(store, "conflicting", "SAME", "1", {"mint": mint, "token_address": "B" * 40}, kind="reward")
+    event(store, "matching", "SAME", "1", {"mint": mint, "contract_address": mint}, kind="reward")
+    store.add_price_point(PricePointCreate(asset="SAME", price_eur=Decimal("10"),
+        priced_at=datetime(2025, 1, 2, 0, tzinfo=timezone.utc), source="synthetic:legacy"))
+    row = HistoricalPriceService(store).plan(HistoricalPriceQuery(scope="all_observed"))["rows"][0]
+    assert row["status"] == "blocked"
+    assert row["reason"] == "asset_identity_conflict"
+    assert row["price_eur"] is None
+    assert "asset_identity" not in row
+
+
 @pytest.mark.parametrize("decimals,raw", [(5, "1250000"), (None, "1250000"), (True, None), (6.0, None)])
 def test_g18_invalid_units_never_become_a_price_identity(decimals, raw):
     with pytest.raises(ValueError):
