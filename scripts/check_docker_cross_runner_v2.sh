@@ -88,14 +88,16 @@ if [ "$mode" = cold ]; then
   build cold
   python scripts/check_docker_dependency_cache_v2.py "$work/cold.build.log" --expect-dependency-miss
   smoke cold
-  hostname > "$work/cold.host"
   docker image save "$image:cold" | gzip -1 > "$work/cold.image.tar.gz"
   du -b "$work/cold.image.tar.gz" | cut -f 1 > "$work/cold.cache-bytes"
   exit 0
 fi
 
 test "$mode" = warm
-test "$(hostname)" != "$(cat "$work/cold.host")"
+if docker image inspect "$image:cold" >/dev/null 2>&1; then
+  echo "::error::Der zweite Runner hat das Kalt-Image schon vor der Artefakt-Uebernahme lokal."
+  exit 1
+fi
 docker load --input "$work/cold.image.tar.gz"
 docker run --detach --name "$registry" --publish "$registry_address:5000" \
   docker.io/library/registry:3.0.0@sha256:5b12b22f21522fe69443079df04c0f3f42cb9977857f3c20404386652a6c6d8e

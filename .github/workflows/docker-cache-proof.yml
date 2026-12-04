@@ -29,7 +29,6 @@ jobs:
           name: docker-cross-runner-input
           path: |
             ${{ runner.temp }}/cross-runner-cache-proof/cold.image.tar.gz
-            ${{ runner.temp }}/cross-runner-cache-proof/cold.host
             ${{ runner.temp }}/cross-runner-cache-proof/cold.lock
             ${{ runner.temp }}/cross-runner-cache-proof/cold.seconds
             ${{ runner.temp }}/cross-runner-cache-proof/cold.cache-bytes
