@@ -1,6 +1,11 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
+import subprocess
+import sys
 
+import duckdb
+import pytest
 from fastapi.testclient import TestClient
 
 from steuerreport_v2.api.app import create_app
@@ -14,6 +19,7 @@ from steuerreport_v2.contracts.wallet_fifo_runs import (
     WalletFifoParallelRunRequest,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.db.offline_snapshot import clone_offline_database
 from steuerreport_v2.domain.fifo_methods import (
     GLOBAL_ASSET_FIFO_SCOPE,
     WALLET_DEPOT_FIFO_SCOPE,
@@ -240,7 +246,7 @@ def test_wallet_fifo_apply_readiness_is_blocked_without_explicit_decision(tmp_pa
     assert not (tmp_path / "offsite-backups").exists()
 
 
-def test_wallet_fifo_controlled_apply_backs_up_activates_and_is_idempotent(tmp_path):
+def _approved_apply(tmp_path):
     store = _ready_store(tmp_path)
     run = _run(store)
     decision = WalletFifoMethodAcceptanceService(store).accept(
@@ -259,10 +265,6 @@ def test_wallet_fifo_controlled_apply_backs_up_activates_and_is_idempotent(tmp_p
     )
     backup_root = tmp_path / "offsite-backups"
     service = WalletFifoMigrationApplyService(store, backup_root=backup_root)
-    readiness = service.readiness(
-        run_id=run.run_id,
-        rehearsal_id=rehearsal.rehearsal_id,
-    )
     request = WalletFifoMigrationApplyRequest(
         run_id=run.run_id,
         rehearsal_id=rehearsal.rehearsal_id,
@@ -276,10 +278,30 @@ def test_wallet_fifo_controlled_apply_backs_up_activates_and_is_idempotent(tmp_p
         acknowledge_material_tax_delta=True,
         acknowledge_report_regeneration=True,
     )
+    return store, service, request, rehearsal
+
+
+def test_wallet_fifo_controlled_apply_backs_up_activates_and_is_idempotent(tmp_path, monkeypatch):
+    store, service, request, rehearsal = _approved_apply(tmp_path)
+    readiness = service.readiness(run_id=request.run_id, rehearsal_id=request.rehearsal_id)
+    with store.connect() as con:
+        before_lines = con.execute("select * from tax_lines order by tax_line_id").fetchall()
+        before_lots = con.execute("select * from tax_lots order by lot_id").fetchall()
 
     assert readiness.status == "ready_for_controlled_apply"
     assert readiness.ready is True
-    report = service.apply(request)
+    replace_tax_tables = TaxService._replace_tax_tables
+
+    def replace_under_native_lock(tax, *args, **kwargs):
+        writer = subprocess.run([sys.executable, "-c",
+            "import duckdb, sys; duckdb.connect(sys.argv[1])", str(store.path)],
+            capture_output=True, text=True, check=False)
+        assert writer.returncode != 0 and "Could not set lock" in writer.stderr
+        return replace_tax_tables(tax, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TaxService, "_replace_tax_tables", replace_under_native_lock)
+        report = service.apply(request)
 
     assert report.status == "applied"
     assert report.applied is True
@@ -288,31 +310,120 @@ def test_wallet_fifo_controlled_apply_backs_up_activates_and_is_idempotent(tmp_p
     assert report.lots_count == rehearsal.source_all_lots_count
     assert report.tax_lines_count == rehearsal.source_tax_lines_count
     assert report.backup_path is not None
-    backup_path = tmp_path / report.backup_path
-    if not backup_path.exists():
-        backup_path = service.backup_root / report.backup_path.split("/")[-1]
+    backup_path = Path(report.backup_path)
     assert backup_path.exists()
     assert report.backup_size_bytes == backup_path.stat().st_size
-    assert report.backup_sha256 == service._file_sha256(backup_path)
+    restored_path = tmp_path / "restored.duckdb"
+    restored = clone_offline_database(backup_path, restored_path, expected_sha256=report.backup_sha256)
+    assert restored.target_sha256 == report.backup_sha256
+    with duckdb.connect(str(restored_path), read_only=True) as con:
+        assert con.execute("select * from tax_lines order by tax_line_id").fetchall() == before_lines
+        assert con.execute("select * from tax_lots order by lot_id").fetchall() == before_lots
+        assert con.execute("select fifo_method from tax_run_summaries").fetchone() == (GLOBAL_ASSET_FIFO_SCOPE,)
     assert active_fifo_scope(store) == WALLET_DEPOT_FIFO_SCOPE
     assert TaxMethodologyService(store).policy().fifo_scope == WALLET_DEPOT_FIFO_SCOPE
     summary = TaxService(store).latest_summary()
     assert summary is not None
     assert summary.fifo_method == WALLET_DEPOT_FIFO_SCOPE
-    assert summary.input_fingerprint_digest == run.input_fingerprint.digest
+    assert summary.input_fingerprint_digest == rehearsal.input_fingerprint_digest
     assert WalletFifoMethodAcceptanceService(store).readiness(
-        run_id=run.run_id
+        run_id=request.run_id
     ).strict_ready is True
 
-    backup_count = len(list(backup_root.glob("*.duckdb")))
+    backup_count = len(list(service.backup_root.glob("*.duckdb")))
     repeated = service.apply(request)
     assert repeated.status == "already_active"
     assert repeated.applied is False
-    assert len(list(backup_root.glob("*.duckdb"))) == backup_count
+    assert len(list(service.backup_root.glob("*.duckdb"))) == backup_count
 
     rebuilt = TaxService(store).rebuild_fifo()
     assert rebuilt.unmatched_disposals == 0
     assert TaxService(store).latest_summary().fifo_method == WALLET_DEPOT_FIFO_SCOPE
+
+
+def test_wallet_fifo_apply_api_preserves_committed_crash_wal(tmp_path):
+    store, service, request, _ = _approved_apply(tmp_path)
+    client = TestClient(create_app(store))
+    subprocess.run([sys.executable, "-c", """
+import duckdb
+import os
+import sys
+
+connection = duckdb.connect(sys.argv[1])
+connection.execute("create table committed_before_crash (marker integer)")
+connection.execute("insert into committed_before_crash values (42)")
+os._exit(0)
+""", str(store.path)], check=True)
+    wal = store.path.with_suffix(".duckdb.wal")
+    before_wal = wal.read_bytes()
+    before_database = store.path.read_bytes()
+    assert before_wal
+
+    response = client.post("/api/v1/tax/wallet-fifo-migrations/apply", json=request.model_dump(mode="json"))
+
+    assert response.status_code == 422
+    assert "source_pending_state" in response.json()["detail"]
+    assert wal.read_bytes() == before_wal
+    assert store.path.read_bytes() == before_database
+    assert not (tmp_path / "backups").exists()
+    assert service.latest() is None
+
+
+def test_wallet_fifo_apply_refuses_source_changed_after_verified_copy(tmp_path, monkeypatch):
+    store, service, request, _ = _approved_apply(tmp_path)
+    create_backup = service._create_verified_backup
+
+    def backup_then_other_writer(input_fingerprint_digest):
+        backup = create_backup(input_fingerprint_digest)
+        with duckdb.connect(str(store.path)) as other:
+            other.execute("create table another_writer (marker integer)")
+        return backup
+
+    monkeypatch.setattr(service, "_create_verified_backup", backup_then_other_writer)
+    with pytest.raises(ValueError, match="source_changed"):
+        service.apply(request)
+
+    assert active_fifo_scope(store) == GLOBAL_ASSET_FIFO_SCOPE
+    assert len(list(service.backup_root.glob("*.duckdb"))) == 1
+    assert service.latest() is None
+
+
+@pytest.mark.parametrize("failure", ["readback", "report"])
+def test_wallet_fifo_apply_reports_commit_and_backup_when_final_check_fails(tmp_path, monkeypatch, failure):
+    store, service, request, _ = _approved_apply(tmp_path)
+    client = TestClient(create_app(store))
+
+    def fail_report_save(*args):
+        raise OSError("synthetic report publication failure")
+
+    read_summary = TaxService.latest_summary
+
+    def fail_readback(tax):
+        summary = read_summary(tax)
+        if summary is not None and summary.fifo_method == WALLET_DEPOT_FIFO_SCOPE:
+            raise duckdb.IOException("synthetic committed summary read failure")
+        return summary
+
+    with monkeypatch.context() as patch:
+        if failure == "readback":
+            patch.setattr(TaxService, "latest_summary", fail_readback)
+        else:
+            patch.setattr(WalletFifoMigrationApplyService, "_persist_report", fail_report_save)
+        response = client.post("/api/v1/tax/wallet-fifo-migrations/apply", json=request.model_dump(mode="json"))
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "warning"
+    assert result["warnings"][0]["code"] == "wallet_fifo_apply_recheck_required"
+    report = result["data"]
+    assert report["status"] == "applied" and report["applied"] is True
+    assert report["readiness"]["ready"] is False
+    assert report["latest_artifact_path"] is None
+    backup_path = Path(report["backup_path"])
+    assert backup_path.is_file()
+    clone_offline_database(backup_path, tmp_path / "restored.duckdb", expected_sha256=report["backup_sha256"])
+    assert active_fifo_scope(store) == WALLET_DEPOT_FIFO_SCOPE
+    assert service.latest() is None
 
 
 def test_atomic_tax_table_replace_rolls_back_on_orphan_line(tmp_path):

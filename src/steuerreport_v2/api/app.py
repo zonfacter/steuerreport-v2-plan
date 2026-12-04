@@ -4742,6 +4742,11 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         clear_response_cache()
+        if report.applied and not report.readiness.ready:
+            return ApiResponse(status="warning", data=report, warnings=[ApiMessage(
+                code="wallet_fifo_apply_recheck_required",
+                message=report.readiness.blockers[0],
+            )])
         return ApiResponse(data=report)
 
     @app.get("/api/v1/tax/wallet-fifo-migrations/applies/latest")
