@@ -3,16 +3,20 @@ from __future__ import annotations
 from steuerreport_v2.paths import PROJECT_ROOT as SOFTWARE_ROOT
 
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
+from functools import cached_property
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from duckdb import Error as DuckDbError
 from pydantic import BaseModel
 
 from steuerreport_v2.contracts.wallet_fifo_migrations import (
@@ -27,6 +31,12 @@ from steuerreport_v2.contracts.wallet_fifo_migrations import (
 )
 from steuerreport_v2.contracts.tax_valuation import BMF_SPLIT_SWAP_VALUATION_METHOD
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.db.offline_snapshot import (
+    OfflineDatabaseCloneError,
+    clone_offline_database,
+    locked_database_for_update,
+    offline_database_stamp,
+)
 from steuerreport_v2.domain.fifo_methods import (
     GLOBAL_ASSET_FIFO_SCOPE,
     WALLET_DEPOT_FIFO_SCOPE,
@@ -60,7 +70,7 @@ class WalletFifoMigrationRehearsalService:
         self.store = store
         self.run_service = WalletFifoParallelRunService(store)
         self.acceptance_service = WalletFifoMethodAcceptanceService(store)
-        self.artifact_root = artifact_root or self._default_artifact_root()
+        self.artifact_root = artifact_root or self._artifact_root_for(self.store.path)
 
     def rehearse(
         self,
@@ -482,10 +492,11 @@ class WalletFifoMigrationRehearsalService:
         except (OSError, ValueError):
             return None
 
-    def _default_artifact_root(self) -> Path:
-        if self.store.path.resolve() == self.DEFAULT_DB.resolve():
-            return self.DEFAULT_ARTIFACT_ROOT
-        return self.store.path.parent / "var" / "wallet_fifo_migrations"
+    @classmethod
+    def _artifact_root_for(cls, path: Path) -> Path:
+        if path.resolve() == cls.DEFAULT_DB.resolve():
+            return cls.DEFAULT_ARTIFACT_ROOT
+        return path.parent / "var" / "wallet_fifo_migrations"
 
     @staticmethod
     def _check(
@@ -589,15 +600,26 @@ class WalletFifoMigrationApplyService:
         artifact_root: Path | None = None,
     ) -> None:
         self.store = store
-        self.run_service = WalletFifoParallelRunService(store)
-        self.acceptance_service = WalletFifoMethodAcceptanceService(store)
-        self.rehearsal_service = WalletFifoMigrationRehearsalService(
-            store,
-            artifact_root=artifact_root,
-        )
         self.backup_root = backup_root or self._default_backup_root()
-        base_artifact_root = artifact_root or self.rehearsal_service.artifact_root
+        base_artifact_root = artifact_root or WalletFifoMigrationRehearsalService._artifact_root_for(store.path)
         self.artifact_root = base_artifact_root / "applies"
+
+    @cached_property
+    def run_service(self) -> WalletFifoParallelRunService:
+        return WalletFifoParallelRunService(self.store)
+
+    @cached_property
+    def acceptance_service(self) -> WalletFifoMethodAcceptanceService:
+        return WalletFifoMethodAcceptanceService(self.store)
+
+    @cached_property
+    def rehearsal_service(self) -> WalletFifoMigrationRehearsalService:
+        return WalletFifoMigrationRehearsalService(self.store, artifact_root=self.artifact_root.parent)
+
+    def _snapshot_reader(self, read_store: DuckDbStore) -> WalletFifoMigrationApplyService:
+        return WalletFifoMigrationApplyService(
+            read_store, artifact_root=self.artifact_root.parent, backup_root=self.backup_root,
+        )
 
     def readiness(
         self,
@@ -719,6 +741,13 @@ class WalletFifoMigrationApplyService:
                 "Nach Aktivierung dispatcht der produktive Rebuild anhand des letzten Tax-Run-Summary.",
             ),
             self._check(
+                "backup_handoff_supported",
+                "Kontrollierte Uebergabe an DuckDB ist verfuegbar",
+                "operational",
+                sys.platform == "linux",
+                "Der gepruefte Sicherungsweg benoetigt Linux mit DuckDB-Dateisperren.",
+            ),
+            self._check(
                 "backup_target_writable",
                 "Backup-Ziel ist beschreibbar",
                 "operational",
@@ -795,51 +824,41 @@ class WalletFifoMigrationApplyService:
         self,
         request: WalletFifoMigrationApplyRequest,
     ) -> WalletFifoMigrationApplyReport:
-        readiness = self.readiness(
-            run_id=request.run_id,
-            rehearsal_id=request.rehearsal_id,
-        )
-        if readiness.status == "already_active":
-            if (
-                request.run_id != readiness.run_id
-                or request.rehearsal_id != readiness.rehearsal_id
-                or request.decision_id != readiness.decision_id
-            ):
-                raise ValueError(
-                    "Der idempotente Apply-Aufruf ist nicht an die aktive Methodenakte gebunden."
-                )
-            summary = TaxService(self.store).latest_summary()
-            return self._result(
-                request=request,
-                readiness=readiness,
-                status="already_active",
-                applied=False,
-                input_fingerprint_digest=(
-                    summary.input_fingerprint_digest
-                    if summary and summary.input_fingerprint_digest
-                    else ""
-                ),
-            )
-        if not request.execute:
-            return self._result(
-                request=request,
-                readiness=readiness,
-                status="dry_run",
-                applied=False,
-                input_fingerprint_digest="",
-            )
-        self._validate_execution_request(request, readiness)
+        if request.execute and sys.platform != "linux":
+            raise self._backup_error("offline_clone_platform_unsupported")
+        with self.store.exclusive_access():
+            return self._apply_locked(request)
 
-        run = self.run_service.get(request.run_id)
-        rehearsal = self.rehearsal_service.get(request.rehearsal_id)
-        if run is None or rehearsal is None:
-            raise ValueError("Run oder Migrationsprobe ist nicht mehr verfuegbar.")
-        if run.method_version != WalletFifoPreviewService.METHOD_VERSION:
-            raise ValueError("Der Apply benoetigt einen aktuellen Wallet-FIFO-Methodenlauf.")
-        preview = WalletFifoPreviewService(self.store)
-        tax = preview.tax_service
-        tax.valuation_recorder = TaxValuationRecorder(self.store)
-        state = preview.replay(as_of=run.as_of, split_swap_values=True)
+    def _apply_locked(self, request: WalletFifoMigrationApplyRequest) -> WalletFifoMigrationApplyReport:
+        source_stamp = self._backup_source_stamp() if request.execute else None
+        read_scope = self.store.read_existing_snapshot() if request.execute else nullcontext(self.store)
+        try:
+            with read_scope as read_store:
+                reader = self if read_store is self.store else self._snapshot_reader(read_store)
+                readiness = reader.readiness(run_id=request.run_id, rehearsal_id=request.rehearsal_id)
+                if readiness.status == "already_active":
+                    return reader._already_active(request, readiness)
+                if source_stamp is None:
+                    return self._result(
+                        request=request, readiness=readiness, status="dry_run", applied=False,
+                        input_fingerprint_digest="",
+                    )
+                reader._validate_execution_request(request, readiness)
+                run = reader.run_service.get(request.run_id)
+                rehearsal = reader.rehearsal_service.get(request.rehearsal_id)
+                if run is None or rehearsal is None:
+                    raise ValueError("Run oder Migrationsprobe ist nicht mehr verfuegbar.")
+                if run.method_version != WalletFifoPreviewService.METHOD_VERSION:
+                    raise ValueError("Der Apply benoetigt einen aktuellen Wallet-FIFO-Methodenlauf.")
+                preview = WalletFifoPreviewService(read_store)
+                recorder = TaxValuationRecorder(read_store)
+                preview.tax_service.valuation_recorder = recorder
+                state = preview.replay(as_of=run.as_of, split_swap_values=True)
+        except DuckDbError:
+            if not request.execute:
+                raise
+            raise self._backup_error("source_unavailable") from None
+
         if state.unmatched:
             raise ValueError("Der aktuelle Wallet-FIFO-Replay besitzt unmatched Abgaenge.")
         lots, lines = wallet_fifo_tax_rows(state)
@@ -853,55 +872,32 @@ class WalletFifoMigrationApplyService:
                 "Der aktuelle Wallet-FIFO-Zielzustand weicht von der gebundenen Migrationsprobe ab."
             )
 
-        backup_path: Path | None = None
-        backup_sha256: str | None = None
-        backup_size = 0
-        with self.store.exclusive_access():
-            current_fingerprint = self.run_service.input_fingerprint(run.as_of)
-            if current_fingerprint.digest != run.input_fingerprint.digest:
-                raise ValueError(
-                    "Der produktive Datenstand hat sich seit dem gebundenen Run geaendert."
+        backup_path, backup_sha256, backup_size = self._create_verified_backup(run.input_fingerprint.digest)
+        try:
+            with locked_database_for_update(self.store.path, source_stamp), self.store.connect():
+                current_fingerprint = self.run_service.input_fingerprint(run.as_of)
+                if current_fingerprint.digest != run.input_fingerprint.digest:
+                    raise ValueError(
+                        "Der produktive Datenstand hat sich seit dem gebundenen Run geaendert."
+                    )
+                current_readiness = self.readiness(run_id=request.run_id, rehearsal_id=request.rehearsal_id)
+                self._validate_execution_request(request, current_readiness)
+                tax = TaxService(self.store)
+                tax.valuation_recorder = recorder
+                tax._replace_tax_tables(
+                    lots,
+                    lines,
+                    [],
+                    fifo_method=WALLET_DEPOT_FIFO_SCOPE,
+                    input_fingerprint_digest=run.input_fingerprint.digest,
+                    swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
                 )
-            current_readiness = self.readiness(
-                run_id=request.run_id,
-                rehearsal_id=request.rehearsal_id,
-            )
-            if not current_readiness.ready:
-                raise ValueError("Apply-Gates sind nicht mehr vollstaendig erfuellt.")
-            backup_path, backup_sha256, backup_size = self._create_verified_backup(
-                run.input_fingerprint.digest
-            )
-            tax._replace_tax_tables(
-                lots,
-                lines,
-                [],
-                fifo_method=WALLET_DEPOT_FIFO_SCOPE,
-                input_fingerprint_digest=run.input_fingerprint.digest,
-                swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
-            )
+        except OfflineDatabaseCloneError as exc:
+            raise self._backup_error(exc.code) from exc
 
-        summary = TaxService(self.store).latest_summary()
-        if not (
-            summary
-            and summary.fifo_method == WALLET_DEPOT_FIFO_SCOPE
-            and summary.input_fingerprint_digest == run.input_fingerprint.digest
-            and summary.tax_lines_count == len(lines)
-        ):
-            raise RuntimeError(
-                "Wallet-/Depot-FIFO wurde geschrieben, aber die Abschlussverifikation ist fehlgeschlagen."
-            )
-        post_acceptance = self.acceptance_service.readiness(run_id=run.run_id)
-        if not post_acceptance.strict_ready:
-            raise RuntimeError(
-                "Wallet-/Depot-FIFO ist aktiv, aber die gebundene Methodenakte meldet nicht strict_ready."
-            )
-        readiness_after = self.readiness(
-            run_id=request.run_id,
-            rehearsal_id=request.rehearsal_id,
-        )
         report = self._result(
             request=request,
-            readiness=readiness_after,
+            readiness=current_readiness,
             status="applied",
             applied=True,
             input_fingerprint_digest=run.input_fingerprint.digest,
@@ -914,7 +910,53 @@ class WalletFifoMigrationApplyService:
             backup_size_bytes=backup_size,
             year_checks=rehearsal.year_checks,
         )
-        return self._persist_report(report)
+        try:
+            with self.store.read_existing_snapshot() as read_store:
+                reader = self._snapshot_reader(read_store)
+                summary = TaxService(read_store).latest_summary()
+                if not (
+                    summary
+                    and summary.fifo_method == WALLET_DEPOT_FIFO_SCOPE
+                    and summary.input_fingerprint_digest == run.input_fingerprint.digest
+                    and summary.tax_lines_count == len(lines)
+                    and reader.acceptance_service.readiness(run_id=run.run_id).strict_ready
+                ):
+                    return self._require_post_apply_review(report, "Die Abschlussverifikation ist fehlgeschlagen.")
+                readiness_after = reader.readiness(run_id=run.run_id, rehearsal_id=rehearsal.rehearsal_id)
+        except (DuckDbError, OSError):
+            return self._require_post_apply_review(report, "Die Abschlussverifikation konnte nicht gelesen werden.")
+        report = report.model_copy(update={"readiness": readiness_after})
+        try:
+            return self._persist_report(report)
+        except OSError:
+            return self._require_post_apply_review(report, "Die Ablage des Apply-Berichts ist unbestaetigt.")
+
+    @staticmethod
+    def _require_post_apply_review(
+        report: WalletFifoMigrationApplyReport, reason: str,
+    ) -> WalletFifoMigrationApplyReport:
+        readiness = report.readiness.model_copy(update={
+            "status": "blocked",
+            "ready": False,
+            "blockers": ["Wallet-/Depot-FIFO wurde geschrieben. " + reason],
+            "next_actions": ["Aktiven Steuerstand und die verifizierte Datenbankkopie pruefen."],
+        })
+        return report.model_copy(update={"readiness": readiness})
+
+    def _already_active(
+        self, request: WalletFifoMigrationApplyRequest, readiness: WalletFifoMigrationApplyReadinessReport,
+    ) -> WalletFifoMigrationApplyReport:
+        if (
+            request.run_id != readiness.run_id
+            or request.rehearsal_id != readiness.rehearsal_id
+            or request.decision_id != readiness.decision_id
+        ):
+            raise ValueError("Der idempotente Apply-Aufruf ist nicht an die aktive Methodenakte gebunden.")
+        summary = TaxService(self.store).latest_summary()
+        return self._result(
+            request=request, readiness=readiness, status="already_active", applied=False,
+            input_fingerprint_digest=summary.input_fingerprint_digest if summary and summary.input_fingerprint_digest else "",
+        )
 
     def latest(self) -> WalletFifoMigrationApplyReport | None:
         path = self.artifact_root / "latest_wallet_fifo_migration_apply.json"
@@ -997,8 +1039,9 @@ class WalletFifoMigrationApplyService:
             readiness=readiness,
             methodology=(
                 "Kontrollierter, fingerprintgebundener Wallet-/Depot-FIFO-Apply. "
-                "Vor dem atomaren Tax-Tabellentausch wird unter exklusivem Store-Lock "
-                "eine bytegleich verifizierte Datenbanksicherung erzeugt. Der Aufruf "
+                "Vor dem atomaren Tax-Tabellentausch wird eine bytegleich verifizierte "
+                "Datenbankkopie erzeugt. Sie umfasst ausschliesslich DuckDB und kann "
+                "isoliert in eine neue Datei wiederhergestellt werden. Der Aufruf "
                 "erfordert eine explizite Methodenentscheidung, aktuelle Migrationsprobe, "
                 "Hash-Bindung, Aktivierungsphrase und drei Bestaetigungen."
             ),
@@ -1029,28 +1072,37 @@ class WalletFifoMigrationApplyService:
         self.rehearsal_service._atomic_write(latest_path, content)
         return report
 
+    @staticmethod
+    def _backup_error(reason: str) -> ValueError:
+        return ValueError(
+            f"Wallet-FIFO-Apply ohne sichere Datenbankkopie abgebrochen ({reason}). "
+            "Datenbankzustand und Sicherungsziel vor erneutem Apply pruefen."
+        )
+
+    def _backup_source_stamp(self) -> tuple[int, int, int, int, int]:
+        try:
+            return offline_database_stamp(self.store.path)
+        except OfflineDatabaseCloneError as exc:
+            raise self._backup_error(exc.code) from exc
+
     def _create_verified_backup(
         self,
         input_fingerprint_digest: str,
     ) -> tuple[Path, str, int]:
-        self.backup_root.mkdir(parents=True, exist_ok=True)
         generated_at = datetime.now(timezone.utc)
         backup_path = self.backup_root / (
             "steuerreport_v2_before_wallet_fifo_apply_"
             f"{generated_at.strftime('%Y%m%dT%H%M%S%fZ')}_"
             f"{input_fingerprint_digest[:12]}.duckdb"
         )
-        if backup_path.exists():
-            raise ValueError(f"Backup-Zieldatei existiert bereits: {backup_path}")
-        source_hash = self._file_sha256(self.store.path)
-        shutil.copy2(self.store.path, backup_path)
-        with backup_path.open("rb") as handle:
-            os.fsync(handle.fileno())
-        backup_hash = self._file_sha256(backup_path)
-        if source_hash != backup_hash:
-            backup_path.unlink(missing_ok=True)
-            raise RuntimeError("Datenbankbackup ist nicht bytegleich; Apply wurde abgebrochen.")
-        return backup_path, backup_hash, backup_path.stat().st_size
+        try:
+            self.backup_root.mkdir(parents=True, exist_ok=True)
+            verified = clone_offline_database(self.store.path, backup_path)
+        except OfflineDatabaseCloneError as exc:
+            raise self._backup_error(exc.code) from exc
+        except OSError:
+            raise self._backup_error("destination_parent_unavailable") from None
+        return backup_path, verified.target_sha256, verified.size_bytes
 
     def _required_backup_bytes(self) -> int:
         try:
@@ -1077,14 +1129,6 @@ class WalletFifoMigrationApplyService:
         if self.store.path.resolve() == self.DEFAULT_DB.resolve():
             return self.DEFAULT_BACKUP_ROOT
         return self.store.path.parent / "backups"
-
-    @staticmethod
-    def _file_sha256(path: Path) -> str:
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
 
     @staticmethod
     def _check(

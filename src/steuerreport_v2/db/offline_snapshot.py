@@ -20,6 +20,9 @@ from typing import BinaryIO
 import duckdb
 
 
+_PENDING_STATE_SUFFIXES = (".wal", ".wal.checkpoint", ".wal.recovery", ".tmp")
+
+
 class OfflineDatabaseCloneError(RuntimeError):
     def __init__(self, code: str) -> None:
         self.code = code
@@ -51,7 +54,7 @@ def _identifier(value: str) -> str:
 
 
 def _sidecars(path: Path) -> bool:
-    return any(os.path.lexists(str(path) + suffix) for suffix in (".wal", ".tmp"))
+    return any(os.path.lexists(str(path) + suffix) for suffix in _PENDING_STATE_SUFFIXES)
 
 
 def _no_symlinks(path: Path) -> None:
@@ -66,6 +69,58 @@ def _digest(path: Path) -> str:
 
 def _identity(value: os.stat_result) -> tuple[int, int, int, int]:
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
+
+
+def _source_stat(path: Path) -> os.stat_result:
+    _no_symlinks(path)
+    try:
+        value = path.stat()
+    except OSError:
+        raise OfflineDatabaseCloneError("source_unavailable") from None
+    if not stat.S_ISREG(value.st_mode) or value.st_nlink != 1:
+        raise OfflineDatabaseCloneError("source_not_unique_regular_file")
+    if _sidecars(path):
+        raise OfflineDatabaseCloneError("source_pending_state")
+    return value
+
+
+def offline_database_stamp(path: Path) -> tuple[int, int, int, int, int]:
+    """Check source metadata and pending files without opening or recovering DuckDB."""
+    path = path.expanduser().absolute()
+    if any(part.endswith(_PENDING_STATE_SUFFIXES) for part in path.parts):
+        raise OfflineDatabaseCloneError("reserved_sidecar_path")
+    value = _source_stat(path)
+    return (*_identity(value), value.st_ctime_ns)
+
+
+@contextmanager
+def locked_database_for_update(
+    path: Path, expected_stamp: tuple[int, int, int, int, int],
+) -> Iterator[None]:
+    """Keep DuckDB's Linux record lock across a verified clone's write handoff."""
+    if sys.platform != "linux":
+        raise OfflineDatabaseCloneError("offline_clone_platform_unsupported")
+    import fcntl
+
+    if offline_database_stamp(path) != expected_stamp:
+        raise OfflineDatabaseCloneError("source_changed")
+    try:
+        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:
+        raise OfflineDatabaseCloneError("source_lock_unavailable") from None
+    try:
+        try:
+            fcntl.lockf(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            value = os.fstat(descriptor)
+        except OSError:
+            raise OfflineDatabaseCloneError("source_lock_unavailable") from None
+        if (*_identity(value), value.st_ctime_ns) != expected_stamp or offline_database_stamp(path) != expected_stamp:
+            raise OfflineDatabaseCloneError("source_changed")
+        # Closing another source descriptor would release this process's record lock.
+        # The caller keeps its DuckDB connection open through the update and closes it first.
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def _validate_tables(connection: duckdb.DuckDBPyConnection) -> int:
@@ -95,7 +150,7 @@ def verify_locked_offline_file(path: Path, stream: BinaryIO, expected_sha256: st
 def locked_offline_database_file(path: Path) -> Iterator[BinaryIO]:
     """Guard a local database in a standalone maintenance process."""
     path = path.expanduser().absolute()
-    if any(part.endswith((".wal", ".tmp")) for part in path.parts):
+    if any(part.endswith(_PENDING_STATE_SUFFIXES) for part in path.parts):
         raise OfflineDatabaseCloneError("reserved_sidecar_path")
     _no_symlinks(path)
     initial = path.stat()
@@ -122,20 +177,14 @@ def _clone_offline_database(
     """
     source = Path(source).expanduser().absolute()
     destination = Path(destination).expanduser().absolute()
-    if any(part.endswith((".wal", ".tmp")) for path in (source, destination) for part in path.parts):
+    if any(part.endswith(_PENDING_STATE_SUFFIXES) for path in (source, destination) for part in path.parts):
         raise OfflineDatabaseCloneError("reserved_sidecar_path")
     if expected_sha256 is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
         raise OfflineDatabaseCloneError("invalid_expected_sha256")
-    _no_symlinks(source)
+    if not hasattr(os, "O_DIRECTORY"):
+        raise OfflineDatabaseCloneError("offline_clone_platform_unsupported")
     _no_symlinks(destination)
-    try:
-        original_stat = source.stat()
-    except OSError:
-        raise OfflineDatabaseCloneError("source_unavailable") from None
-    if not stat.S_ISREG(original_stat.st_mode) or original_stat.st_nlink != 1:
-        raise OfflineDatabaseCloneError("source_not_unique_regular_file")
-    if _sidecars(source):
-        raise OfflineDatabaseCloneError("source_pending_state")
+    original_stat = _source_stat(source)
     if os.path.lexists(destination):
         raise OfflineDatabaseCloneError("destination_exists")
     if _sidecars(destination):

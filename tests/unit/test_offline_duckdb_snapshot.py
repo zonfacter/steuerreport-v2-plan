@@ -20,6 +20,8 @@ from steuerreport_v2.db.offline_snapshot import (
     OfflineDatabaseCloneError,
     OfflineDatabaseCloneResult,
     clone_offline_database,
+    locked_database_for_update,
+    offline_database_stamp,
 )
 
 
@@ -220,6 +222,27 @@ def test_committed_orphan_wal_after_sigkill_is_not_replayed_or_checkpointed(tmp_
     assert wal.is_file() and source.read_bytes() == original
 
 
+def test_write_handoff_preserves_wal_created_between_stamp_and_lock(tmp_path, source, monkeypatch):
+    stamp = offline_database_stamp(source)
+    original_open = os.open
+    contents_before_lock = {}
+
+    def open_after_writer_crash(path, flags, *args, **kwargs):
+        if path == source and flags & os.O_RDWR:
+            with _writer(source, dirty=True) as process:
+                process.kill()
+                assert process.wait(timeout=20) < 0
+            contents_before_lock.update(_tree_state(tmp_path))
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_after_writer_crash)
+    with pytest.raises(OfflineDatabaseCloneError, match="source_pending_state"):
+        with locked_database_for_update(source, stamp):
+            pytest.fail("Unsafe writer handoff must not allow a DuckDB open")
+    assert Path(str(source) + ".wal").is_file()
+    assert _tree_state(tmp_path) == contents_before_lock
+
+
 def test_missing_source_is_not_created(tmp_path):
     _reject_unchanged(tmp_path, tmp_path / "missing.duckdb", tmp_path / "clone.duckdb", "source_unavailable")
 
@@ -265,7 +288,7 @@ def test_existing_database_is_never_automatically_restored(tmp_path, source, wit
 
 
 @pytest.mark.parametrize("location", ["source", "destination"])
-@pytest.mark.parametrize("suffix", [".wal", ".tmp"])
+@pytest.mark.parametrize("suffix", [".wal", ".wal.checkpoint", ".wal.recovery", ".tmp"])
 @pytest.mark.parametrize("kind", ["file", "directory", "dangling_symlink"])
 def test_any_pending_sidecar_blocks_clone_unchanged(tmp_path, source, location, suffix, kind):
     target = tmp_path / "clone.duckdb"
