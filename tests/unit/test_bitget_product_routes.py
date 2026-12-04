@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+from decimal import Decimal
+
+import pytest
+
+from steuerreport_v2.contracts.connections import ConnectionCreate
+from steuerreport_v2.contracts.imports import ImportAssistantRequest
+from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.connections import ConnectionService
+from steuerreport_v2.domain.derivative_cash import derivative_cash, derivative_raw_rows
+from steuerreport_v2.domain.import_assistant import ImportAssistantService
+from steuerreport_v2.domain.review import ReviewService
+from steuerreport_v2.domain.secret_vault import KEY_FILE_ENV
+from steuerreport_v2.importers.raw_normalizer import RawNormalizer
+from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
+
+
+_FUTURES_HEADER = "Order,Date,Coin,Futures,Margin Mode,Type,Amount,Fee,Wallet balance\n"
+_MARGIN_HEADER = "Time,Pair,Coin,Type,Amount,fee,Balance\n"
+
+
+@pytest.fixture
+def application(tmp_path, monkeypatch):
+    profile = tmp_path / "profile.json"
+    profile.write_text("{}")
+    key = tmp_path / "vault.key"
+    key.write_bytes(os.urandom(32))
+    key.chmod(0o600)
+    monkeypatch.setenv(KEY_FILE_ENV, str(key))
+    monkeypatch.setenv("STEUERREPORT_PRIVATE_PROFILE", str(profile))
+    monkeypatch.setenv("STEUERREPORT_PRIVATE_CONFIG_DIR", str(tmp_path / "config"))
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    connection = ConnectionService(store).create(ConnectionCreate(
+        provider="bitget", account="synthetic", label="Synthetic Bitget",
+    ))
+    return store, ImportAssistantService(store), str(connection.id)
+
+
+def _request(content, connection, scope, filename="native.csv", *, encoded=False):
+    body = {"content_base64": base64.b64encode(content.encode()).decode()} if encoded else {"content": content}
+    return ImportAssistantRequest(
+        source="bitget", filename=filename, connection_id=connection, export_timezone="UTC",
+        bitget_product_scope=scope, **body,
+    )
+
+
+def test_native_usdt_m_liquidation_preserves_signed_cash_and_fee(application):
+    store, service, connection = application
+    content = _FUTURES_HEADER + "FIXTURE,2025-01-02T12:00:00Z,USDT,DEMOUSDT,Single-asset,burst_close_long,-8.40,-0.15,91.45\n"
+    request = _request(content, connection, "usdt_futures")
+    assert service.preview(request).can_execute
+    import_result = service.execute(request)
+    event, = store.list_canonical_events()
+    assert event.account == f"connection:{connection}:bitget:usdt_futures"
+    assert (event.event_type, event.quantity, event.fee_asset, event.fee_quantity) == (
+        "derivative", Decimal("-8.40"), "USDT", Decimal("-0.15"),
+    )
+    raw = derivative_raw_rows(store)[event.event_id]
+    assert derivative_cash(event, raw).policy == "bitget_signed_separate_fee"
+    position, = BalanceLedgerBuilder(store).positions()
+    assert position.quantity == Decimal("-8.55")
+    assert store.list_raw_objects(import_result.batch.batch_id)[0].row_number == 1
+
+
+@pytest.mark.parametrize(("filename", "coin", "symbol", "scope", "message"), [
+    ("native.csv", "BTC", "DEMOUSD", "usdt_futures", "Abrechnungswaehrung widerspricht USDT-M"),
+    ("native.csv", "USDC", "DEMOUSDC", "usdt_futures", "Abrechnungswaehrung widerspricht USDT-M"),
+    ("Exported Coin-M Futures transactions fixture.csv", "USDT", "DEMOUSDT", "usdt_futures", "nicht unterstuetzt"),
+    ("native.csv", "USDT", "DEMOUSDT", "spot", "Futures-Beleg widerspricht"),
+    ("native.csv", "USDT", "DEMOUSD", "usdt_futures", "ohne belegte Gebuehrenwaehrung"),
+])
+def test_liquidation_fee_requires_the_proven_product_and_settlement(
+    application, filename, coin, symbol, scope, message,
+):
+    store, service, connection = application
+    content = _FUTURES_HEADER + f"FIXTURE,2025-01-02T12:00:00Z,{coin},{symbol},Single-asset,burst_close_long,-2,-0.2,5\n"
+    preview = service.preview(_request(content, connection, scope, filename))
+    assert not preview.can_execute
+    assert preview.preview is not None
+    assert any(message in reason for reason in preview.preview.blocking_reasons)
+    assert store.list_import_batches() == []
+
+
+def test_liquidation_with_incomplete_cash_record_stays_open(application):
+    _, service, connection = application
+    content = _FUTURES_HEADER + "FIXTURE,2025-01-02T12:00:00Z,USDT,DEMOUSDT,Single-asset,burst_close_long,-8.40,-0.15,\n"
+    preview = service.preview(_request(content, connection, "usdt_futures"))
+    assert not preview.can_execute
+    assert preview.preview is not None
+    assert any("ohne belegte Gebuehrenwaehrung" in reason for reason in preview.preview.blocking_reasons)
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_cross_margin_preserves_native_rows_on_separate_account_for_review(application, encoded):
+    store, service, connection = application
+    input_rows = (
+        "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,-0.1,4\n"
+        "2025-01-02T12:00:00Z,DEMOUSDT,USDT,Sell,-80,0,20\n"
+        "2025-01-02T12:00:01Z,DEMOUSDT,USDT,Borrow,50,0,70\n"
+    )
+    request = _request(_MARGIN_HEADER + input_rows, connection, "cross_margin",
+                       "Export cross margin transactions fixture.csv", encoded=encoded)
+    preview = service.preview(request)
+    assert preview.can_execute
+    assert preview.import_context["product_scope"] == "cross_margin"
+    assert "margin_pair" not in preview.import_context
+    assert any("als Belege zur Pruefung" in warning for warning in preview.warnings)
+    result = service.execute(request)
+    events = store.list_canonical_events()
+    assert len(events) == 3
+    assert {event.account for event in events} == {f"connection:{connection}:bitget:cross_margin"}
+    assert all(event.event_type == "unknown" and event.quantity == 0 for event in events)
+    assert all(event.fee_quantity is None and event.quote_quantity is None for event in events)
+    raw_data = {json.loads(row.payload_json)["Amount"] for row in store.list_raw_objects(result.batch.batch_id)}
+    assert raw_data == {"4", "-80", "50"}
+    assert not any(row.quantity for row in BalanceLedgerBuilder(store).positions())
+    issues = [issue for issue in ReviewService(store).gate().issues
+              if issue.code == "bitget_cross_margin_evidence_unresolved"]
+    assert len(issues) == 3
+    assert {event.event_id for event in RawNormalizer(store).normalize_batch(result.batch.batch_id)} == {
+        event.event_id for event in events
+    }
+
+
+def test_genuine_margin_headers_and_unchanged_filename_guard_wrong_scope(application):
+    _, service, connection = application
+    content = _MARGIN_HEADER + "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,0,11\n"
+    as_spot = service.preview(_request(content, connection, "spot"))
+    assert not as_spot.can_execute
+    assert any("Margin-Finanzbeleg" in reason for reason in as_spot.preview.blocking_reasons)
+    request = _request(content, connection, "isolated_margin",
+                       "Export cross margin transactions fixture.csv", encoded=True)
+    as_isolated = service.preview(request.model_copy(update={"bitget_margin_pair": "DEMO_USDT"}))
+    assert not as_isolated.can_execute
+    assert any("Originaldateinamen" in reason for reason in as_isolated.preview.blocking_reasons)

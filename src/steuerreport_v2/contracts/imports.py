@@ -82,7 +82,7 @@ class ImportAssistantRequest(BaseModel):
     connection_id: UUID | None = None
     mexc: MexcImportOptions | None = None
     export_timezone: str | None = None
-    bitget_product_scope: Literal["spot", "usdt_futures", "isolated_margin"] | None = None
+    bitget_product_scope: Literal["spot", "usdt_futures", "isolated_margin", "cross_margin"] | None = None
     bitget_margin_pair: str | None = None
 
     @field_validator("source")

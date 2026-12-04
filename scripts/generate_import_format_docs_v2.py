@@ -42,11 +42,14 @@ LAYOUTS = {
             "Beispiel fuer Ein-/Auszahlungshistorie. Der gefuehrte Import verlangt pro Datei eine bestehende Bitget-Verbindung, "
             "einen Produktscope und eine Exportzeitzone. Neue Dateien werden dem Produktkonto der Verbindung zugeordnet. "
             "Bei Isolated-Margin-Importen fuehrt jedes Handelspaar ein eigenes Konto. Der Produktscope belegt kein wirtschaftliches Eigentum. "
+            "Cross Margin hat ein eigenes Produktkonto und behaelt seine Rohzeilen als Belege zur Pruefung. "
+            "Spot-Orderuebersichten und Ausfuehrungsdetails erzeugen keine Bestandsbuchungen. "
             "Vollstaendige Handelsgegenbeine brauchen belegte Vorzeichen, Mengen und eine eindeutige Referenz. "
             "Fehlende oder mehrdeutige Gegenbeine bleiben fachlich offen. Originalzeilen bleiben als Belege erhalten. "
             "Zeitwerte mit eigenem Offset behalten diesen. Widersprueche zum UTC-Spaltenkopf, ungueltige oder mehrdeutige "
             "Zeitwerte blockieren die Vorschau. Bei IANA-Zonen gilt der Offset zum Ereigniszeitpunkt. "
-            "Belastete Gebuehren brauchen eine belegte Waehrung. Ein ausgewiesenes Asset allein belegt keine Verbindung "
+            "Belastete Gebuehren brauchen eine belegte Waehrung. Bei nativen Spot-Finanzzeilen kann ein exakter Saldoabgleich den Abzug beweisen. "
+            "Ein ausgewiesenes Asset allein belegt keine Verbindung "
             "zu einer separaten Spot-Gebuehr. Direkte Legacy-Rohpfade koennen den nicht verifizierten UTC+08-Fallback mit Warnung verwenden."
         ),
     },

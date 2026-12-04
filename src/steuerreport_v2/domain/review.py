@@ -111,6 +111,16 @@ class ReviewService:
                 stored_derivatives[event_id][asset.upper()] = amount
         for event in origin_events:
             row = derivative_rows.get(event.event_id, {})
+            account = event.account or ""
+            if (
+                event.source == "bitget" and event.event_type == "unknown" and event.quantity == 0
+                and account.startswith("connection:") and account.endswith(":bitget:cross_margin")
+            ):
+                issues.append(ReviewIssue(
+                    code="bitget_cross_margin_evidence_unresolved", severity="high", scope=f"event:{event.event_id}",
+                    tax_year=reporting_tax_year(event.event_time), blocks_export=True,
+                    message="Bitget-Cross-Margin-Beleg ohne bestaetigte Bestandswirkung. Finanzbuchungen, Gegenbeine und Gebuehren anhand der Originalabrechnung pruefen.",
+                ))
             action = str(row.get("type") or row.get("action") or row.get("action (english)") or "").strip().lower()
             neutral = action in BITGET_NEUTRAL_ACTIONS and bitget_financial_row(row)
             normalization_required = event.source.lower() == "bitget" and (

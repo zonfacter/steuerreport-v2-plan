@@ -181,7 +181,14 @@ def test_bitget_api_history_checks_spot_bookings_but_accepts_futures_and_spot_ev
     }
     assert HistoryPreview(store).prepare(job, target)["new_records"] == 1
 
-    spot = "Date,Coin,Type,Amount\n2025-01-01T12:00:00Z,BTC,deposit,1\n"
+    archived_margin = importer.import_text(
+        "bitget", "archived-margin.csv", "Date,Coin,Type,Amount\n2025-01-01T12:00:00Z,BTC,deposit,1\n",
+        import_context={"export_timezone": "UTC", "product_scope": "cross_margin", "archived_receipt_migration": "fixture"},
+    )
+    normalizer.normalize_batch(archived_margin.batch_id)
+    assert HistoryPreview(store).prepare(job, target)["new_records"] == 1
+
+    spot = "Date,Coin,Type,Amount\n2025-01-01T12:00:00Z,BTC,deposit,2\n"
     batch = importer.import_text("bitget", "spot.csv", spot, connection_id, import_context=spot_context)
     assert normalizer.normalize_batch(batch.batch_id)[0].account == f"{account}:bitget:spot"
     with pytest.raises(HistoryFetchError, match="history_legacy_account_assignment_required"):

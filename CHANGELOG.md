@@ -6,6 +6,11 @@
   der Verbindung zu. Isolated Margin fuehrt das Handelspaar als eigenes Konto.
   Eindeutige Financial-Handelsbeine werden gemeinsam gebucht. Fehlende oder
   mehrdeutige Gegenbeine bleiben fachlich offen und die Originalzeilen belegbar.
+- Native Bitget-Orderuebersichten und Spot-Ausfuehrungsdateien bleiben Belege
+  ohne Bestandswirkung. Bei Spot-Finanzbuchungen kann ein exakter Saldoabgleich
+  die Gebuehrenwaehrung beweisen. Cross Margin hat ein eigenes Produktkonto und
+  bewahrt seine Originalzeilen zur Pruefung auf. USDT-M-Liquidationen bilden die
+  belegten Cash- und Gebuehrenbetraege auf dem zugehoerigen Konto ab.
 - Alte DuckDB-Wartungsskripte pruefen Offline-Kopien und Einzeldateiarchive.
   Die frueheren automatischen Rueckkopien liefern im alten Schreibmodus einen
   eindeutigen Fehlerstatus. Unterstuetzte lesende Vorschauen sind verfuegbar.

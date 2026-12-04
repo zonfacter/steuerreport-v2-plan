@@ -5,7 +5,7 @@ import { HelpTip } from "./Help";
 
 type Profile = { source: string; label: string };
 type BindingConnection = { id: string; provider: string; label: string; account: string; subaccount: string };
-type BitgetProductScope = "spot" | "usdt_futures" | "isolated_margin";
+type BitgetProductScope = "spot" | "usdt_futures" | "isolated_margin" | "cross_margin";
 const MEXC_KINDS = {
   spot_statement: "Spot Statement", funding_other: "Funding Other", asset_snapshot: "Asset Snapshots",
   futures_capital_flow: "Futures Capital Flow", futures_statement: "Futures Statement",
@@ -367,7 +367,7 @@ export function FileImportWizard({ onComplete }: { onComplete: () => void | Prom
         </label>
         <label>Bitget-Produktscope<select aria-label={`Bitget-Produktscope fuer ${item.file.name}`} value={item.bitgetProductScope || ""} disabled={busy || item.status === "imported"}
           onChange={(event) => configureItem(item.id, { bitgetProductScope: (event.target.value || undefined) as BitgetProductScope | undefined, bitgetMarginPair: undefined })}>
-          <option value="">Produktscope waehlen</option><option value="spot">Spot</option><option value="usdt_futures">USDT-M Futures</option><option value="isolated_margin">Isolated Margin</option>
+          <option value="">Produktscope waehlen</option><option value="spot">Spot</option><option value="usdt_futures">USDT-M Futures</option><option value="isolated_margin">Isolated Margin</option><option value="cross_margin">Cross Margin</option>
         </select></label>
         {item.bitgetProductScope === "isolated_margin" && <label>Isolated-Margin-Handelspaar<input aria-label={`Bitget-Margin-Handelspaar fuer ${item.file.name}`} value={item.bitgetMarginPair || ""} maxLength={41} disabled={busy || item.status === "imported"}
           placeholder="z. B. BTC_USDT" onChange={(event) => configureItem(item.id, { bitgetMarginPair: event.target.value || undefined })} /></label>}

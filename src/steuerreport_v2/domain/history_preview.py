@@ -58,7 +58,7 @@ class HistoryPreview:
                 matched_filter = ""
                 guard_params: list[object] = [
                     target.provider, job["_options"]["start"], job["_options"]["end"], target.account,
-                    target.provider, f"{target.account}:bitget:spot",
+                    target.provider, f"{target.account}:bitget:spot", target.provider,
                 ]
                 if matched_csv_raw_ids:
                     matched_filter = "and e.raw_object_id not in (select unnest(?))"
@@ -67,10 +67,16 @@ class HistoryPreview:
                     f"""
                     select count(*) from canonical_events e
                     left join raw_objects r on r.raw_object_id=e.raw_object_id
+                    left join raw_import_batches b on b.batch_id=r.batch_id
                     where lower(e.source)=? and e.event_time>=? and e.event_time<=?
                       and (e.account=? or (?='bitget' and e.account=? and e.quantity<>0)
                            or not starts_with(coalesce(e.account, ''), 'connection:'))
                       and coalesce(json_extract_string(r.payload_json, '$.history_scope_identity'), '')=''
+                      and (?<>'bitget' or (
+                           (e.quantity<>0 or coalesce(e.fee_quantity, 0)<>0)
+                           and (coalesce(json_extract_string(b.import_context_json, '$.archived_receipt_migration'), '')=''
+                                or json_extract_string(b.import_context_json, '$.product_scope')='spot')
+                      ))
                       {matched_filter}
                     """, guard_params,
                 ).fetchone()[0]

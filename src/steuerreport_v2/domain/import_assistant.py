@@ -190,6 +190,11 @@ class ImportAssistantService:
                     "Bei Isolated Margin trennt zusaetzlich das Handelspaar. "
                     "Eine falsche Auswahl ordnet die Buchungen einem anderen Konto zu. Bitte den Originalexport pruefen."
                 )
+            if request.bitget_product_scope == "cross_margin":
+                warnings.append(
+                    "Cross-Margin-Dateien werden dem gewaehlten Konto als Belege zur Pruefung zugeordnet. "
+                    "Mengen, Gegenbeine und Gebuehren daraus aendern den Bestand oder die Steuerrechnung erst nach Klaerung."
+                )
             if context_error:
                 warnings.append(context_error)
             if context_missing:

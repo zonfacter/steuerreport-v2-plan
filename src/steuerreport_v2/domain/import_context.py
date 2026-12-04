@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 _FIXED_OFFSET = re.compile(r"^UTC([+-])(\d{2}):(\d{2})$")
 _PAIR = re.compile(r"^[A-Z0-9]{2,20}(?:_[A-Z0-9]{2,20})?$")
 BITGET_ACCOUNT_SCOPE_VERSION = "1"
-BITGET_PRODUCT_SCOPES = frozenset({"spot", "usdt_futures", "isolated_margin"})
+BITGET_PRODUCT_SCOPES = frozenset({"spot", "usdt_futures", "isolated_margin", "cross_margin"})
 
 
 def bitget_market_symbol(pair: str) -> str:

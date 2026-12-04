@@ -21,6 +21,28 @@ def bitget_financial_row(row: dict) -> bool:
             and bool({"futures", "margin mode"} & row.keys()))
 
 
+def bitget_native_futures_financial_row(row: dict) -> bool:
+    return bitget_financial_row(row) and any(
+        str(row.get(column) or "").strip() for column in ("futures", "margin mode")
+    )
+
+
+def bitget_usdt_liquidation_fee_evidenced(row: dict) -> bool:
+    """Browser financial record with an explicit USDT settlement coin and contract."""
+    if not (
+        bitget_native_futures_financial_row(row)
+        and str(row.get("type") or "").strip().lower() == "burst_close_long"
+        and str(row.get("coin") or "").strip().upper() == "USDT"
+        and str(row.get("futures") or "").strip().upper().endswith("USDT")
+    ):
+        return False
+    try:
+        return all(Decimal(str(row.get(column) or "").strip().replace(",", ".")).is_finite()
+                   for column in ("amount", "wallet balance"))
+    except InvalidOperation:
+        return False
+
+
 def derivative_raw_rows(store: DuckDbStore) -> dict[str, dict]:
     with store.connect() as con:
         rows = con.execute("""select e.event_id,r.payload_json from canonical_events e
