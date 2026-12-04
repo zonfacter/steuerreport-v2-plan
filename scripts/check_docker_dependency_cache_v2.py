@@ -16,13 +16,16 @@ def _one_step(lines: list[str], fragment: str) -> str | None:
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def valid_cache_evidence(log: str) -> bool:
+def valid_cache_evidence(log: str, *, expect_dependency_hit: bool = True) -> bool:
     lines = log.splitlines()
     dependency = _one_step(lines, "pip install --no-cache-dir --no-deps -r requirements-runtime.lock")
     project = _one_step(lines, "pip install --no-cache-dir --no-deps .")
     if dependency is None or project is None or dependency == project:
         return False
-    if not any(line == f"#{dependency} CACHED" for line in lines):
+    dependency_cached = f"#{dependency} CACHED" in lines
+    if dependency_cached != expect_dependency_hit:
+        return False
+    if not dependency_cached and not any(re.match(rf"^#{dependency} DONE(?:\s|$)", line) for line in lines):
         return False
     if any(line == f"#{project} CACHED" for line in lines):
         return False
@@ -33,18 +36,22 @@ def valid_cache_evidence(log: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    expect_dependency_hit = args[-1:] != ["--expect-dependency-miss"]
+    if not expect_dependency_hit:
+        args = args[:-1]
     if len(args) != 1:
-        print("usage: check_docker_dependency_cache_v2.py BUILD_LOG", file=sys.stderr)
+        print("usage: check_docker_dependency_cache_v2.py BUILD_LOG [--expect-dependency-miss]", file=sys.stderr)
         return 2
     try:
         log = Path(args[0]).read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         print("Buildnachweis nicht lesbar.", file=sys.stderr)
         return 1
-    if not valid_cache_evidence(log):
-        print("Abhaengigkeitscache oder erneuter Projektinstall nicht nachgewiesen.", file=sys.stderr)
+    if not valid_cache_evidence(log, expect_dependency_hit=expect_dependency_hit):
+        print("Erwarteter Abhaengigkeitscache oder erneuter Projektinstall nicht nachgewiesen.", file=sys.stderr)
         return 1
-    print("Abhaengigkeits-Layer wiederverwendet; Projektinstall und pip check erneut ausgefuehrt.")
+    dependency_status = "wiederverwendet" if expect_dependency_hit else "neu gebaut"
+    print(f"Abhaengigkeits-Layer {dependency_status}; Projektinstall und pip check ausgefuehrt.")
     return 0
 
 

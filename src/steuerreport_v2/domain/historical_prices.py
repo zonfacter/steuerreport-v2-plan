@@ -997,7 +997,8 @@ class HistoricalPriceService:
             preview["review_issues_open"] = pipeline.review_issues_open
             preview["remaining_requirements"] = PriceCoverageService(clone).requirements().requirements_count
             con.execute("checkpoint")
-        preview["prepared_sha256"] = hashlib.sha256((directory / "calculation.prepared").read_bytes()).hexdigest()
+        with (directory / "calculation.prepared").open("rb") as stream:
+            preview["prepared_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
 
     @staticmethod
     def _source_digest(con):
@@ -1196,8 +1197,11 @@ class HistoricalPriceService:
             if self._uses_collection(preview["query"]) and preview.get("pending_count", 0):
                 fail("historical_price_collection_incomplete")
             prepared = directory / "calculation.prepared"
-            if prepared.is_symlink() or hashlib.sha256(prepared.read_bytes()).hexdigest() != preview["prepared_sha256"]:
+            if prepared.is_symlink():
                 fail("historical_price_evidence_changed")
+            with prepared.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != preview["prepared_sha256"]:
+                    fail("historical_price_evidence_changed")
             with self.store.connect() as con:
                 decision_id = "historical-price:" + str(request_id)
                 if self._applied_decision(con, request_id, request.preview_sha256):

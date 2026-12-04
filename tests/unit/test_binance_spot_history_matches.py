@@ -15,13 +15,14 @@ from steuerreport_v2.contracts.history import (
     BinanceSpotMatchRevocation,
     HistoryApprove,
 )
-from steuerreport_v2.contracts.imports import ImportAssistantRequest
+from steuerreport_v2.contracts.imports import ImportAssistantRequest, ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.binance_spot_matches import BinanceSpotHistoryMatchService
 from steuerreport_v2.domain.connections import ConnectionService
 from steuerreport_v2.domain.history_preview import HistoryPreview
 from steuerreport_v2.domain.history_storage import HistoryStorage
 from steuerreport_v2.domain.history_types import HistoryFetchError, HistoryRecord, HistoryTarget
+from steuerreport_v2.domain.import_assistant import ImportAssistantService
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.secret_vault import KEY_FILE_ENV
 from steuerreport_v2.importers.binance_spot_lock import BINANCE_SPOT_IMPORT_LOCK
@@ -96,6 +97,125 @@ def bind(store, target, content):
     )
     PipelineService(store).rebuild_after_import(batch.batch_id)
     return batch
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_differently_cut_binance_csv_blocks_an_already_booked_fill_without_partial_import(
+    tmp_path, monkeypatch, encoded,
+):
+    store, _connections, (target,) = environment(tmp_path, monkeypatch)
+    batch = bind(store, target, csv_text())
+    old_raw = store.list_raw_objects(batch.batch_id)
+    old_events = store.list_canonical_events()
+    content = csv_text(trade_id="43") + csv_text(quantity="0.100").splitlines()[1] + "\n"
+    payload = {"content_base64": base64.b64encode(content.encode()).decode()} if encoded else {"content": content}
+    request = ImportAssistantRequest(
+        source="binance", filename="other-window_utc.csv", connection_id=target.connection_id, **payload,
+    )
+    assistant = ImportAssistantService(store)
+
+    preview = assistant.preview(request)
+    assert preview.preview is not None
+    assert preview.preview.duplicate_batch_id is None  # The second file really has a different hash.
+    assert not preview.can_execute
+    assert any("Zeile 2:" in reason and "anderen CSV-Datei" in reason for reason in preview.preview.blocking_reasons)
+    with pytest.raises(ValueError):
+        assistant.execute(request)
+
+    assert len(store.list_import_batches()) == 1
+    assert store.list_raw_objects(batch.batch_id) == old_raw
+    assert store.list_canonical_events() == old_events
+
+
+def test_binance_csv_reused_fill_with_changed_financial_data_stays_a_conflict(tmp_path, monkeypatch):
+    store, _connections, (target,) = environment(tmp_path, monkeypatch)
+    importer = CsvRawImporter(store)
+    # A loaded raw file must already protect its IDs before normalization.
+    original = csv_text() + csv_text(trade_id="43").splitlines()[1] + "\n"
+    batch = importer.import_text("binance", "first_utc.csv", original, target.connection_id)
+    conflicting = csv_text() + csv_text(trade_id="43", fee="0.002").splitlines()[1] + "\n"
+
+    preview = importer.preview_text("binance", "next_utc.csv", conflicting, connection_id=target.connection_id)
+    assert not preview.can_import
+    assert any("Zeile 2:" in reason and "Finanzdaten weichen ab" in reason for reason in preview.blocking_reasons)
+    with pytest.raises(ValueError, match="Finanzdaten weichen ab"):
+        importer.import_text("binance", "next_utc.csv", conflicting, target.connection_id)
+    assert [row.batch_id for row in store.list_import_batches()] == [batch.batch_id]
+    assert len(store.list_raw_objects(batch.batch_id)) == 2
+
+
+def test_binance_csv_scan_tolerates_malformed_historical_raw_payload(tmp_path, monkeypatch):
+    store, _connections, (target,) = environment(tmp_path, monkeypatch)
+    escaped = json.dumps(next(CsvRawImporter._dict_reader(csv_text(trade_id="99")))).replace(
+        '"Trade ID"', r'"\u0054rade ID"',
+    )
+    historical = store.create_import_batch_with_raw(
+        ImportBatchCreate(source="binance", filename="historic_utc.csv", connection_id=target.connection_id),
+        [
+            RawObjectCreate(row_number=1, payload_json='{"Trade ID": "42", "Symbol": "BTCUSDT"'),
+            RawObjectCreate(row_number=2, payload_json=escaped),
+        ],
+    )
+    importer = CsvRawImporter(store)
+    content = csv_text()
+
+    assert importer.preview_text(
+        "binance", "new_utc.csv", content, connection_id=target.connection_id,
+    ).can_import
+    valid = importer.import_text("binance", "new_utc.csv", content, target.connection_id)
+    assert valid.batch_id != historical.batch_id
+    assert len(store.list_raw_objects(historical.batch_id)) == 2
+    assert not importer.preview_text(
+        "binance", "escaped_utc.csv", csv_text(trade_id="99"), connection_id=target.connection_id,
+    ).can_import
+    another_file = csv_text(trade_id="43") + content.splitlines()[1] + "\n"
+    preview = importer.preview_text("binance", "next_utc.csv", another_file, connection_id=target.connection_id)
+    assert not preview.can_import
+    assert any("Zeile 2:" in reason and "anderen CSV-Datei" in reason for reason in preview.blocking_reasons)
+
+
+def test_binance_csv_fill_overlap_does_not_cross_a_market_or_connection(tmp_path, monkeypatch):
+    store, _connections, (first, second) = environment(tmp_path, monkeypatch, count=2)
+    importer = CsvRawImporter(store)
+    first_batch = importer.import_text("binance", "one_utc.csv", csv_text(), first.connection_id)
+    changed_filename = importer.import_text("binance", "two_utc.csv", csv_text(), first.connection_id)
+    assert first_batch.batch_id == changed_filename.batch_id
+    second_batch = importer.import_text("binance", "one_utc.csv", csv_text(), second.connection_id)
+    other_market = csv_text().replace(",BTCUSDT,", ",ETHUSDT,").replace(",BTC,", ",ETH,")
+    market_batch = importer.import_text("binance", "different-market_utc.csv", other_market, first.connection_id)
+    another_fill = importer.import_text("binance", "different-fill_utc.csv", csv_text(trade_id="43"), first.connection_id)
+    assert {roundtrip.batch_id for roundtrip in (first_batch, second_batch, market_batch, another_fill)} == {
+        row.batch_id for row in store.list_import_batches()
+    }
+
+
+def test_binance_csv_does_not_infer_a_fill_from_an_order_id_or_similar_amount(tmp_path, monkeypatch):
+    store, _connections, (target,) = environment(tmp_path, monkeypatch)
+    importer = CsvRawImporter(store)
+    original = csv_text().replace("Trade ID", "Order ID")
+    first = importer.import_text("binance", "one_utc.csv", original, target.connection_id)
+    second = importer.import_text("binance", "two_utc.csv", original.rstrip() + "\n\n", target.connection_id)
+    assert first.batch_id != second.batch_id
+    assert len(store.list_import_batches()) == 2
+
+
+def test_simultaneous_binance_csv_imports_can_only_claim_one_fill(tmp_path, monkeypatch):
+    store, _connections, (target,) = environment(tmp_path, monkeypatch)
+    importer = CsvRawImporter(store)
+    data = csv_text()
+    content = [data, data + csv_text(trade_id="43").splitlines()[1] + "\n"]
+
+    def load(item):
+        number, rows = item
+        try:
+            return importer.import_text("binance", f"window-{number}_utc.csv", rows, target.connection_id)
+        except ValueError as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        replies = list(executor.map(load, enumerate(content)))
+    assert len(store.list_import_batches()) == 1
+    assert sum(isinstance(reply, str) and "anderen CSV-Datei" in reply for reply in replies) == 1
 
 
 def create_match(service, ref, job, target, source, *, row_number=1, content=None, batch_id=None):
@@ -315,6 +435,9 @@ def test_duplicate_csv_provider_id_is_ambiguous(tmp_path, monkeypatch):
         filename="synthetic_utc.csv", content=content,
     ))
     assert [candidate.status for candidate in preview.candidates] == ["csv_id_ambiguous", "csv_id_ambiguous"]
+    with pytest.raises(ValueError, match="mehrfach in der Datei"):
+        CsvRawImporter(store).import_text("binance", "synthetic_utc.csv", content, target.connection_id)
+    assert not store.list_import_batches()
 
 
 def test_same_provider_record_id_isolated_by_connection(tmp_path, monkeypatch):

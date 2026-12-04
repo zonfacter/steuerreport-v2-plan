@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -61,9 +63,18 @@ def test_plan_is_read_only_and_groups_requirements(setup):
 
 
 def test_historical_eur_without_v1_is_isolated_and_explicitly_applied(setup):
-    store, service, calls, *_ = setup
+    store, service, calls, monkeypatch, _ = setup
+    read_bytes = Path.read_bytes
+
+    def read_small_artifacts(path):
+        assert path.name != "calculation.prepared", "Die vorbereitete DuckDB darf nicht vollstaendig eingelesen werden"
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_small_artifacts)
     before = service._revision()
     request, preview = fetched(service)
+    prepared = service._directory(request.request_id) / "calculation.prepared"
+    assert preview["prepared_sha256"] == hashlib.sha256(read_bytes(prepared)).hexdigest()
     assert preview["requests_started"] == len(calls) == 2
     assert preview["prices_count"] == 1
     assert preview["rows"][0]["price_eur"] == "138.000000000000000000"

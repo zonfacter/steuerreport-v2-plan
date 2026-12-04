@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from io import StringIO
+from pathlib import Path
 
 from steuerreport_v2.contracts.imports import (
     CsvImportPreview,
@@ -134,8 +135,10 @@ class CsvRawImporter:
             validate_row = self._bitget_row_validator(source, import_context)
         payloads = []
         scoped_rows: list[dict[str, str | None]] = []
+        binance_rows: list[tuple[int, dict[str, str | None]]] = []
         scoped_bitget = source == "bitget" and bitget_scoped_account(connection_id, import_context) is not None
         check_overlap = scoped_bitget and import_context.get("timezone_basis") != "source_explicit_utc"
+        scoped_binance_csv = self._bound_binance_csv(source, filename, connection_id)
         for row_number, row in enumerate(rows, start=1):
             if self._is_ignorable_row(source, row):
                 continue
@@ -148,6 +151,8 @@ class CsvRawImporter:
                     raise ValueError("; ".join(reasons))
             if check_overlap:
                 scoped_rows.append(raw_row)
+            if scoped_binance_csv:
+                binance_rows.append((row_number, raw_row))
             payloads.append(RawObjectCreate(
                 row_number=row_number,
                 payload_json=json.dumps(raw_row, ensure_ascii=False, sort_keys=True),
@@ -161,7 +166,11 @@ class CsvRawImporter:
             reason = bitget_overlap_reason(self.store, scoped_rows, connection_id, import_context)
             if reason:
                 raise ValueError(reason)
-        if scoped_bitget:
+        if scoped_binance_csv:
+            reason = self._binance_csv_overlap_reason(binance_rows, filename, connection_id)
+            if reason:
+                raise ValueError(reason)
+        if scoped_bitget or scoped_binance_csv:
             return self.store.create_import_batch_with_raw(batch_create, payloads)
 
         batch = self.store.create_import_batch(batch_create)
@@ -171,10 +180,25 @@ class CsvRawImporter:
             raise RuntimeError("import batch disappeared during CSV import")
         return updated
 
+    @staticmethod
+    def _bound_binance_csv(source: str, filename: str, connection_id: str | None) -> bool:
+        return bool(connection_id) and source.strip().lower() == "binance" and Path(filename).suffix.casefold() == ".csv"
+
+    def _binance_csv_overlap_reason(
+        self, rows: Iterable[tuple[int, dict[str, str | None]]], filename: str, connection_id: str | None,
+    ) -> str | None:
+        if connection_id is None:
+            return None
+        from steuerreport_v2.domain.binance_spot_matches import BinanceSpotHistoryMatchService
+
+        return BinanceSpotHistoryMatchService(self.store).csv_overlap_reason(
+            rows, connection_id=connection_id, filename=filename,
+        )
+
     def _has_binance_spot_history(self, connection_id: str | None) -> bool:
         where = (
             "lower(b.source)='binance' and "
-            "coalesce(json_extract_string(r.payload_json, '$.history_scope_identity'), '')<>''"
+            "coalesce(json_extract_string(try_cast(r.payload_json as json), '$.history_scope_identity'), '')<>''"
         )
         params: list[object] = []
         if connection_id is not None:
@@ -232,10 +256,12 @@ class CsvRawImporter:
             blocking_reasons.append("Bitget-Webexport benötigt ein ausgewähltes Konto und den passenden Produktbereich.")
         validate_row = None if product_error else self._bitget_row_validator(source, import_context)
         scoped_rows: list[dict[str, str | None]] = []
+        binance_rows: list[tuple[int, dict[str, str | None]]] = []
         check_overlap = (
             source == "bitget" and duplicate is None and not product_error
             and bitget_scoped_account(connection_id, import_context) is not None
         )
+        check_binance_overlap = duplicate is None and self._bound_binance_csv(source, filename, connection_id)
         row_count = 0
         for row in reader:
             row_count += 1
@@ -245,10 +271,14 @@ class CsvRawImporter:
                 sample_rows.append(dict(row))
             if check_overlap and not self._is_ignorable_row(source, row):
                 scoped_rows.append(self._stringify_row(row))
+            if check_binance_overlap and not self._is_ignorable_row(source, row):
+                binance_rows.append((row_count, self._stringify_row(row)))
         if scoped_rows and not blocking_reasons:
             reason = bitget_overlap_reason(self.store, scoped_rows, connection_id, import_context)
             if reason:
                 blocking_reasons.append(reason)
+        if binance_rows and (reason := self._binance_csv_overlap_reason(binance_rows, filename, connection_id)):
+            blocking_reasons.append(reason)
         return CsvImportPreview(
             source=source,
             filename=filename,

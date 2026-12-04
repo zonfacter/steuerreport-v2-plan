@@ -353,7 +353,7 @@ def test_nonfinite_coingecko_uses_defillama_fallback_and_defillama_rejects_nonfi
     service = ExternalPriceBackfillService(DuckDbStore(tmp_path / "synthetic.duckdb"))
     def handle(request):
         if request.url.host == "api.coingecko.com":
-            return httpx.Response(200, json={"market_data": {"current_price": {"usd": bad}}})
+            return httpx.Response(200, json={"id": "synthetic", "market_data": {"current_price": {"usd": bad}}})
         return httpx.Response(200, json={"coins": {"synthetic:token": {"price": "2"}}})
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         price, source = service._fetch_price_usd(client=client, coingecko_id="synthetic", defillama_id="synthetic:token", date_str="2024-06-02", provider="auto")

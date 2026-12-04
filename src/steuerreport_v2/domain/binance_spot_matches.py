@@ -1,9 +1,10 @@
 """Explizite, append-only Zuordnung zwischen Binance-Spot-CSV und API-Fill."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import base64
 import hashlib
 import json
@@ -157,6 +158,86 @@ class BinanceSpotHistoryMatchService:
         if event.fee_quantity not in (None, Decimal("0")) and event.fee_asset is None:
             return None
         return event
+
+    def csv_overlap_reason(
+        self, rows: Iterable[tuple[int, dict[str, str | None]]], *, connection_id: str, filename: str,
+    ) -> str | None:
+        """Stop a second booking of an identified Spot fill from a different CSV."""
+        if Path(filename).suffix.casefold() != ".csv":
+            return None
+        account = "connection:" + connection_id
+        fills: dict[tuple[str, str], tuple[int, str]] = {}
+        for number, row in rows:
+            identity = self._csv_fill_key(row)
+            if identity is None or row.get("history_evidence_only") == "1":
+                continue
+            digest = self._csv_fill_digest(row, account=account, filename=filename)
+            if digest is None:
+                continue
+            if identity in fills:
+                return f"Zeile {number}: Dieselbe Binance-Spot-Trade-ID und dasselbe Handelspaar stehen mehrfach in der Datei."
+            fills[identity] = (number, digest)
+        if not fills:
+            return None
+
+        identical = None
+        conflicting = None
+        with self.store.connect() as con:
+            stored = con.execute(
+                """select b.filename, r.payload_json
+                   from raw_import_batches b join raw_objects r using (batch_id)
+                   where lower(trim(b.source))='binance' and b.connection_id=?
+                     and lower(b.filename) like '%.csv'
+                     and ((contains(lower(r.payload_json), 'trade') and contains(lower(r.payload_json), 'id'))
+                          or contains(r.payload_json, ?))
+                     and coalesce(json_extract_string(try_cast(r.payload_json as json), '$.history_evidence_only'), '')<>'1'""",
+                [connection_id, r"\u"],
+            )
+            while page := stored.fetchmany(256):
+                for stored_filename, payload in page:
+                    try:
+                        prior = json.loads(payload)
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    if not isinstance(prior, dict) or (key := self._csv_fill_key(prior)) not in fills:
+                        continue
+                    prior_digest = self._csv_fill_digest(prior, account=account, filename=stored_filename)
+                    if prior_digest is None:
+                        continue
+                    row_number, digest = fills[key]
+                    if prior_digest != digest:
+                        conflicting = min(conflicting, row_number) if conflicting is not None else row_number
+                    else:
+                        identical = min(identical, row_number) if identical is not None else row_number
+        if conflicting is not None:
+            return (f"Zeile {conflicting}: Binance-Spot-Trade-ID und Handelspaar sind für dieses Konto bereits "
+                    "gespeichert, aber die Finanzdaten weichen ab. Originalbelege prüfen.")
+        if identical is not None:
+            return (f"Zeile {identical}: Diese Binance-Spot-Ausführung ist für das gewählte Konto bereits "
+                    "aus einer anderen CSV-Datei gespeichert.")
+        return None
+
+    @staticmethod
+    def _csv_fill_key(row: dict) -> tuple[str, str] | None:
+        provider_id, id_conflict = _one_column(row, _TRADE_ID_COLUMNS)
+        symbol, symbol_conflict = _one_column(row, _SYMBOL_COLUMNS)
+        if not provider_id or not symbol or id_conflict or symbol_conflict:
+            return None
+        return symbol.upper(), provider_id
+
+    def _csv_fill_digest(self, row: dict, *, account: str, filename: str) -> str | None:
+        try:
+            event = self._event(row, account=account, filename=filename)
+            if event is None or any(
+                value is not None and not value.is_finite()
+                for value in (event.quantity, event.quote_quantity, event.fee_quantity)
+            ):
+                return None
+            with localcontext() as context:
+                context.prec = 80
+                return self._financial_sha256(event)
+        except (ValueError, TypeError, ArithmeticError):
+            return None
 
     @staticmethod
     def _financial_sha256(event) -> str:

@@ -10,6 +10,10 @@ on:
         required: true
         default: v0.2.0rc42
         type: string
+      cache_release_tag:
+        description: "Optionaler bereits veröffentlichter Release-Tag als Build-Cache"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -83,18 +87,54 @@ jobs:
         run: >-
           python automation/scripts/container_release_v2.py lookup
           --owner "$GITHUB_REPOSITORY_OWNER" --owner-type "$OWNER_TYPE" --version "$VERSION"
+      - name: Optionalen Cache-Release auf seinen Registry-Digest aufloesen
+        if: >-
+          steps.lookup.outputs.existing_digest == '' && inputs.cache_release_tag != ''
+          && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+        id: cache-source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          CACHE_RELEASE_TAG: ${{ inputs.cache_release_tag }}
+        run: |
+          if [[ ! "$CACHE_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+            echo "::error::Ungueltiger Cache-Release-Tag."
+            exit 1
+          fi
+          if ! draft="$(gh release view "$CACHE_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" \
+            || [ "$draft" != false ]; then
+            echo "::warning::Cache-Release ist nicht oeffentlich verifiziert. Der Build laeuft kalt."
+            exit 0
+          fi
+          if ! python automation/scripts/container_release_v2.py lookup \
+            --owner "$GITHUB_REPOSITORY_OWNER" --owner-type "$OWNER_TYPE" --version "${CACHE_RELEASE_TAG#v}"; then
+            echo "::warning::Cache-Release nicht abrufbar. Der Build laeuft kalt."
+            exit 0
+          fi
+          if ! grep -q '^existing_digest=sha256:' "$GITHUB_OUTPUT"; then
+            echo "::warning::Cache-Release in GHCR nicht vorhanden. Der Build laeuft kalt."
+          fi
       - name: Image bauen oder unveraenderten vorhandenen Digest pruefen
         env:
+          DOCKER_BUILDKIT: "1"
           IMAGE: ${{ steps.resolve.outputs.image }}
           VERSION: ${{ steps.resolve.outputs.version }}
           SOURCE_SHA: ${{ steps.resolve.outputs.source_sha }}
           EXISTING_DIGEST: ${{ steps.lookup.outputs.existing_digest }}
+          CACHE_DIGEST: ${{ steps.cache-source.outputs.existing_digest }}
         run: |
           if [ -n "$EXISTING_DIGEST" ]; then
             docker pull "$IMAGE@$EXISTING_DIGEST"
             docker tag "$IMAGE@$EXISTING_DIGEST" "$LOCAL_IMAGE"
           else
-            docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$SOURCE_SHA" --label "org.opencontainers.image.version=$VERSION" --tag "$LOCAL_IMAGE" image-source
+            cache_from=()
+            if [ -n "$CACHE_DIGEST" ]; then
+              cache_from=(--cache-from "type=registry,ref=$IMAGE@$CACHE_DIGEST")
+            fi
+            docker build --progress=plain --build-arg BUILDKIT_INLINE_CACHE=1 "${cache_from[@]}" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$SOURCE_SHA" --label "org.opencontainers.image.version=$VERSION" \
+              --tag "$LOCAL_IMAGE" image-source
           fi
           docker image inspect "$LOCAL_IMAGE" > "$RUNNER_TEMP/built.inspect.json"
           python automation/scripts/container_release_v2.py verify --local --inspect "$RUNNER_TEMP/built.inspect.json" --image "$IMAGE" --version "$VERSION" --sha "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/build-metadata.json"
