@@ -178,6 +178,70 @@ def test_archive_and_restore_preserve_wal_hash_and_private_modes(tmp_path: Path)
     ).digest()
 
 
+def test_restore_helper_rejects_insufficient_destination_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mounts, _, _ = _fixture_state(tmp_path)
+    archive_path = tmp_path / "source.tar.gz"
+    records = _write_test_archive(archive_path, mounts)
+    restored_root = tmp_path / "empty-target"
+    restored_root.mkdir()
+    targets = [{**mounts[0], "helper_root": str(restored_root)}]
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps({"archive_members": records}), encoding="utf-8")
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 4096, 100))
+
+    with pytest.raises(ops.OpsError, match="restore_volume_storage_insufficient"):
+        ops._helper_extract({
+            "targets": targets,
+            "archive": str(archive_path),
+            "manifest": str(manifest_path),
+            "max_restore_bytes": 64 * 1024 * 1024,
+            "max_expanded_archive_bytes": 128 * 1024 * 1024,
+        })
+
+    assert not list(restored_root.iterdir())
+    assert archive_path.exists()
+
+
+def test_restore_capacity_combines_volumes_on_one_filesystem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    roots = {"mounts/m000": first, "mounts/m001": second}
+    records = [
+        {"path": "mounts/m000/data/a", "type": "file", "size": 5000},
+        {"path": "mounts/m001/data/b", "type": "file", "size": 5000},
+    ]
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 12288, 8))
+    with pytest.raises(ops.OpsError, match="restore_volume_storage_insufficient"):
+        ops._require_restore_volume_capacity(roots, records)
+
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 16384, 3))
+    with pytest.raises(ops.OpsError, match="restore_volume_inodes_insufficient"):
+        ops._require_restore_volume_capacity(roots, records)
+
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1 if path == first else 2, 4096, 8192, 2))
+    ops._require_restore_volume_capacity(roots, records)
+
+
+def test_restore_staging_rejects_low_capacity_without_removing_existing_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = tmp_path / "input.tar.gz"
+    archive.write_bytes(b"synthetic archive")
+    staged = tmp_path / "output.tar.gz"
+    staged.write_bytes(b"already present")
+    manifest = {"archive_size_bytes": archive.stat().st_size, "archive_sha256": ops._sha256(archive)}
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 4096, 2))
+
+    with pytest.raises(ops.OpsError, match="restore_staging_storage_insufficient"):
+        ops._stage_backup_archive(archive, manifest, staged, 1024)
+    assert staged.read_bytes() == b"already present"
+    assert archive.read_bytes() == b"synthetic archive"
+
+
 def test_archive_verifier_rejects_traversal_and_symlinks(tmp_path: Path) -> None:
     traversal = tmp_path / "traversal.tar.gz"
     with tarfile.open(traversal, "w:gz") as archive:
