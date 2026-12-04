@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import stat
 import tarfile
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -240,6 +241,16 @@ def test_restore_staging_rejects_low_capacity_without_removing_existing_destinat
         ops._stage_backup_archive(archive, manifest, staged, 1024)
     assert staged.read_bytes() == b"already present"
     assert archive.read_bytes() == b"synthetic archive"
+
+
+def test_restore_storage_query_uses_portable_byte_counter_without_statvfs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = tmp_path.stat().st_dev
+    with monkeypatch.context() as environment:
+        environment.delattr(ops.os, "statvfs", raising=False)
+        environment.setattr(ops.shutil, "disk_usage", lambda path: SimpleNamespace(free=8192))
+        assert ops._storage_budget(tmp_path, "restore_staging") == (device, 1, 8192, None)
 
 
 def test_archive_verifier_rejects_traversal_and_symlinks(tmp_path: Path) -> None:

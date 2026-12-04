@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import re
 import selectors
+import shutil
 import stat
 import subprocess
 import sys
@@ -871,8 +872,10 @@ def _new_restore_volumes(
 def _storage_budget(path: Path, phase: str) -> tuple[int, int, int, int | None]:
     try:
         device = path.stat().st_dev
+        if not hasattr(os, "statvfs"):
+            return device, 1, shutil.disk_usage(path).free, None
         stats = os.statvfs(path)
-    except (AttributeError, OSError, ValueError):
+    except (OSError, ValueError):
         _fail(f"{phase}_storage_unavailable")
     block_size = stats.f_frsize or stats.f_bsize
     if block_size <= 0 or not 0 <= stats.f_bavail <= stats.f_blocks:
