@@ -9,6 +9,7 @@ resources.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 from contextlib import contextmanager
 import datetime as dt
 import decimal
@@ -20,6 +21,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import re
 import selectors
+import shutil
 import stat
 import subprocess
 import sys
@@ -867,6 +869,67 @@ def _new_restore_volumes(
     return volumes, rows
 
 
+def _storage_budget(path: Path, phase: str) -> tuple[int, int, int, int | None]:
+    try:
+        device = path.stat().st_dev
+        if not hasattr(os, "statvfs"):
+            return device, 1, shutil.disk_usage(path).free, None
+        stats = os.statvfs(path)
+    except (OSError, ValueError):
+        _fail(f"{phase}_storage_unavailable")
+    block_size = stats.f_frsize or stats.f_bsize
+    if block_size <= 0 or not 0 <= stats.f_bavail <= stats.f_blocks:
+        _fail(f"{phase}_storage_unavailable")
+    inodes = stats.f_favail if stats.f_files > 0 and 0 <= stats.f_favail <= stats.f_files else None
+    return device, block_size, stats.f_bavail * block_size, inodes
+
+
+def _allocated_bytes(size: int, block_size: int) -> int:
+    return ((size + block_size - 1) // block_size) * block_size
+
+
+def _require_storage(
+    phase: str, required_bytes: int, available_bytes: int, required_inodes: int, available_inodes: int | None,
+) -> None:
+    if required_bytes > available_bytes:
+        _fail(f"{phase}_storage_insufficient")
+    if available_inodes is not None and required_inodes > available_inodes:
+        _fail(f"{phase}_inodes_insufficient")
+
+
+def _require_restore_volume_capacity(roots: dict[str, Path], records: list[dict]) -> None:
+    budgets = {prefix: _storage_budget(root, "restore_volume") for prefix, root in roots.items()}
+    files_by_device: dict[int, tuple[int, int]] = defaultdict(lambda: (0, 0))
+    directories: dict[str, set[PurePosixPath]] = defaultdict(set)
+    for row in records:
+        path = PurePosixPath(row["path"])
+        prefix = "/".join(path.parts[:2])
+        relative = path.relative_to(prefix)
+        if not relative.parts:
+            continue  # The volume root already exists.
+        directories[prefix].update(parent for parent in relative.parents if parent.parts)
+        if row["type"] == "file":
+            device, block_size, _, _ = budgets[prefix]
+            size, count = files_by_device[device]
+            files_by_device[device] = (size + _allocated_bytes(row["size"], block_size), count + 1)
+        else:
+            directories[prefix].add(relative)
+
+    free_by_device: dict[int, tuple[int, int | None]] = {}
+    directory_count: dict[int, int] = defaultdict(int)
+    for prefix, (device, _, free, inodes) in budgets.items():
+        if device in free_by_device:
+            previous_free, previous_inodes = free_by_device[device]
+            free = min(free, previous_free)
+            reported = [item for item in (inodes, previous_inodes) if item is not None]
+            inodes = min(reported) if reported else None
+        free_by_device[device] = (free, inodes)
+        directory_count[device] += len(directories[prefix])
+    for device, (free, inodes) in free_by_device.items():
+        size, count = files_by_device[device]
+        _require_storage("restore_volume", size, free, count + directory_count[device], inodes)
+
+
 def _stage_backup_archive(archive: Path, manifest: dict, destination: Path, max_archive_bytes: int) -> Path:
     source_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -874,13 +937,19 @@ def _stage_backup_archive(archive: Path, manifest: dict, destination: Path, max_
     except OSError:
         _fail("backup_archive_changed_after_verification")
     destination_fd = -1
+    destination_created = False
     try:
         source_info = os.fstat(source_fd)
         if not stat.S_ISREG(source_info.st_mode) or source_info.st_size != manifest["archive_size_bytes"]:
             _fail("backup_archive_changed_after_verification")
         if source_info.st_size > max_archive_bytes:
             _fail("archive_size_exceeds_operator_limit")
+        _, block, free, inodes = _storage_budget(destination.parent, "restore_staging")
+        manifest_size = len(json.dumps(manifest, indent=2, sort_keys=True).encode("ascii")) + 1
+        required = _allocated_bytes(source_info.st_size, block) + _allocated_bytes(manifest_size, block)
+        _require_storage("restore_staging", required, free, 2, inodes)
         destination_fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        destination_created = True
         digest = hashlib.sha256()
         copied = 0
         with os.fdopen(source_fd, "rb") as source, os.fdopen(destination_fd, "wb") as output:
@@ -898,7 +967,8 @@ def _stage_backup_archive(archive: Path, manifest: dict, destination: Path, max_
             _fail("backup_archive_changed_after_verification")
         return destination
     except Exception:
-        destination.unlink(missing_ok=True)
+        if destination_created:
+            destination.unlink(missing_ok=True)
         raise
     finally:
         if source_fd >= 0:
@@ -1899,6 +1969,7 @@ def _helper_extract(payload: dict) -> dict:
     if records != manifest.get("archive_members"):
         _fail("backup_member_manifest_mismatch")
     roots = {row["archive_prefix"]: Path(row["helper_root"]) for row in targets}
+    _require_restore_volume_capacity(roots, records)
     expected_mounts = set(roots)
     hashes = {row["path"]: row.get("sha256") for row in manifest["archive_members"]}
     extracted = set()

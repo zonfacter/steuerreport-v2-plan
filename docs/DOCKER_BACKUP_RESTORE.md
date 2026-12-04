@@ -181,6 +181,21 @@ Sie aktiviert den Dienst nicht und aendert keine bestehenden Volumes.
 Dollarzeichen in Mount-Zielen und Anwendungspfaden werden so maskiert,
 dass Docker Compose sie als Teil des Originalpfads uebernimmt.
 
+`restore` und `restore-check` prüfen vor dem Kopieren, ob auf dem lokalen
+Zwischenlaufwerk Platz für Archiv und Manifest vorhanden ist. Der Extraktor
+prüft anschließend die tatsächlich eingehängten Zielvolumes, bevor er
+Dateien anlegt. Liegen mehrere Zielvolumes auf demselben Dateisystem, gilt
+dessen Kapazität für alle gemeinsam. Die Prüfung berücksichtigt Dateiblöcke
+und gemeldete freie Inodes. Gleichzeitige Schreibzugriffe und Quotas können
+die verfügbare Kapazität trotzdem begrenzen.
+
+Die Fehlercodes `restore_staging_storage_insufficient` und
+`restore_volume_storage_insufficient` unterscheiden einen Engpass im
+Zwischenverzeichnis von einem Engpass im Docker-Ziel. Bei fehlenden Inodes
+endet der Code auf `_inodes_insufficient`. `TMPDIR` legt bei Bedarf
+den lokalen Zwischenpfad fest. Das Werkzeug schafft keinen Platz durch
+das Entfernen anderer Docker-Ressourcen.
+
 ```sh
 python3 scripts/docker_state_v2.py restore \
   --backup-dir /geschuetzter/pfad/steuerreport-backup-YYYYMMDD \

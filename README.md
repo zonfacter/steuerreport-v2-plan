@@ -1,7 +1,6 @@
 # Steuerreport V2
 
-Version 0.2.0rc42, Releasekandidat mit korrigierter FIFO-Reihenfolge bei
-Überträgen belegter HNT-Tagesrewards.
+Der Quellstand in `main` trägt Version 0.2.0rc42, den aktuellen Releasekandidaten.
 Steuerreport erstellt nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und
 Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
@@ -10,6 +9,18 @@ Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 [Speicherdiagnose](docs/STORAGE_DIAGNOSE.md) ·
 [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) ·
 [Containerpaket](https://github.com/zonfacter/steuerreport-v2-plan/pkgs/container/steuerreport-v2)
+
+## Welchen Stand verwende ich?
+
+| Bezug | Stand | Verwendung |
+| --- | --- | --- |
+| Quellstand und Release-Hinweise | `0.2.0rc42`, Releasekandidat | Aus `main` selbst bauen. Der GitHub-Release ist ein Entwurf. |
+| Öffentliches GitHub-Label **Latest** | [`v0.2.0rc40`](https://github.com/zonfacter/steuerreport-v2-plan/releases/tag/v0.2.0rc40) | Veröffentlichter Releasekandidat für bestehende Nutzer des Latest-Links. Die Versionskennung `rc` kennzeichnet seinen Reifegrad. |
+| Veröffentlichte Vorabversionen | [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) | Die Release-Liste zeigt die verfügbaren Vorabversionen und ihre Versionshinweise. |
+
+Bei einer Docker-Installation die gewünschte Version oder den Image-Digest
+ausdrücklich auswählen. GitHubs Release-Label **Latest** und der Container-Tag
+`latest` werden separat veröffentlicht. [GitHub-Dokumentation zu Releases](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 
 Issue #4: nativer MEXC-Dateiimport mit Konto-/Exportartzuordnung und
 begruendeter Belegverknuepfung. [Umfang und Grenzen](docs/MEXC_IMPORT.md).
