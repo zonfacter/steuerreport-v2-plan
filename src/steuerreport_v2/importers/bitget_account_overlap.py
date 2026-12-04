@@ -10,7 +10,12 @@ from duckdb import DuckDBPyConnection
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
-from steuerreport_v2.importers.bitget_trade_evidence import bitget_financial_keys
+from steuerreport_v2.importers.bitget_trade_evidence import (
+    bitget_financial_keys,
+    is_bitget_order_detail,
+    is_bitget_order_history,
+    normalized_bitget_row,
+)
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 from steuerreport_v2.importers.source_profiles import normalize_column_name, profile_for_source
 
@@ -28,7 +33,11 @@ def bitget_overlap_reason(
     context: dict[str, str],
 ) -> str | None:
     account = bitget_scoped_account(connection_id, context)
-    if account is None or not rows:
+    if account is None:
+        return None
+    scope = context["product_scope"]
+    rows = [row for row in rows if not _is_order_evidence(normalized_bitget_row(row), scope)]
+    if not rows:
         return None
 
     evidence: set[str] = set()
@@ -63,18 +72,26 @@ def bitget_overlap_reason(
         if financial_keys and _has_financial_overlap(con, connection_id, account, financial_keys):
             return ("Eine Bitget-Ausfuehrung dieser Order ist fuer dieses Konto bereits gespeichert "
                     "oder laesst sich nicht eindeutig von vorhandenen Teilausfuehrungen trennen.")
-        if context["product_scope"] != "spot":
+        if scope not in {"spot", "cross_margin"}:
             return None
-        # The existing Bitget API adapter covers Spot fills and Spot wallet
-        # movements only. Legacy API batches lack an explicit product marker.
+        # Historische Archivbelege haben keinen nachgewiesenen Bezug zu einem
+        # heute hinterlegten Zugang. Im selben Produkt muss eine mögliche
+        # Überschneidung deshalb vor dem Import geprüft werden.
         history = con.execute(
             """select e.event_time, e.asset, e.quote_asset
                from raw_import_batches b join raw_objects r using (batch_id)
                join canonical_events e using (raw_object_id)
                where b.source='bitget' and (b.connection_id=? or b.connection_id is null)
                  and e.quantity<>0
-                 and coalesce(json_extract_string(r.payload_json, '$.history_scope_identity'), '')<>''""",
-            [connection_id],
+                 and (
+                    (?='spot' and coalesce(json_extract_string(r.payload_json, '$.history_scope_identity'), '')<>'')
+                    or (
+                       coalesce(json_extract_string(b.import_context_json, '$.archived_receipt_migration'), '')<>''
+                       and json_extract_string(b.import_context_json, '$.product_scope')=?
+                       and coalesce(json_extract_string(r.payload_json, '$.receipt_provenance_json'), '')<>''
+                    )
+                 )""",
+            [connection_id, scope, scope],
         ).fetchall()
 
     if not history:
@@ -97,9 +114,16 @@ def bitget_overlap_reason(
         except (ValueError, OverflowError, TypeError):
             continue  # The shared row validator reports malformed time values.
         if any((event_time.date(), coin.strip().upper()) in stored for coin in (asset, quote) if coin):
-            return ("Fuer dieses Bitget-Spotkonto liegt bereits API-Historie zum selben Tag und Asset vor. "
-                    "Datei und vorhandene API-Belege vor einer Uebernahme abgleichen.")
+            return ("Für diesen Bitget-Produktbereich liegen bereits Buchungen zum selben Tag und Asset vor. "
+                    "Vorhandene API- oder Archivbelege und die Kontenzuordnung vor einer Übernahme prüfen.")
     return None
+
+
+def _is_order_evidence(row: Mapping[str, object], scope: str) -> bool:
+    return (
+        scope == "spot" and is_bitget_order_detail(row)
+        or scope in {"spot", "cross_margin", "isolated_margin"} and is_bitget_order_history(row)
+    )
 
 
 def _has_financial_overlap(
@@ -112,7 +136,9 @@ def _has_financial_overlap(
         """select b.connection_id, b.import_context_json, r.payload_json
            from raw_import_batches b join raw_objects r using (batch_id)
            where b.source='bitget' and (b.connection_id=? or b.connection_id is null)
-             and contains(lower(r.payload_json), 'order_dealt')""",
+             and (contains(lower(r.payload_json), 'order_dealt')
+                  or lower(coalesce(json_extract_string(r.payload_json, '$.Type'),
+                                    json_extract_string(r.payload_json, '$.type'))) in ('buy','sell'))""",
         [connection_id],
     ).fetchall()
     candidates = []

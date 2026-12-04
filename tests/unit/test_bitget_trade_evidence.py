@@ -202,3 +202,99 @@ def test_only_versioned_spot_details_get_an_evidence_columns_preview():
         {"Order": "ORDER-1", "Exec ID": "0002", "Action": "order_dealt_out", "Asset": "Y", "Quantity": "-8"},
         {"Order": "ORDER-2", "Side": "buy", "Base Coin": "X", "Quote Coin": "Y", "Amount": "2"},
     ]) == {"ORDER-1": {"0001", "0002"}}
+
+
+_BROWSER_HISTORY_HEADER = (
+    "Date,Type,Order Id,Trading pair,Base Asset,Quote Asset,Direction,Price,Order amount,"
+    "Executed,Average Price,Trading volume,Status\n"
+)
+_BROWSER_DETAIL_HEADER = "Date,Trading pair,Base Asset,Quote Asset,Direction,Price,Amount,Total,Fee,Fee Coin\n"
+_BROWSER_FINANCIAL_HEADER = "order,Date,Coin,Type,Amount,Fee,Available\n"
+
+
+@pytest.mark.parametrize("filename, fixture", [
+    ("order-history.csv", _BROWSER_HISTORY_HEADER + f"{_STAMP},GTC,ORDER-123,DEMOCOIN/DEMOUSD,DEMOCOIN,DEMOUSD,Buy,7,5,4,7,28,Fully executed\n"),
+    ("order-details.csv", _BROWSER_DETAIL_HEADER + f"{_STAMP},DEMOCOIN/DEMOUSD,DEMOCOIN,DEMOUSD,Buy,7,4,28,0.25,DEMOCOIN,\n"),
+])
+def test_actual_browser_order_shapes_preserve_receipts_without_posting(tmp_path, filename, fixture):
+    store = DuckDbStore(tmp_path / "bitget-browser-receipts.duckdb")
+    importer = CsvRawImporter(store)
+    connection = str(uuid4())
+    assert not importer.preview_text("bitget", filename, fixture).can_import
+    with pytest.raises(ValueError, match="bitget_native_evidence_requires_scoped_account"):
+        importer.import_text("bitget", filename, fixture)
+    assert importer.preview_text("bitget", filename, fixture, connection_id=connection, import_context=_context()).can_import
+    batch, events = _load(store, fixture, connection, filename=filename)
+    event, = events
+    assert (event.asset, event.quantity, event.event_type, event.fee_quantity) == ("DEMOCOIN", Decimal(0), "unknown", None)
+    assert len(store.list_raw_objects(batch.batch_id)) == 1
+    assert not _positions(store)
+    assert [issue.code for issue in _issues(store)] == ["bitget_execution_evidence_unresolved"]
+
+
+def test_actual_browser_financial_credits_only_apply_fees_proven_by_running_balance(tmp_path):
+    store = DuckDbStore(tmp_path / "bitget-browser-finance.duckdb")
+    connection = str(uuid4())
+    content = _BROWSER_FINANCIAL_HEADER + (
+        "BOOK-5,2025-03-08T11:03:00Z,DEMOCOIN,Buy,2,-0.1,16.8\n"
+        "BOOK-4,2025-03-08T11:02:00Z,DEMOCOIN,Buy,5,-0.2,14.8\n"
+        "BOOK-4,2025-03-08T11:02:00Z,DEMOUSD,Sell,-20,0,50\n"
+        "BOOK-2,2025-03-08T11:01:00Z,DEMOCOIN,Deposit,10,0,10\n"
+        "BOOK-1,2025-03-08T11:00:00Z,DEMOUSD,Deposit,70,0,70\n"
+    )
+    importer = CsvRawImporter(store)
+    assert importer.preview_text("bitget", "finance.csv", content, connection_id=connection, import_context=_context()).can_import
+    batch, events = _load(store, content, connection, filename="finance.csv")
+    incomplete = [e for e in events if e.event_type == "unknown"]
+    assert {(e.asset, e.quantity) for e in incomplete} == {
+        ("DEMOCOIN", Decimal(2)), ("DEMOCOIN", Decimal(5)), ("DEMOUSD", Decimal(-20)),
+    }
+    assert all(e.quote_quantity is None for e in incomplete)
+    assert [(e.asset, e.fee_asset, e.fee_quantity) for e in events if e.fee_quantity] == [
+        ("DEMOCOIN", "DEMOCOIN", Decimal("-0.2")),
+    ]
+    assert len(store.list_raw_objects(batch.batch_id)) == 5
+    assert _positions(store) == {"DEMOCOIN": Decimal("16.8"), "DEMOUSD": Decimal(50)}
+    findings = ReviewService(store).gate().issues
+    assert sum(i.code == "bitget_trade_counterleg_unresolved" for i in findings) == 3
+    assert sum(i.code == "bitget_spot_financial_fee_unresolved" for i in findings) == 1
+    subset = _BROWSER_FINANCIAL_HEADER + content.splitlines()[1] + "\n"
+    assert not importer.preview_text("bitget", "overlap.csv", subset, connection_id=connection, import_context=_context()).can_import
+
+
+def test_archived_cross_margin_fee_is_reviewed_without_posting_another_balance_delta(tmp_path):
+    store = DuckDbStore(tmp_path / "bitget-migrated-margin.duckdb")
+    content = (
+        "Date,Coin,Type,Quantity,Quote Asset,Quote Quantity,Fee Asset,receipt_fee_posting_treatment,"
+        "receipt_fee_quantity,receipt_fee_asset,receipt_fee_tax_role,receipt_provenance_json\n"
+        f"{_STAMP},DEMOUSD,sell,-28,DEMOCOIN,4,DEMOCOIN,already_reflected_in_posted_balance,0.25,"
+        'DEMOCOIN,review_required,"{""kind"":""original-proof-fixture""}"\n'
+    )
+    _, events = _load(store, content, str(uuid4()))
+    trade, = events
+    assert trade.fee_asset == "DEMOCOIN" and trade.fee_quantity is None
+    assert _positions(store) == {"DEMOCOIN": Decimal(4), "DEMOUSD": Decimal(-28)}
+    findings = ReviewService(store).gate().issues
+    assert any(i.code == "bitget_cross_margin_fee_tax_treatment_unresolved" for i in findings)
+
+
+def test_native_spot_preview_protects_migrated_receipts_but_accepts_additional_evidence(tmp_path):
+    store = DuckDbStore(tmp_path / "bitget-archived-receipts-overlap.duckdb")
+    importer = CsvRawImporter(store)
+    archived = (
+        "Date,Coin,Type,Quantity,Quote Asset,Quote Quantity,receipt_provenance_json\n"
+        f"{_STAMP},DEMOUSD,sell,-28,DEMOCOIN,4,original-proof-fixture\n"
+    )
+    batch = importer.import_text("bitget", "archived.csv", archived, import_context={
+        "export_timezone": "UTC", "product_scope": "spot", "archived_receipt_migration": "fixture",
+    })
+    RawNormalizer(store).normalize_batch(batch.batch_id)
+    connection = str(uuid4())
+    financial = _BROWSER_FINANCIAL_HEADER + f"BOOK-1,{_STAMP},DEMOCOIN,Buy,4,0,4\n"
+    proof = _BROWSER_DETAIL_HEADER + f"{_STAMP},DEMOCOIN/DEMOUSD,DEMOCOIN,DEMOUSD,Buy,7,4,28,0.25,DEMOCOIN,\n"
+    fields = {"connection_id": connection, "import_context": _context()}
+    blocked = importer.preview_text("bitget", "finance.csv", financial, **fields)
+    assert not blocked.can_import and any("Archivbelege" in reason for reason in blocked.blocking_reasons)
+    assert importer.preview_text("bitget", "details.csv", proof, **fields).can_import
+    unrelated = _BROWSER_FINANCIAL_HEADER + f"BOOK-1,{_STAMP},OTHERCOIN,Buy,4,0,4\n"
+    assert importer.preview_text("bitget", "finance.csv", unrelated, **fields).can_import

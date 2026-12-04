@@ -21,7 +21,8 @@ from steuerreport_v2.domain.import_context import bitget_scoped_account, timezon
 from steuerreport_v2.importers.bitget_trade_evidence import (
     bitget_financial_side,
     bitget_order_detail_event,
-    is_bitget_order_detail,
+    bitget_order_evidence_asset,
+    is_bitget_spot_financial,
     normalize_bitget_financial_trades,
 )
 from steuerreport_v2.importers.source_profiles import (
@@ -542,10 +543,10 @@ class RawNormalizer:
             return None
         profile = profile_for_source(source)
         normalized = {self._normalize_key(key): value for key, value in row.items()}
-        if bitget_trade_evidence_scope == "spot" and is_bitget_order_detail(normalized):
-            base_asset = normalized.get("base coin")
+        base_asset = bitget_order_evidence_asset(normalized, bitget_trade_evidence_scope)
+        if base_asset:
             time_raw = self._first_value(normalized, list(profile.time_columns))
-            if not base_asset or not time_raw:
+            if not time_raw:
                 return None
             return bitget_order_detail_event(CanonicalEventCreate(
                 source=source, asset=self._canonical_asset(base_asset), event_type="unknown", quantity=Decimal(0),
@@ -553,7 +554,10 @@ class RawNormalizer:
                     str(time_raw), profile, normalized, default_timezone=default_timezone,
                 ), account=bound_account, raw_object_id=raw_object_id,
             ), normalized)
-        preserve_bitget_leg = bitget_trade_evidence_scope is not None and bitget_financial_side(normalized) is not None
+        spot_cash = bitget_trade_evidence_scope == "spot" and is_bitget_spot_financial(normalized)
+        preserve_bitget_leg = spot_cash or (
+            bitget_trade_evidence_scope is not None and bitget_financial_side(normalized) is not None
+        )
         if (
             profile.source == "pionex"
             and str(normalized.get("state") or "").strip().upper() == "CANCELED"
@@ -654,7 +658,8 @@ class RawNormalizer:
         )
         if profile.source == "helium" and event_type == "transfer":
             sign_context = self._helium_transfer_sign_context(normalized, account, raw_type)
-        quantity = self._signed_quantity(quantity, event_type, sign_context)
+        if not spot_cash:
+            quantity = self._signed_quantity(quantity, event_type, sign_context)
         if (profile.source == "bitget" and bitget_financial_row(normalized)
                 and raw_type.strip().lower() in BITGET_NEUTRAL_ACTIONS):
             quantity = Decimal("0")

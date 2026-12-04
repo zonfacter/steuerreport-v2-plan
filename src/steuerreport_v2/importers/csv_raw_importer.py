@@ -34,6 +34,9 @@ from steuerreport_v2.importers.bitget_products import bitget_filename_scope_erro
 from steuerreport_v2.importers.bitget_trade_evidence import (
     apply_bitget_trade_evidence_columns,
     is_bitget_order_detail,
+    is_bitget_order_history,
+    is_bitget_spot_financial,
+    normalized_bitget_row,
 )
 from steuerreport_v2.importers.binance_spot_lock import BINANCE_SPOT_IMPORT_LOCK
 from steuerreport_v2.importers.source_profiles import (
@@ -137,6 +140,8 @@ class CsvRawImporter:
             if self._is_ignorable_row(source, row):
                 continue
             raw_row = self._stringify_row(row)
+            if source == "bitget" and not scoped_bitget and self._bitget_browser_source_needs_account(raw_row):
+                raise ValueError("bitget_native_evidence_requires_scoped_account")
             if validate_row is not None:
                 reasons = validate_row(raw_row, row_number)
                 if reasons:
@@ -220,6 +225,11 @@ class CsvRawImporter:
         sample_rows: list[dict[str, str | None]] = []
         product_error = bitget_filename_scope_error(filename, import_context) if source == "bitget" else None
         blocking_reasons = [product_error] if product_error else []
+        if (
+            source == "bitget" and not product_error and not bitget_scoped_account(connection_id, import_context)
+            and self._bitget_browser_source_needs_account({column: "" for column in columns})
+        ):
+            blocking_reasons.append("Bitget-Webexport benötigt ein ausgewähltes Konto und den passenden Produktbereich.")
         validate_row = None if product_error else self._bitget_row_validator(source, import_context)
         scoped_rows: list[dict[str, str | None]] = []
         check_overlap = (
@@ -296,6 +306,14 @@ class CsvRawImporter:
     def hash_text(self, content: str) -> str:
         return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _bitget_browser_source_needs_account(row: dict[str, object]) -> bool:
+        normalized = normalized_bitget_row(row)
+        return (
+            is_bitget_order_detail(normalized) or is_bitget_order_history(normalized)
+            or is_bitget_spot_financial(normalized)
+        )
+
     def _bitget_row_validator(self, source: str, import_context: dict[str, str] | None):
         timezone_name = (import_context or {}).get("export_timezone")
         if source.strip().lower() != "bitget" or not timezone_name:
@@ -344,6 +362,11 @@ class CsvRawImporter:
                     return [f"Zeile {row_number}: lokale Uhrzeit existiert in der ausgewaehlten Zeitzone nicht; Export mit Offset waehlen."]
                 return [f"Zeile {row_number}: Zeitstempel ist ungueltig oder fuer die ausgewaehlte Zeitzone nicht interpretierbar."]
             scope = import_context.get("product_scope")
+            if import_context.get("account_scope_version") == "1":
+                if scope != "spot" and (is_bitget_spot_financial(normalized) or is_bitget_order_detail(normalized)):
+                    return [f"Zeile {row_number}: Der Spot-Beleg widerspricht dem ausgewaehlten Bitget-Produktscope."]
+                if is_bitget_order_history(normalized) and scope not in {"spot", "cross_margin", "isolated_margin"}:
+                    return [f"Zeile {row_number}: Die Orderübersicht passt nicht zum ausgewählten Bitget-Produktbereich."]
             if scope not in BITGET_PRODUCT_SCOPES:
                 return []
             margin_financial = bitget_margin_financial_row(normalized)
@@ -377,6 +400,10 @@ class CsvRawImporter:
                 return [f"Zeile {row_number}: {label}eintrag ist nicht als Zahl interpretierbar; Originalbeleg pruefen."]
             if scope == "cross_margin" and import_context.get("account_scope_version") == "1" and margin_financial:
                 return []  # Only raw evidence is preserved, independently of any fee-currency assumption.
+            if scope == "spot" and import_context.get("account_scope_version") == "1" and is_bitget_spot_financial(normalized):
+                # Die Währung wird erst bei eindeutig belegter Saldenänderung
+                # in den Bestand übernommen. Andernfalls bleibt die Gebühr offen.
+                return []
             fee_asset = normalizer._first_value(normalized, list(profile.fee_asset_columns))
             if (
                 scope == "spot" and import_context.get("account_scope_version") == "1"

@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from steuerreport_v2.contracts.events import CanonicalEvent, CanonicalEventCreate
 from steuerreport_v2.contracts.review import ReviewIssue
@@ -20,6 +20,13 @@ _DIRECTIONS = {"order_dealt_in": 1, "order_dealt_out": -1}
 _ORDER_COLUMNS = ("order", "order no.", "order number", "order id", "orderid")
 _FILL_COLUMNS = ("trade id", "tradeid", "fill id", "fillid", "execution id", "exec id", "execid")
 _DETAIL_COLUMNS = frozenset({"pair", "base coin", "quote coin", "side", "amount", "total", "price"})
+_BROWSER_DETAILS_COLUMNS = frozenset({"date", "trading pair", "base asset", "quote asset", "direction", "price", "amount", "total", "fee", "fee coin"})
+_BROWSER_HISTORY_COLUMNS = frozenset({
+    "date", "type", "order id", "trading pair", "base asset", "quote asset", "direction", "price",
+    "order amount", "executed", "average price", "trading volume", "status",
+})
+_BROWSER_FINANCIAL_COLUMNS = frozenset({"order", "date", "coin", "type", "amount", "fee", "available"})
+_BROWSER_LEG_DIRECTIONS = {"buy": 1, "sell": -1}
 _FEE_ASSET_COLUMNS = ("fee asset", "fee deducted in", "fee coin", "fee currency")
 _FEE_QUANTITY_COLUMNS = ("fee quantity", "fee", "fee (coin quantity)")
 _NO_FEE = (None, None)
@@ -41,7 +48,19 @@ def _reference(row: Mapping[str, object], aliases: tuple[str, ...]) -> tuple[str
     return next(iter(values)) if len(values) == 1 else None, len(values) > 1
 
 
+def is_bitget_spot_financial(row: Mapping[str, object]) -> bool:
+    # Die Web-Finanzdatei hat die Währung der Bestandsbuchung und einen
+    # laufenden Saldo, aber keine separate Gebührenspalte für die Währung.
+    return (
+        _BROWSER_FINANCIAL_COLUMNS <= row.keys()
+        and not any(key in row for key in _FEE_ASSET_COLUMNS)
+        and not _text(row, "type").lower().startswith("order_dealt")
+    )
+
+
 def bitget_financial_side(row: Mapping[str, object]) -> int | None:
+    if is_bitget_spot_financial(row):
+        return _BROWSER_LEG_DIRECTIONS.get(_text(row, "type").lower())
     if not {"coin", "asset", "currency"}.intersection(row) or not {"amount", "quantity"}.intersection(row):
         return None
     actions = {_text(row, key).lower() for key in ("type", "action", "action (english)")}
@@ -68,20 +87,39 @@ def bitget_financial_keys(rows: Iterable[Mapping[str, object]]) -> dict[str, set
 
 
 def is_bitget_order_detail(row: Mapping[str, object]) -> bool:
-    return _DETAIL_COLUMNS <= row.keys() and "coin" not in row and "asset" not in row
+    return (
+        not {"asset", "coin", "currency"}.intersection(row)
+        and (_DETAIL_COLUMNS <= row.keys() or _BROWSER_DETAILS_COLUMNS <= row.keys())
+    )
+
+
+def is_bitget_order_history(row: Mapping[str, object]) -> bool:
+    return _BROWSER_HISTORY_COLUMNS <= row.keys() and not {"asset", "coin", "currency"}.intersection(row)
+
+
+def bitget_order_evidence_asset(row: Mapping[str, object], scope: str | None) -> str | None:
+    if (scope == "spot" and is_bitget_order_detail(row)) or (
+        scope in {"spot", "cross_margin", "isolated_margin"} and is_bitget_order_history(row)
+    ):
+        return _text(row, "base coin") or _text(row, "base asset") or None
+    return None
 
 
 def apply_bitget_trade_evidence_columns(
     columns: list[str], matched: dict[str, str | None], missing: list[str], context: Mapping[str, str],
 ) -> tuple[dict[str, str | None], list[str]]:
     headings = {normalize_column_name(column): column for column in columns}
-    if context.get("account_scope_version") != "1" or context.get("product_scope") != "spot" or not is_bitget_order_detail(headings):
+    if context.get("account_scope_version") != "1" or not bitget_order_evidence_asset(headings, context.get("product_scope")):
         return matched, missing
     return {
         **matched,
-        "asset": headings["base coin"], "quote_asset": headings["quote coin"],
-        "quote_quantity": headings["total"], "type": headings["side"], "pair": headings["pair"],
-    }, [group for group in missing if group != "asset"]
+        "asset": headings.get("base coin") or headings.get("base asset"),
+        "quantity": headings.get("amount") or headings.get("executed"),
+        "quote_asset": headings.get("quote coin") or headings.get("quote asset"),
+        "quote_quantity": headings.get("total") or headings.get("trading volume"),
+        "type": headings.get("side") or headings.get("direction"),
+        "pair": headings.get("pair") or headings.get("trading pair"),
+    }, [group for group in missing if group not in {"asset", "quantity"}]
 
 
 def _trade_id(account: str | None, order: str | None, fill: str | None, raw_id: str | None) -> str:
@@ -132,9 +170,13 @@ def normalize_bitget_financial_trades(
     *, product_scope: str | None, margin_pair: str | None,
 ) -> list[tuple[CanonicalEventCreate, dict[str, str | None]]]:
     orders: dict[tuple[str | None, str | None], list[tuple[str, str | None, int, dict[str, object]]]] = defaultdict(list)
+    spot_cash = {}
     fee_orders: set[str] = set()
     for raw_id, raw in raw_rows.items():
         row = normalized_bitget_row(raw)
+        if product_scope == "spot" and is_bitget_spot_financial(row):
+            spot_cash[raw_id] = row
+            continue
         side = bitget_financial_side(row)
         order, conflict = _reference(row, _ORDER_COLUMNS)
         fill, fill_conflict = _reference(row, _FILL_COLUMNS)
@@ -149,7 +191,7 @@ def normalize_bitget_financial_trades(
         orders[group].append((raw_id, fill, side, row))
 
     event_by_raw_id = {event.raw_object_id: event for event, _ in event_rows}
-    replacements: dict[str, CanonicalEventCreate] = {}
+    replacements = _normalize_bitget_spot_cash(event_rows, spot_cash)
     for (order, _), items in orders.items():
         fill_rows: dict[str | None, list[tuple[CanonicalEventCreate, int, dict[str, object]]]] = defaultdict(list)
         has_all_rows = True
@@ -199,6 +241,53 @@ def normalize_bitget_financial_trades(
     return [(replacements.get(event.raw_object_id, event), row) for event, row in event_rows]
 
 
+def _normalize_bitget_spot_cash(
+    event_rows: list[tuple[CanonicalEventCreate, dict[str, str | None]]],
+    raw_rows: Mapping[str, dict[str, object]],
+) -> dict[str, CanonicalEventCreate]:
+    if not raw_rows:
+        return {}
+    cash_rows = [(event, raw_rows[event.raw_object_id]) for event, _ in event_rows if event.raw_object_id in raw_rows]
+    times = [event.event_time for event, _ in cash_rows]
+    chronology_known = len(set(times)) > 1 and len(cash_rows) == len(raw_rows)
+    if times == sorted(times, reverse=True):
+        cash_rows.reverse()
+    elif times != sorted(times):
+        chronology_known = False
+
+    balances: dict[str, Decimal] = {}
+    replacements = {}
+    with localcontext() as context:
+        context.prec = 80
+        for event, raw in cash_rows:
+            raw_id = event.raw_object_id
+            assert raw_id is not None
+            coin = _text(raw, "coin").upper()
+            previous = balances.pop(coin, None)
+            current = _decimal(_text(raw, "available"))
+            if current is not None:
+                balances[coin] = current
+            amount = _decimal(_text(raw, "amount"))
+            fee = _decimal(_text(raw, "fee"))
+            fee_proven = (
+                chronology_known and previous is not None and current is not None
+                and amount is not None and amount == event.quantity and fee is not None and fee < 0
+                and current - previous == amount + fee
+            )
+            order, _ = _reference(raw, _ORDER_COLUMNS)
+            fields = {
+                "fee_asset": event.asset if fee_proven else None, "fee_quantity": fee if fee_proven else None,
+                "source_ref": order or event.source_ref,
+                "tx_id": _trade_id(event.account, None, None, raw_id),
+            }
+            if bitget_financial_side(raw) is not None:
+                # Die Web-Datei führt Buchungsreferenzen pro Zeile. Selbst
+                # ein gleichlautender Bezeichner belegt hier keine Ausführung.
+                fields.update({"event_type": "unknown", "quote_asset": None, "quote_quantity": None})
+            replacements[raw_id] = event.model_copy(update=fields)
+    return replacements
+
+
 def _proven_two_legs(
     legs: list[tuple[CanonicalEventCreate, int, dict[str, object]]], *, separate_fee_row: bool,
 ) -> tuple[CanonicalEventCreate, CanonicalEventCreate, tuple[str | None, Decimal | None]] | None:
@@ -240,7 +329,23 @@ def review_bitget_trade_evidence(
     for event in events:
         if event.source.lower() != "bitget" or not (row := rows_by_event.get(event.event_id)):
             continue
-        if is_bitget_order_detail(row) and _is_scoped(event):
+        if _review_migrated_margin_fee(event, row):
+            result.append(ReviewIssue(
+                code="bitget_cross_margin_fee_tax_treatment_unresolved", severity="high",
+                scope=f"event:{event.event_id}", tax_year=reporting_tax_year(event.event_time), blocks_export=True,
+                message="Bitget-Cross-Margin-Gebühr ist im Beleg ausgewiesen. Der Kontosaldo enthält bereits die belegte Bewegung. Steuerliche Behandlung der Gebühr prüfen.",
+            ))
+        raw_fee = _text(row, "fee")
+        if (
+            _is_scoped(event) and is_bitget_spot_financial(row)
+            and raw_fee and _decimal(raw_fee) != 0 and not event.fee_quantity
+        ):
+            result.append(ReviewIssue(
+                code="bitget_spot_financial_fee_unresolved", severity="high", scope=f"event:{event.event_id}",
+                tax_year=reporting_tax_year(event.event_time), blocks_export=True,
+                message="Bitget-Gebühr konnte über den laufenden Bestand nicht eindeutig derselben Währung zugeordnet werden. Originalbeleg prüfen.",
+            ))
+        if (is_bitget_order_detail(row) or is_bitget_order_history(row)) and _is_scoped(event):
             trades = trades_by_ref[event.tx_id]
             if len(trades) == 1 and _detail_matches(event, row, trades[0]):
                 continue
@@ -259,14 +364,31 @@ def review_bitget_trade_evidence(
     return result
 
 
+def _review_migrated_margin_fee(event: CanonicalEvent, row: Mapping[str, object]) -> bool:
+    quantity = _decimal(_text(row, "receipt fee quantity"))
+    if not (
+        event.source == "bitget" and event.event_type == "trade" and event.fee_quantity is None
+        and bool(event.fee_asset) and _text(row, "receipt fee asset").upper() == event.fee_asset
+        and quantity is not None and quantity > 0
+        and _text(row, "receipt fee tax role") == "review_required"
+        and _text(row, "receipt fee posting treatment") == "already_reflected_in_posted_balance"
+    ):
+        return False
+    try:
+        provenance = json.loads(_text(row, "receipt provenance json"))
+    except ValueError:
+        return False
+    return isinstance(provenance, dict) and bool(provenance)
+
+
 def _is_scoped(event: CanonicalEvent) -> bool:
     return event.source == "bitget" and bool(event.tx_id and event.tx_id.startswith(_TX_PREFIX))
 
 
 def _detail_matches(detail: CanonicalEvent, row: Mapping[str, object], trade: CanonicalEvent) -> bool:
-    side = _text(row, "side").lower()
-    base = _text(row, "base coin").upper()
-    quote = _text(row, "quote coin").upper()
+    side = (_text(row, "side") or _text(row, "direction")).lower()
+    base = (_text(row, "base coin") or _text(row, "base asset")).upper()
+    quote = (_text(row, "quote coin") or _text(row, "quote asset")).upper()
     amount = _decimal(_text(row, "amount"))
     total = _decimal(_text(row, "total"))
     fee = _fee(row)
