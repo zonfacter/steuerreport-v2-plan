@@ -809,7 +809,14 @@ Gebuehrenasset allein belegt keine Verbindung zu einem separaten Spot-Debit.
 Bei nativen USDT-M-Liquidationen ist die im Finanzbeleg ausgewiesene
 Abrechnungswaehrung USDT massgeblich. Als Coin-M oder USDC-M erkennbare Exporte
 werden abgewiesen. Cross Margin bewahrt die Rohzeilen auf seinem Produktkonto
-als Belege zur fachlichen Zuordnung auf.
+als Belege zur fachlichen Zuordnung auf. Finanzdatei und Orderhistorie koennen
+in beliebiger Reihenfolge fuer dieselbe Bitget-Verbindung mit Scope
+`cross_margin` importiert werden. Der gefuehrte Dateiimport gleicht sie auf
+diesem Produktkonto ab. Eine voll ausgefuehrte Order benoetigt eindeutige Finanz-
+Gegenbuchungen mit passenden Bruttomengen, Assets, Handelspaar und Zeitfolge.
+Ein Saldenabgleich bestaetigt die einmalige Bestandswirkung einer Gebuehr
+im empfangenen Asset. Bei mehrdeutigen Nachweisen bleiben die offenen
+Zuordnungen sichtbar. Die Rohbelege und die Kontentrennung bleiben erhalten.
 
 Neue gebundene Financial-Batches koennen gegensaetzliche `order_dealt_in`- und
 `order_dealt_out`-Zeilen desselben Kontos zu einer Handelsbuchung verbinden.
