@@ -10,6 +10,7 @@ from duckdb import DuckDBPyConnection
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
+from steuerreport_v2.importers.bitget_products import bitget_margin_financial_row, bitget_prior_product_movements
 from steuerreport_v2.importers.bitget_trade_evidence import (
     bitget_financial_keys,
     is_bitget_order_detail,
@@ -42,14 +43,14 @@ def bitget_overlap_reason(
 
     evidence: set[str] = set()
     for row in rows:
-        if not any(
+        if not (scope == "cross_margin" and bitget_margin_financial_row(normalized_bitget_row(row))) and not any(
             value and value.strip() and normalize_column_name(key) in _REFERENCE_COLUMNS
             for key, value in row.items()
         ):
             continue
         payload = json.dumps(row, ensure_ascii=False, sort_keys=True)
         if payload in evidence:
-            return "Dieselbe referenzierte Bitget-Buchungszeile steht mehrfach in der Datei. Originalexport pruefen."
+            return "Dieselbe Bitget-Buchungszeile steht mehrfach in der Datei. Originalexport pruefen."
         evidence.add(payload)
 
     with store.connect() as con:
@@ -66,7 +67,7 @@ def bitget_overlap_reason(
                     prior_connection, store._decode_import_context(prior_context),
                 )
                 if prior_account is None or prior_account == account:
-                    return ("Eine referenzierte Bitget-Buchungszeile ist fuer dieses Konto bereits gespeichert "
+                    return ("Eine identische Bitget-Buchungszeile ist fuer dieses Konto bereits gespeichert "
                             "oder wurde frueher ohne eindeutigen Kontoscope importiert. Ueberlappung zuerst pruefen.")
         financial_keys = bitget_financial_keys(rows)
         if financial_keys and _has_financial_overlap(con, connection_id, account, financial_keys):
@@ -77,26 +78,10 @@ def bitget_overlap_reason(
         # Historische Archivbelege haben keinen nachgewiesenen Bezug zu einem
         # heute hinterlegten Zugang. Im selben Produkt muss eine mögliche
         # Überschneidung deshalb vor dem Import geprüft werden.
-        history = con.execute(
-            """select e.event_time, e.asset, e.quote_asset
-               from raw_import_batches b join raw_objects r using (batch_id)
-               join canonical_events e using (raw_object_id)
-               where b.source='bitget' and (b.connection_id=? or b.connection_id is null)
-                 and e.quantity<>0
-                 and (
-                    (?='spot' and coalesce(json_extract_string(r.payload_json, '$.history_scope_identity'), '')<>'')
-                    or (
-                       coalesce(json_extract_string(b.import_context_json, '$.archived_receipt_migration'), '')<>''
-                       and json_extract_string(b.import_context_json, '$.product_scope')=?
-                       and coalesce(json_extract_string(r.payload_json, '$.receipt_provenance_json'), '')<>''
-                    )
-                 )""",
-            [connection_id, scope, scope],
-        ).fetchall()
+        stored = bitget_prior_product_movements(con, connection_id, scope)
 
-    if not history:
+    if not stored:
         return None
-    stored = {(stamp.date(), asset.upper()) for stamp, base, quote in history for asset in (base, quote) if asset}
     normalizer = RawNormalizer(store)
     profile = profile_for_source("bitget")
     timezone = timezone_from_name(context["export_timezone"])
