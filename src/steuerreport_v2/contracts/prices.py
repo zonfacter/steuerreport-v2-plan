@@ -91,8 +91,8 @@ class PriceCsvImportResult(BaseModel):
 
 V1_FX_CACHE_BLOCK_CODE = "v1_fx_cache_import_blocked_unverified"
 V1_FX_CACHE_BLOCK_MESSAGE = (
-    "V1-Cache-Uebernahme gesperrt: Beleg, Kurszeit, Identitaet und "
-    "unveraenderlicher Snapshot sind nicht geprueft. Die Vorschau zeigt nur Kandidaten."
+    "V1-Cache-Uebernahme gesperrt: Fuer den Import fehlen ein gepruefter Snapshot-Vertrag "
+    "und Nachweise zu Beleg, Kurszeit und Identitaet. Die Vorschau zeigt nur Kandidaten."
 )
 
 
@@ -112,6 +112,13 @@ class V1FxCacheImportRow(BaseModel):
     source_rate_date: str | None = None
 
 
+class V1FxCachePreviewBinding(BaseModel):
+    version: Literal[1] = 1
+    sqlite_snapshot_sha256: str
+    requirements_sha256: str
+    provider_mapping_sha256: str
+
+
 class V1FxCacheImportPreview(BaseModel):
     db_path: str
     candidate_only: Literal[True] = True
@@ -122,7 +129,9 @@ class V1FxCacheImportPreview(BaseModel):
     importable_count: int = Field(description="Anzahl unverbindlicher rechnerischer Kandidaten; keine Importfreigabe")
     missing_asset_usd_count: int
     missing_usd_eur_count: int
-    importable: list[V1FxCacheImportRow] = Field(description="Unverbindliche Kandidaten; Beleg, Zeit, Identitaet und Snapshot sind nicht geprueft")
+    binding: V1FxCachePreviewBinding | None = None
+    source_issue: Literal["v1_db_missing", "v1_db_snapshot_unavailable"] | None = None
+    importable: list[V1FxCacheImportRow] = Field(description="Unverbindliche Kandidaten ohne Freigabe von Beleg, Zeit oder Identitaet")
     missing: list[dict[str, str]]
 
 

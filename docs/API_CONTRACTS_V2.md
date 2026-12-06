@@ -1607,8 +1607,14 @@ Die historischen Feldnamen `importable` und `importable_count` bezeichnen nur
 rechnerische Kandidaten, keine gepruefte Beleg- oder Identitaetsfreigabe. Die
 Antwort traegt immer `status=warning`, `candidate_only=true`,
 `import_allowed=false` sowie einen Blockierungsgrund. V1 speichert Asset/USD
-und USD/EUR getrennt; die Vorschau ersetzt weder einen gebundenen Snapshot noch
-die Pruefung von Kurszeit, Asset-Identitaet und Originalbelegen.
+und USD/EUR getrennt. Die Vorschau liest eine temporaere SQLite-Kopie, die den
+zu Beginn der Lesetransaktion festgeschriebenen WAL-Stand einschliesst. Sie
+verwendet dieselbe Kopie fuer die Kandidaten und den SHA-256-Wert.
+`binding` (Version 1) enthaelt getrennte Pruefsummen fuer die SQLite-Kopie,
+den V2-Preisbedarf und die Anbieterzuordnungen. Aenderungen am selben Pfad
+koennen die Quell-Pruefsumme aendern. `source_issue` meldet, wenn die Quelle
+fehlt oder keine lesbare Kopie bereitsteht. Die Bindung belegt den Stand der
+Vorschau. Kurszeit, Asset-Identitaet und Originalbelege bleiben eigene Nachweise.
 Asset/USD-Zeilen mit fehlender oder widerspruechlicher Anbieterkennung oder
 einem fehlenden, ungueltigen oder abweichenden Quelltag stehen in `missing`
 mit `status=review_only` und begruendeten Identitaets- bzw. Tagesfeldern.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Die V1-FX-Cache-Vorschau bindet die angezeigten Kandidaten an eine einheitliche
+  SQLite-Lesekopie mit WAL-Stand, den V2-Preisbedarf und die Anbieterzuordnungen.
+
 ## 0.2.0rc43 - 2026-12-06 (Releasekandidat)
 
 - Ein Offline-Vergleich ordnet Alt- und Docker-Buchungen über belegte Quellen zu.
