@@ -14,8 +14,12 @@ from steuerreport_v2 import __version__
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
+from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.contracts.tax_filing_snapshots import TaxFilingSnapshotCaptureRequest
+from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.price_evidence import price_point_fingerprint
+from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_filing_audit import TaxFilingAuditService
 
 
@@ -131,6 +135,78 @@ def test_audit_report_is_read_only_and_write_once(tmp_path: Path):
     assert response.status_code == 200
     assert response.headers["x-steuerreport-audit-immutable"] == "true"
     assert json.loads(response.content)["database_mutated"] is False
+
+
+def test_audit_hash_binds_the_current_tax_line_lineage_and_recorded_event_prices(tmp_path: Path):
+    store = DuckDbStore(tmp_path / "synthetic-filing-audit.duckdb")
+    buy, swap = store.add_canonical_events([
+        CanonicalEventCreate(
+            source="binance", account="Synthetic", event_type="trade", asset="BTC", quantity=Decimal("4"),
+            quote_asset="EUR", quote_quantity=Decimal("80"), event_time=datetime(2025, 1, 2, 12, tzinfo=timezone.utc),
+        ),
+        CanonicalEventCreate(
+            source="binance", account="Synthetic", event_type="trade", asset="USDC", quantity=Decimal("30"),
+            quote_asset="BTC", quote_quantity=Decimal("1"), event_time=datetime(2025, 1, 4, 12, tzinfo=timezone.utc),
+        ),
+    ])
+    point = store.add_price_point(PricePointCreate(
+        asset="USDC", price_eur=Decimal("0.91"), source="synthetic",
+        priced_at=datetime(2025, 1, 4, 9, tzinfo=timezone.utc),
+    ))
+    origin = TaxPriceOrigin(
+        price_original_currency="USD", price_original_value=Decimal("1"), fx_rate_to_eur=Decimal("0.91"),
+        fx_source="synthetic-fx", fx_date=point.priced_at.date(), import_preview_id="synthetic-preview",
+        source_sha256=["a" * 64, "b" * 64],
+    )
+    with store.connect() as con:
+        con.execute("insert into historical_price_origins values (?, ?, ?)",
+                    [point.price_id, price_point_fingerprint(point), origin.model_dump_json()])
+    tax = TaxService(store)
+    run = tax.rebuild_fifo()
+    saved = next(line for line in run.tax_lines if line.source_event_id == swap.event_id)
+    service = TaxFilingAuditService(store)
+    service.snapshots.capture_package(
+        year=2025, package_bytes=_package(), request=TaxFilingSnapshotCaptureRequest(state="reference"), source_kind="test",
+    )
+    report = service.build(2025, materialize=False)
+    detail = report.detail_bindings
+    binding, = detail.current_tax_lines
+    assert binding.tax_line_id == saved.tax_line_id
+    assert binding.run_id == detail.current_tax_run_id == tax.latest_summary().run_id
+    assert binding.disposal_event_id == swap.event_id
+    assert binding.acquisition_event_path == [buy.event_id]
+    assert binding.origin_event_id == buy.event_id
+    assert binding.lot_path == [binding.consumed_lot_id] == [binding.origin_lot_id]
+    assert binding.unresolved_reasons == []
+    valuation = detail.current_event_valuations[swap.event_id]
+    price = next(entry for entry in valuation.entries if entry.swap_effect == "disposal_proceeds")
+    assert valuation.status == "recorded_for_event"
+    assert price.price_id == point.price_id
+    assert price.fx_rate_to_eur == Decimal("0.91")
+    assert price.fx_date == origin.fx_date
+    assert price.source_sha256 == origin.source_sha256
+    assert report.detail_comparison_status == "partial"
+    assert "reference_price_fx_not_manifested" in detail.reference_gaps
+    assert service.build(2025, materialize=False).report_content_sha256 == report.report_content_sha256
+
+    # The current price table cannot replace a recorded input from the completed calculation.
+    with store.connect() as con:
+        con.execute("delete from tax_event_valuation_evidence where event_id=?", [swap.event_id])
+        con.execute("update tax_lots set origin_lot_id='synthetic-missing-origin' where lot_id=?", [binding.consumed_lot_id])
+    changed = service.build(2025, materialize=False)
+    assert changed.detail_bindings.current_tax_lines[0].unresolved_reasons == ["missing_origin_lot"]
+    assert changed.detail_bindings.current_event_valuations[swap.event_id].status == "not_recorded"
+    assert changed.detail_bindings.current_event_valuations[swap.event_id].entries == []
+    assert changed.reconciliation == report.reconciliation
+    assert changed.reproducibility.current_input_fingerprint != report.reproducibility.current_input_fingerprint
+    assert changed.report_content_sha256 != report.report_content_sha256
+
+    with store.connect() as con:
+        con.execute("delete from tax_lots where lot_id=?", [binding.consumed_lot_id])
+    orphaned = service.build(2025, materialize=False)
+    assert orphaned.detail_bindings.current_missing_lot_tax_line_ids == [saved.tax_line_id]
+    assert orphaned.detail_bindings.current_tax_lines == []
+    assert any("kein verbrauchtes Lot" in point for point in orphaned.open_review_points)
 
 
 def test_source_reconciliation_matches_transfer_mirrors_and_quarantines_unmatched_blockpit(

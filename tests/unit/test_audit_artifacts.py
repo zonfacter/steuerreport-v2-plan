@@ -252,6 +252,35 @@ def test_concurrent_no_replace_publication_has_one_complete_winner(tmp_path, mon
     assert list(tmp_path.iterdir()) == [target]
 
 
+@pytest.mark.parametrize("requested", [b"complete", b"modified"])
+def test_temporary_link_cleanup_still_requires_exact_existing_bytes(tmp_path, monkeypatch, requested):
+    target = tmp_path / "report"
+    temporary = tmp_path / ".winning-publication.tmp"
+    write_once(target, b"complete")
+    os.link(target, temporary)
+    before = target.stat()
+    original_read = artifacts.os.read
+
+    def unlink_during_read(descriptor, size):
+        content = original_read(descriptor, size)
+        if temporary.exists():
+            temporary.unlink()
+        return content
+
+    monkeypatch.setattr(artifacts.os, "read", unlink_during_read)
+    if requested == b"complete":
+        write_once(target, requested)
+    else:
+        with pytest.raises(ArtifactIntegrityError, match="^artifact_content_mismatch$"):
+            write_once(target, requested)
+
+    after = target.stat()
+    assert (before.st_nlink, after.st_nlink) == (2, 1)
+    assert after.st_ino == before.st_ino
+    assert target.read_bytes() == b"complete"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 @pytest.mark.parametrize("phase", ["write", "chmod", "file_sync", "link", "directory_sync"])
 def test_publication_fault_is_reported_without_partial_or_repaired_target(tmp_path, monkeypatch, phase):
     target = tmp_path / "report"

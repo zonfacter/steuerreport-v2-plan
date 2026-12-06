@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from steuerreport_v2.contracts.tax_valuation import TaxValuationEntry
+
 
 TaxAuditChangeKind = Literal["added", "removed", "changed"]
 TaxAuditCause = Literal[
@@ -190,9 +192,35 @@ class TaxAuditReproducibility(BaseModel):
     differences: list[str] = Field(default_factory=list)
 
 
+class TaxAuditTaxLineBinding(BaseModel):
+    tax_line_id: str
+    disposal_event_id: str
+    consumed_lot_id: str
+    lot_path: list[str] = Field(default_factory=list)
+    acquisition_event_path: list[str] = Field(default_factory=list)
+    origin_lot_id: str | None = None
+    origin_event_id: str | None = None
+    run_id: str | None = None
+    unresolved_reasons: list[str] = Field(default_factory=list)
+
+
+class TaxAuditEventValuationBinding(BaseModel):
+    status: Literal["recorded_for_event", "not_recorded", "inconsistent_run", "invalid"]
+    entries: list[TaxValuationEntry] = Field(default_factory=list)
+
+
+class TaxAuditDetailBindings(BaseModel):
+    current_tax_run_id: str | None = None
+    current_tax_lines: list[TaxAuditTaxLineBinding] = Field(default_factory=list)
+    current_event_valuations: dict[str, TaxAuditEventValuationBinding] = Field(default_factory=dict)
+    current_missing_lot_tax_line_ids: list[str] = Field(default_factory=list)
+    reference_gaps: list[str] = Field(default_factory=list)
+
+
 class TaxFilingAuditReport(BaseModel):
     schema_version: str = "tax-filing-audit-v3"
     detail_comparison_status: Literal["partial", "not_available"] = "not_available"
+    detail_bindings: TaxAuditDetailBindings | None = None
     current_read_binding: Literal["initialized_read_only_transaction"] = "initialized_read_only_transaction"
     year: int
     report_id: str

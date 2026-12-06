@@ -21,35 +21,42 @@ class ArtifactIntegrityError(ValueError):
     """Artifact I/O or format validation failed; messages contain no source data."""
 
 
-def _read_regular(path, max_bytes, *, dir_fd=None, expected_mode=None):
+def _read_regular(path, max_bytes, *, dir_fd=None, expected_mode=None, retry_link_cleanup=False):
     if type(max_bytes) is not int or max_bytes < 0:
         raise ArtifactIntegrityError("artifact_invalid_limit")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
         descriptor = os.open(path, flags, dir_fd=dir_fd)
         try:
-            before = os.fstat(descriptor)
-            if not stat.S_ISREG(before.st_mode):
-                raise ArtifactIntegrityError("artifact_not_regular")
-            if expected_mode is not None and stat.S_IMODE(before.st_mode) != expected_mode:
-                raise ArtifactIntegrityError("artifact_mode_mismatch")
-            if before.st_size > max_bytes:
-                raise ArtifactIntegrityError("artifact_too_large")
-            chunks = []
-            size = 0
-            while True:
-                chunk = os.read(descriptor, min(65536, max_bytes + 1 - size))
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > max_bytes:
+            for may_retry in (retry_link_cleanup, False):
+                before = os.fstat(descriptor)
+                if not stat.S_ISREG(before.st_mode):
+                    raise ArtifactIntegrityError("artifact_not_regular")
+                if expected_mode is not None and stat.S_IMODE(before.st_mode) != expected_mode:
+                    raise ArtifactIntegrityError("artifact_mode_mismatch")
+                if before.st_size > max_bytes:
                     raise ArtifactIntegrityError("artifact_too_large")
-                chunks.append(chunk)
-            after = os.fstat(descriptor)
-            fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_mode")
-            if size != before.st_size or any(getattr(before, key) != getattr(after, key) for key in fields):
-                raise ArtifactIntegrityError("artifact_changed_during_read")
-            return b"".join(chunks)
+                chunks = []
+                size = 0
+                while True:
+                    chunk = os.read(descriptor, min(65536, max_bytes + 1 - size))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ArtifactIntegrityError("artifact_too_large")
+                    chunks.append(chunk)
+                after = os.fstat(descriptor)
+                fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_mode")
+                if size != before.st_size or any(getattr(before, key) != getattr(after, key) for key in fields):
+                    raise ArtifactIntegrityError("artifact_changed_during_read")
+                if before.st_ctime_ns == after.st_ctime_ns:
+                    return b"".join(chunks)
+                if not (may_retry and before.st_nlink == 2 and after.st_nlink == 1):
+                    raise ArtifactIntegrityError("artifact_changed_during_read")
+                # The winning publisher removed its temporary name. Recheck the
+                # same inode, including its bytes and ctime, once cleanup settles.
+                os.lseek(descriptor, 0, os.SEEK_SET)
         finally:
             os.close(descriptor)
     except ArtifactIntegrityError:
@@ -137,7 +144,9 @@ an identical retry is safe. The caller must handle incomplete multi-file pairs.
                     os.link(temporary, target.name, src_dir_fd=directory, dst_dir_fd=directory,
                             follow_symlinks=False)
                 except FileExistsError:
-                    if _read_regular(target.name, len(content), dir_fd=directory, expected_mode=mode) != content:
+                    existing = _read_regular(target.name, len(content), dir_fd=directory,
+                                             expected_mode=mode, retry_link_cleanup=True)
+                    if existing != content:
                         raise ArtifactIntegrityError("artifact_content_mismatch")
             finally:
                 os.unlink(temporary, dir_fd=directory)

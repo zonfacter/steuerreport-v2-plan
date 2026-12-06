@@ -48,6 +48,8 @@ DOCUMENTS = {
     "docs/audit/2026-11-15/price_admission_readonly_review_original.py",
     "docs/STICHTAG_ZEITBELEGE.md",
     "docs/ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md",
+    "docs/audit/BUCHUNGEN-ALT-DOCKER-OFFLINE.md",
+    "docs/RELEASE_0.2.0rc43.md",
     "docs/RELEASE_0.2.0rc42.md",
     "docs/RELEASE_0.2.0rc41.md",
     "docs/RELEASE_0.2.0rc40.md",

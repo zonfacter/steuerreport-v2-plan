@@ -1,0 +1,68 @@
+# Buchungen aus Alt-V2 und Docker vergleichen
+
+Der Vergleich liest zwei isolierte, freigegebene Datenbankkopien. Er führt
+keine Anwendungsinitialisierung, Schemamigration oder Steuerberechnung aus.
+Dateien mit Schreibprotokoll oder temporären DuckDB-Dateien werden abgewiesen.
+Die Hauptdateien müssen vor und nach den Lesetransaktionen denselben SHA-256
+und dieselbe Dateiidentität besitzen. Die Zuordnung zu einer konkreten
+früheren Laufzeit oder einem Container wird außerhalb des Werkzeugs belegt.
+
+    python -m steuerreport_v2.domain.legacy_booking_comparison \
+      --legacy-db /private-test/legacy.duckdb \
+      --docker-db /private-test/docker.duckdb \
+      --year 2025 \
+      --private-report /private-test/vergleich.json
+
+Die Konsole meldet ausschließlich Zähler und Status. Die optionale private
+JSON enthält die verwendeten Buchungsreferenzen, Werte und Deltas. Sie muss
+neu und außerhalb eines Git-Arbeitsordners angelegt werden. Unter Linux hat
+die Datei den Modus 0600. Sie enthält weder Originalzeilen noch Zugangsdaten.
+
+## Gebundene Zuordnungen
+
+Eine automatisch zugeordnete Buchung braucht auf jeder Seite eindeutig
+denselben Quellanbieter, Kontokontext, Originaldatei-SHA, Zeilenindex,
+Rohobjektinhalt und dieselbe Quellenreferenz. Mehrdeutige oder fehlende
+Zuordnungen bleiben offen. Datum, Menge und Symbol können sich zwischen
+gebundenen Buchungen unterscheiden und erscheinen als Deltas.
+
+Für einen unabhängig belegten gemeinsamen Kopierstand können zusätzlich
+die Optionen --lineage-manifest und --lineage-evidence übergeben werden. Das
+JSON enthält genau die Felder version mit Wert 1, legacy_sha256, docker_sha256
+und evidence_sha256. Die Nachweisdatei beschreibt die geprüfte gemeinsame
+Abstammung beider Kopien, beispielsweise einen dokumentierten Restore mit
+gebundenen Originalen. Das Werkzeug prüft alle drei Dateihashes. Die fachliche
+Bewertung der Abstammung erfolgt außerhalb des Werkzeugs. Auf dieser Basis
+koppelt es identische Canonical-IDs nur zusammen mit derselben Raw-ID,
+Import-Batch-ID, Quelle, Zeilennummer und demselben Raw-Inhalt.
+
+Ein natives V1-SQLite-Archiv kann mit --legacy-db und --legacy-job als
+Vergleichsseite verwendet werden. Die Job-ID ist ausdrücklich zu wählen.
+Jobstatus, Regeln, Berichtsjahr und Anzahl der Ergebniszeilen müssen mit dem
+gespeicherten Job-Ergebnis übereinstimmen. In den Vergleich gehen nur
+Steuerzeilen dieses Jobs für private Veräußerungen mit privatem Lot ein.
+Andere Zeilen desselben Jobs erscheinen als Zähler außerhalb des Vergleichs.
+Der betrachtete V1-Datenstand speichert keine einzelnen FIFO-Lots.
+
+Für den vorhandenen Solana-V1-Import nutzt die Zuordnung ausschließlich die
+mitkopierte V1-Ereignis-ID und Zeilennummer zusammen mit demselben Inhalt
+der Originalzeile. SQLite-Import-Fingerprints werden nicht mit den
+Originaldatei-SHAs aus DuckDB gleichgesetzt.
+
+## Vergleichsgrenzen
+
+Das Berichtsjahr filtert Steuerzeilen nach Europe/Berlin. Ereignisse und
+FIFO-Lots aller Jahre bleiben sichtbar, sodass die Anschaffung eines
+Teilverkaufs im Vorjahr nachvollziehbar bleibt. Steuerzeilen werden über die
+gebundenen Verkaufs- und Anschaffungsereignisse je Asset gruppiert. Die
+einzelnen Lot-Fragmente bleiben erhalten. Technisch erzeugte Lot-IDs werden
+zur Auflösung ihrer Erwerbsbezüge genutzt. Mengen, Anschaffungskosten, Erlöse
+und Gewinne werden getrennt und exakt als Dezimalzahlen abgeglichen.
+Fehlende Kostenwerte und fehlende Lotbezüge erscheinen separat. Die
+Summenprüfung umfasst auch Zeilen mit einseitig fehlender Zuordnung.
+
+Der Bericht vergleicht gespeicherte Buchungen und FIFO-Ergebnisse. Er
+bestätigt weder dieselben Methoden noch eine vollständige Datenmigration.
+Externe Abgabepakete, Anbieterkursoriginale, Einkunftsgruppen und Derivate
+liegen außerhalb dieses ersten Vergleichsumfangs. Archivierte und laufende
+Abgabestände werden durch den Vergleich nicht verändert oder freigegeben.
