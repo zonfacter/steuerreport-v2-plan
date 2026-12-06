@@ -1,5 +1,6 @@
 import sqlite3
 import hashlib
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -817,6 +818,69 @@ def test_v1_fx_cache_preview_separates_cache_claims_from_computable_candidates(t
     assert row.price_date.isoformat() == "2024-06-29"
     assert row.price_eur == Decimal("90") and row.source_rate_date == "2024-06-25"
     assert path.read_bytes() == before and not store.list_price_points()
+
+
+def test_v1_fx_cache_preview_binds_committed_wal_and_v2_requirements(tmp_path):
+    store = DuckDbStore(tmp_path / "v2.duckdb")
+    timestamp = datetime(2024, 6, 25, 12, tzinfo=timezone.utc)
+    reward = CanonicalEventCreate(
+        source="synthetic", source_ref="btc-reward", event_type="reward", asset="BTC",
+        quantity=Decimal("1"), event_time=timestamp,
+    )
+    store.add_canonical_event(reward)
+    client = TestClient(create_app(store))
+    source = tmp_path / "with wal.sqlite"
+    wal = source.with_name(source.name + "-wal")
+    preview_endpoint = "/api/v1/prices/import/v1-fx-cache/preview"
+    payload = {"db_path": str(source)}
+
+    with closing(sqlite3.connect(source)) as con:
+        assert con.execute("pragma journal_mode=wal").fetchone() == ("wal",)
+        con.execute("create table fx_cache (rate_date text, base_ccy text, quote_ccy text, rate text, source text, source_rate_date text)")
+        con.execute("insert into fx_cache values ('2024-06-25', 'BTC', 'USD', '100', 'coingecko_history:bitcoin', '2024-06-25')")
+        con.execute("insert into fx_cache values ('2024-06-25', 'USD', 'EUR', '0.9', 'ecb', '2024-06-25')")
+        con.commit()
+        original_db, original_wal = source.read_bytes(), wal.read_bytes()
+
+        first_response = client.post(preview_endpoint, json=payload)
+        assert first_response.status_code == 200
+        first = first_response.json()["data"]
+        assert Decimal(first["importable"][0]["price_eur"]) == Decimal("90")
+        assert first["binding"]["version"] == 1 and first["source_issue"] is None
+        assert client.post(preview_endpoint, json=payload).json()["data"]["binding"] == first["binding"]
+        assert (source.read_bytes(), wal.read_bytes()) == (original_db, original_wal)
+
+        con.execute("update fx_cache set rate='110' where base_ccy='BTC'")
+        uncommitted = client.post(preview_endpoint, json=payload).json()["data"]
+        assert uncommitted["binding"] == first["binding"]
+        con.commit()
+        assert source.read_bytes() == original_db and wal.read_bytes() != original_wal
+        second = client.post(preview_endpoint, json=payload).json()["data"]
+        assert Decimal(second["importable"][0]["price_eur"]) == Decimal("99")
+        assert second["binding"]["sqlite_snapshot_sha256"] != first["binding"]["sqlite_snapshot_sha256"]
+        assert second["binding"]["requirements_sha256"] == first["binding"]["requirements_sha256"]
+        assert second["binding"]["provider_mapping_sha256"] == first["binding"]["provider_mapping_sha256"]
+
+        store.add_canonical_event(reward.model_copy(update={"asset": "ETH", "source_ref": "eth-reward"}))
+        third = client.post(preview_endpoint, json=payload).json()["data"]
+        assert third["binding"]["sqlite_snapshot_sha256"] == second["binding"]["sqlite_snapshot_sha256"]
+        assert third["binding"]["requirements_sha256"] != second["binding"]["requirements_sha256"]
+        assert third["requirements_count"] == 2
+        assert client.post("/api/v1/prices/import/v1-fx-cache", json=payload).status_code == 409
+
+    assert not store.list_price_points()
+
+
+def test_v1_fx_cache_preview_marks_failed_snapshot_without_candidates(tmp_path):
+    store = DuckDbStore(tmp_path / "v2.duckdb")
+    source = tmp_path / "invalid.sqlite"
+    source.write_bytes(b"not a SQLite database")
+
+    preview = V1FxCacheImporter(store).preview(str(source))
+
+    assert preview.binding is None and preview.source_issue == "v1_db_snapshot_unavailable"
+    assert preview.importable == [] and preview.import_allowed is False
+    assert source.read_bytes() == b"not a SQLite database"
 
 
 def test_v1_fx_cache_legacy_calculation_preserves_fx_source_metadata(tmp_path):

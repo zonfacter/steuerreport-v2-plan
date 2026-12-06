@@ -59,6 +59,7 @@ ENDPOINT_TEMPLATES = (
     "gain-evidence-acquisition-event-deltas",
     "gain-evidence-price-deltas",
 )
+REFERENCE_DETAIL_EXPORTS = ("tax-lines.csv", "tax-income-guide.csv", "derivative-lines.csv")
 BERLIN = ZoneInfo("Europe/Berlin")
 MAX_AUDIT_ARTIFACT_BYTES = 64 * 1024 * 1024
 PRIMARY_SOURCE_NAMES = frozenset(
@@ -122,11 +123,8 @@ class TaxFilingAuditService:
         reference_rewards: list[dict[str, Any]] = []
         reference_derivatives: list[dict[str, Any]] = []
         reference_files: list[dict[str, Any]] = []
+        reference_detail_exports = 0
         open_points: list[str] = []
-        open_points.append(
-            "Der Detailvergleich ist partiell: archivierte CSVs ersetzen keinen vollstaendigen "
-            "gebundenen Ereignis-/Ursprungslot-/Preisbelegvergleich."
-        )
         if baseline is not None:
             if baseline.integrity_status != "verified":
                 open_points.append(
@@ -148,12 +146,14 @@ class TaxFilingAuditService:
                         dict(item)
                         for item in reference_package["manifest"].get("files", [])
                     ]
-                    for suffix in ("tax-lines.csv", "tax-income-guide.csv", "derivative-lines.csv"):
+                    for suffix in REFERENCE_DETAIL_EXPORTS:
                         if self._member(reference_package["members"], suffix) is None:
                             open_points.append(
                                 f"Referenzexport {suffix} fehlt; eine leere Positionsliste "
                                 "beweist hier keine vollstaendige Detailabdeckung."
                             )
+                        else:
+                            reference_detail_exports += 1
                 except (OSError, KeyError, ValueError, ArithmeticError, csv.Error, zipfile.BadZipFile) as exc:
                     raise TaxFilingAuditError(
                         "Referenzdetails sind nicht vollstaendig lesbar; kein Auditvergleich "
@@ -161,6 +161,16 @@ class TaxFilingAuditService:
                     ) from exc
         else:
             open_points.append("Kein unveraenderlicher Referenzstand fuer das Steuerjahr vorhanden.")
+        if reference_detail_exports:
+            open_points.append(
+                "Der Detailvergleich ist partiell: archivierte CSVs ersetzen keinen vollstaendigen "
+                "gebundenen Ereignis-/Ursprungslot-/Preisbelegvergleich."
+            )
+        elif reference_package is not None:
+            open_points.append(
+                "Der Referenzstand ist nur fuer Jahressummen belegt. Aus der Ueberleitung "
+                "lassen sich keine einzelnen hinzugekommenen, entfallenen oder gleichen Positionen ableiten."
+            )
         if reference_tax_lines and all(item.get("lot_id") is None for item in reference_tax_lines):
             open_points.append(
                 "Das historische Tax-Line-Exportformat enthaelt keine FIFO-Lot-ID; die aktuelle Lot-Zuordnung ist deshalb separat reviewpflichtig."
@@ -175,7 +185,7 @@ class TaxFilingAuditService:
             open_points.extend(source_reconciliation.open_review_points)
 
         current_tax_lines = self._current_tax_lines(year, source_evidence)
-        detail_bindings = self._detail_bindings(year, current_tax_lines, reference_package is not None)
+        detail_bindings = self._detail_bindings(year, current_tax_lines, reference_detail_exports > 0)
         if detail_bindings.current_missing_lot_tax_line_ids:
             open_points.append(
                 "Mindestens eine aktuelle Steuerzeile hat kein verbrauchtes Lot und fehlt im Positionsvergleich."
@@ -321,12 +331,15 @@ class TaxFilingAuditService:
                 and baseline.manifest_sha256 == current_manifest_sha
             )
             tax_line_count_identical = tax_count_reference == len(current_tax_lines)
-            delta_list_identical = not deltas
+            all_reference_exports = reference_detail_exports == len(REFERENCE_DETAIL_EXPORTS)
+            delta_list_identical = all_reference_exports and not deltas
             if not snapshot_hashes_identical:
                 reproducibility_differences.append("snapshot_formats_not_comparable")
             if not tax_line_count_identical:
                 reproducibility_differences.append("tax_line_count")
-            if not delta_list_identical:
+            if not all_reference_exports:
+                reproducibility_differences.append("reference_detail_coverage")
+            if deltas:
                 reproducibility_differences.append("delta_list")
             if baseline.method_version != METHOD_VERSION:
                 reproducibility_differences.append("method_version")
@@ -381,7 +394,7 @@ class TaxFilingAuditService:
         )
         report = TaxFilingAuditReport(
             year=year,
-            detail_comparison_status="partial" if reference_package else "not_available",
+            detail_comparison_status="partial" if reference_detail_exports else "not_available",
             detail_bindings=detail_bindings,
             report_id="pending",
             generated_at_utc=queried_at.isoformat(),
