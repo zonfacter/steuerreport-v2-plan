@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Die Portfolio-Uebersicht zeigt gespeicherten Wert, Kursdeckung und Kursalter
+  getrennt. Zukuenftige Kurszeitpunkte loesen einen Pruefhinweis aus.
+- Die V1-FX-Cache-Vorschau kennzeichnet unbelegte Anbieter-IDs und Quelltage
+  als Prueffaelle.
+
 - Docker-Restores bewahren die konfigurierte HTTP-Host-Freigabeliste im
   privaten Backup-Manifest und melden die kanonische Image-ID.
 - Historische Kursvorschauen unterscheiden einzelne Anbieterabrufe mit

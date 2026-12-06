@@ -1609,6 +1609,12 @@ Antwort traegt immer `status=warning`, `candidate_only=true`,
 `import_allowed=false` sowie einen Blockierungsgrund. V1 speichert Asset/USD
 und USD/EUR getrennt; die Vorschau ersetzt weder einen gebundenen Snapshot noch
 die Pruefung von Kurszeit, Asset-Identitaet und Originalbelegen.
+Asset/USD-Zeilen mit fehlender oder widerspruechlicher Anbieterkennung oder
+einem fehlenden, ungueltigen oder abweichenden Quelltag stehen in `missing`
+mit `status=review_only` und begruendeten Identitaets- bzw. Tagesfeldern.
+Die Anbieterkennung im Cache wird gegen die hinterlegte CoinGecko-ID oder den
+Yahoo-Ticker des Assets abgeglichen. Der Abgleich belegt keine Originalantwort
+und keinen intrataeglichen Kurszeitpunkt. Der USD/EUR-Quelltag bleibt separat.
 Nach Storeinitialisierung erfolgen keine Finanzdaten-Schreibvorgaenge; ein
 kalter Store kann beim ersten Zugriff jedoch Schema anlegen oder migrieren.
 

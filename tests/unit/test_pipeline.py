@@ -702,10 +702,10 @@ def test_v1_fx_cache_preview_is_candidate_only_and_import_is_blocked(tmp_path, m
     store.add_canonical_event(
         CanonicalEventCreate(
             source="manual-test",
-            source_ref="mobile-reward",
+            source_ref="synthetic-btc-reward",
             event_time=datetime(2024, 1, 1, 12, tzinfo=timezone.utc),
             event_type="reward",
-            asset="MOBILE",
+            asset="BTC",
             quantity=Decimal("100"),
         )
     )
@@ -728,7 +728,7 @@ def test_v1_fx_cache_preview_is_candidate_only_and_import_is_blocked(tmp_path, m
         )
         con.execute(
             "insert into fx_cache values (?, ?, ?, ?, ?, ?, ?)",
-            ("2024-01-01", "MOBILE", "USD", "0.002", "yahoo_finance_history:UNRELATED-USD", "2024-01-02", "now"),
+            ("2024-01-01", "BTC", "USD", "0.002", "yahoo_finance_history:UNRELATED-USD", "2024-01-02", "now"),
         )
         con.execute(
             "insert into fx_cache values (?, ?, ?, ?, ?, ?, ?)",
@@ -752,10 +752,16 @@ def test_v1_fx_cache_preview_is_candidate_only_and_import_is_blocked(tmp_path, m
     assert preview_response.status_code == 200
     preview = preview_response.json()
     assert preview["status"] == "warning"
-    assert preview["data"]["importable_count"] == 1
+    assert preview["data"]["importable_count"] == 0 and preview["data"]["importable"] == []
     assert preview["data"]["candidate_only"] is True and preview["data"]["import_allowed"] is False
     assert preview["data"]["block_code"] == preview["warnings"][0]["code"] == "v1_fx_cache_import_blocked_unverified"
-    assert preview["data"]["importable"][0]["asset_source"] == "yahoo_finance_history:UNRELATED-USD"
+    rejected, = preview["data"]["missing"]
+    assert rejected == {
+        "asset": "BTC", "price_date": "2024-01-01", "status": "review_only",
+        "reason": "asset_source_day_future", "identity_reason": "asset_provider_id_mismatch",
+        "source_day_reason": "asset_source_day_future",
+        "asset_source": "yahoo_finance_history:UNRELATED-USD", "asset_source_rate_date": "2024-01-02",
+    }
     missing_preview = client.post("/api/v1/prices/import/v1-fx-cache/preview", json={"db_path": str(tmp_path / "missing.db")}).json()
     assert missing_preview["status"] == "warning" and missing_preview["data"]["candidate_only"] is True
     assert missing_preview["data"]["import_allowed"] is False
@@ -777,6 +783,40 @@ def test_v1_fx_cache_preview_is_candidate_only_and_import_is_blocked(tmp_path, m
     assert snapshot() == before
     assert hashlib.sha256(v1_db.read_bytes()).hexdigest() == source_hash
     assert not (tmp_path / "missing.db").exists()
+
+
+def test_v1_fx_cache_preview_separates_cache_claims_from_computable_candidates(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    cases = [
+        ("2024-06-26", "coingecko_history", "2024-06-26", "asset_provider_id_missing"),
+        ("2024-06-27", "yahoo_finance_history:ETH-USD", "2024-06-27", "asset_provider_id_mismatch"),
+        ("2024-06-28", "yahoo_finance_history:BTC-USD", "2024-06-29", "asset_source_day_future"),
+        ("2024-06-29", "yahoo_finance_history:BTC-USD", "2024-06-29", None),
+        ("2024-06-30", "coingecko_history:bitcoin", "20240630", "asset_source_day_invalid"),
+        ("2024-07-01", "coingecko_history:bitcoin", None, "asset_source_day_missing"),
+    ]
+    store.add_canonical_events([CanonicalEventCreate(
+        source="synthetic", source_ref=day, event_type="reward", asset="BTC", quantity=Decimal("1"),
+        event_time=datetime.fromisoformat(day + "T12:00:00+00:00"),
+    ) for day, _, _, _ in cases])
+    path = tmp_path / "synthetic #1.sqlite"
+    with sqlite3.connect(path) as con:
+        con.execute("create table fx_cache (rate_date text, base_ccy text, quote_ccy text, rate text, source text, source_rate_date text)")
+        con.executemany("insert into fx_cache values (?, 'BTC', 'USD', '100', ?, ?)",
+                        [(day, source, source_day) for day, source, source_day, _ in cases])
+        con.execute("insert into fx_cache values ('2024-06-25', 'USD', 'EUR', '0.9', 'ecb', '2024-06-25')")
+    before = path.read_bytes()
+    preview = V1FxCacheImporter(store).preview(str(path))
+    assert preview.requirements_count == len(cases)
+    assert {row["price_date"]: row["reason"] for row in preview.missing} == {
+        day: expected for day, _, _, expected in cases if expected
+    }
+    assert all(row["status"] == "review_only" for row in preview.missing)
+    assert preview.importable_count == 1 and preview.import_allowed is False
+    row, = preview.importable
+    assert row.price_date.isoformat() == "2024-06-29"
+    assert row.price_eur == Decimal("90") and row.source_rate_date == "2024-06-25"
+    assert path.read_bytes() == before and not store.list_price_points()
 
 
 def test_v1_fx_cache_legacy_calculation_preserves_fx_source_metadata(tmp_path):
