@@ -8,6 +8,7 @@
   Er stimmt Detailbeträge ab und weist fehlende Bezüge und ungeklärte Deltas aus.
 - Der Abgabeaudit bindet Steuerzeilen und FIFO-Ursprungslose an den Steuerlauf.
   Preis- und FX-Belege werden auf Ereignisebene ausgewiesen.
+- Gleichzeitig erzeugte identische Audit-Dateien können dieselben verifizierten Bytes verwenden.
 - Die Portfolio-Uebersicht zeigt gespeicherten Wert, Kursdeckung und Kursalter
   getrennt. Zukuenftige Kurszeitpunkte loesen einen Pruefhinweis aus.
 - Die V1-FX-Cache-Vorschau kennzeichnet unbelegte Anbieter-IDs und Quelltage
