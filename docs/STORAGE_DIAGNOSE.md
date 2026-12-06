@@ -35,3 +35,36 @@ Der Befehl ruft weder `docker system prune` noch `docker rm` auf, listet keine e
 Vor Backup, Restore, Pull oder Migration sollte der Betreiber den relevanten lokalen Mount explizit mit `--path` beziehungsweise `--docker-data-path` messen. Fuer eine Entfernung ist eine separate, manuelle Pruefung von Identitaet, Nutzung, Sicherung und Rollback-Abhaengigkeit erforderlich. Dieses Werkzeug markiert nichts als sicher loeschbar.
 
 Auch der Status `complete` bedeutet nur, dass alle angefragten Messungen Antworten lieferten. Er ist keine Speicherfreigabe: Der angegebene Docker-Datenpfad wird nicht gegen die Daemon-Konfiguration verifiziert, Quotas bleiben unbekannt.
+
+## Eigene synthetische Pytest-Läufe
+
+Der Testrunner legt pro Aufruf ein neues Verzeichnis mit zufälliger Kennung an.
+Er setzt den Pytest-Temporärpfad, den Cache und die temporären
+Anwendungspfade auf die Laufzeit des neuen Testlaufs. Er hält das unveränderte
+JUnit-Original einschließlich SHA-256 getrennt von den temporären Datenbanken.
+Der Kindprozess bekommt das Fixture-Profil sowie eigene Import- und
+Konfigurationsordner. Die Umgebung enthält nur eine kleine Liste an
+System- und Python-Einstellungen. Installationsvariablen, Anbieterschlüssel
+und `PYTEST_ADDOPTS` aus der laufenden Shell werden nicht übernommen.
+Die beiden Aufrufe sind ein optionaler Einstieg für eigene Testläufe. Die
+bestehenden CI-, Referenz- und Browser-Läufe behalten ihre Startbefehle.
+
+```sh
+python scripts/test_run_storage_v2.py run --root var/test-runs -- tests/unit/test_storage_inventory_v2.py -q
+python scripts/test_run_storage_v2.py dry-run --root var/test-runs
+```
+
+Der Dry-Run unterscheidet erfolgreiche, fehlgeschlagene, unterbrochene und
+unvollständige Läufe. Fremde Einträge im Elternordner erscheinen nur als Anzahl.
+Die Ausgabe zeigt pro Kandidat eine Kennung, den Zweck und die logische Größe.
+Im erzeugten `test-run.json` lassen sich die Kennungen anhand der relativen Pfade
+zuordnen. Das lokale Manifest gehört zum Testarbeitsstand.
+
+Kandidaten sind beim Abschluss protokollierte DuckDB-Testdateien sowie
+`calculation.prepared` mit DuckDB-Kopf. Seitdem geänderte oder nachträglich
+erzeugte Dateien, Verknüpfungen und Pfade für Backups, Rollback, Originale oder
+Audit bleiben außen vor. Fehlendes oder geändertes JUnit hält den ganzen Lauf
+von der Kandidatenliste fern. Die Ausgabe schätzt keine tatsächlich freigebbare
+Kapazität. Der Befehl entfernt keine Dateien, berührt keine Docker-Ressourcen
+und bereinigt keine älteren Testläufe. Tests mit fest einprogrammierten
+absoluten Pfaden können weiterhin außerhalb der Testlaufzeit schreiben.
