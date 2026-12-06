@@ -1894,15 +1894,21 @@ class DuckDbStore:
     def add_canonical_events(
         self,
         payloads: list[CanonicalEventCreate],
+        *,
+        derived_fee_indices: frozenset[int] = frozenset(),
     ) -> list[CanonicalEvent]:
         if not payloads:
             return []
         identity_occurrences: dict[str, int] = {}
+        derived_fee_event_ids = []
         rows = []
-        for payload in payloads:
+        for index, payload in enumerate(payloads):
             event_id = str(uuid4())
             if payload.raw_object_id:
-                identity = self._canonical_event_identity(payload)
+                base = payload
+                if index in derived_fee_indices:
+                    base = payload.model_copy(update={"fee_asset": None, "fee_quantity": None})
+                identity = self._canonical_event_identity(base)
                 occurrence = identity_occurrences.get(identity, 0)
                 identity_occurrences[identity] = occurrence + 1
                 event_id = str(
@@ -1911,6 +1917,8 @@ class DuckDbStore:
                         f"steuerreport-v2:canonical-event:v1:{identity}:{occurrence}",
                     )
                 )
+                if index in derived_fee_indices:
+                    derived_fee_event_ids.append(event_id)
             rows.append(
                 (
                 event_id,
@@ -1932,6 +1940,22 @@ class DuckDbStore:
                 )
             )
         with self.connect() as con:
+            if derived_fee_event_ids:
+                # Preserve the approved replay baseline for a correction that
+                # already existed when a source-derived fee was introduced.
+                prior_fees = {
+                    event_id: (fee_asset, fee_quantity)
+                    for event_id, fee_asset, fee_quantity in con.execute(
+                        """select target_id, json_extract_string(original_json, '$.fee_asset'),
+                                  json_extract_string(original_json, '$.fee_quantity')
+                           from ai_correction_overrides where kind='event' and original_json<>corrected_json
+                             and target_id in (select unnest(?))""", [derived_fee_event_ids],
+                    ).fetchall()
+                }
+                rows = [
+                    (*row[:9], *prior_fees[row[0]], *row[11:]) if row[0] in prior_fees else row
+                    for row in rows
+                ]
             frame = pd.DataFrame(
                 rows,
                 columns=[
