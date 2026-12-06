@@ -1,12 +1,15 @@
+import base64
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
+from io import BytesIO
 import json
 import os
 from shutil import copy2
 import sqlite3
 
 import pytest
+from openpyxl import Workbook
 
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
@@ -19,6 +22,9 @@ from steuerreport_v2.domain.legacy_booking_comparison import (
     main,
 )
 from steuerreport_v2.domain.tax import TaxService
+from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
+from steuerreport_v2.importers.file_raw_importer import FileRawImporter
+from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 
 
 def _sha(path):
@@ -52,6 +58,54 @@ def _lineage(legacy, docker, manifest, evidence):
         "version": 1, "legacy_sha256": _sha(legacy), "docker_sha256": _sha(docker), "evidence_sha256": _sha(evidence),
     }), encoding="utf-8")
     return {"lineage_manifest": manifest, "lineage_evidence": evidence}
+
+
+def test_normal_csv_and_unprefixed_legacy_sha_share_the_same_original_identity(tmp_path):
+    raw = "UTC Time,Operation,Coin,Change,Account,ID\n2025-01-02T12:00:00Z,Deposit,SYNTH,10,synthetic,original-1\n"
+    legacy = DuckDbStore(tmp_path / "legacy.duckdb")
+    docker = DuckDbStore(tmp_path / "docker.duckdb")
+    for store in (legacy, docker):
+        batch = CsvRawImporter(store).import_text("binance", "synthetic_utc.csv", raw)
+        assert batch.file_hash == "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
+        event, = RawNormalizer(store).normalize_batch(batch.batch_id)
+        assert event.source_ref == "original-1"
+
+    assert compare_bookings(legacy.path, docker.path)["summary"]["matched_events"] == 1
+    with legacy.connect() as con:
+        con.execute("update raw_import_batches set file_hash = ?", [batch.file_hash.removeprefix("sha256:")])
+    report = compare_bookings(legacy.path, docker.path)
+    assert report["summary"]["bindings"] == {"identical_raw_file_row_and_reference": 1}
+    matched, = report["matched_booking_details"]
+    assert matched["common_original_reference"][2] == batch.file_hash.removeprefix("sha256:")
+    assert matched["changes"] == {}
+
+
+def test_normal_xlsx_import_preserves_sheet_identity_with_identical_rows(tmp_path):
+    workbook = Workbook()
+    workbook.active.title = "Shared"
+    workbook.create_sheet("Separate")
+    for sheet in workbook.worksheets:
+        sheet.append(["UTC Time", "Operation", "Coin", "Change", "Account", "ID"])
+        sheet.append(["2025-01-02T12:00:00Z", "Deposit", "SYNTH", "10", "synthetic", "original-1"])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    content = base64.b64encode(buffer.getvalue()).decode("ascii")
+    legacy = DuckDbStore(tmp_path / "legacy.duckdb")
+    docker = DuckDbStore(tmp_path / "docker.duckdb")
+    for store, sheets in ((legacy, ("Shared",)), (docker, ("Shared", "Separate"))):
+        importer = FileRawImporter(CsvRawImporter(store))
+        for sheet in sheets:
+            batch = importer.import_base64("binance", "synthetic.xlsx", content, sheet_name=sheet)
+            assert batch.file_hash.endswith("#sheet=" + sheet)
+            event, = RawNormalizer(store).normalize_batch(batch.batch_id)
+            assert event.source_ref == "original-1"
+
+    report = compare_bookings(legacy.path, docker.path)
+    assert report["summary"]["matched_events"] == 1
+    assert report["summary"]["unresolved"] == {"legacy": {}, "docker": {"no_exact_counterpart": 1}}
+    matched, = report["matched_booking_details"]
+    assert matched["common_original_reference"][2].endswith("#sheet=Shared")
 
 
 def test_offline_booking_comparison_explains_cross_year_fifo_and_separate_eur_deltas(tmp_path, capsys):

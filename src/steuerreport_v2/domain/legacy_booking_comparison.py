@@ -110,6 +110,16 @@ def _v1_copy_key(event_id, row_index, payload):
     return None
 
 
+def _original_file_identity(file_hash):
+    if not isinstance(file_hash, str):
+        return None
+    digest, separator, sheet = file_hash.partition("#sheet=")
+    digest = digest.removeprefix("sha256:")
+    if not _SHA.fullmatch(digest) or (separator and not sheet):
+        return None
+    return digest + separator + sheet
+
+
 def _read_events(con):
     query = """select e.*, r.batch_id as original_batch_id, r.row_number as original_row_number,
         r.payload_json as original_payload_json, b.source as original_source, b.file_hash as original_file_sha
@@ -126,9 +136,9 @@ def _read_events(con):
             payload_sha = hashlib.sha256(payload.encode()).hexdigest()
             raw_key = (row["raw_object_id"], row["original_batch_id"], source, row_number, payload_sha)
             file_sha = row["original_file_sha"]
-            if (isinstance(file_sha, str) and _SHA.fullmatch(file_sha)
-                    and row["source"] == source and row["source_ref"] and row["account"]):
-                original_key = (source, row["account"], file_sha, row_number, payload_sha, row["source_ref"])
+            file_identity = _original_file_identity(file_sha)
+            if file_identity and row["source"] == source and row["source_ref"] and row["account"]:
+                original_key = (source, row["account"], file_identity, row_number, payload_sha, row["source_ref"])
             if source == row["source"] == "solana_rpc" and isinstance(file_sha, str) and file_sha.startswith("v1-sqlite:"):
                 copied = _raw_object(payload)
                 v1_key = _v1_copy_key(copied.get("v1_unique_event_id"), copied.get("v1_row_index"), copied)
