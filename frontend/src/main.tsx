@@ -15,6 +15,7 @@ import { FileImportWizard } from "./FileImportWizard";
 import { AiWorkspace } from "./AiWorkspace";
 import { HELP_TOPICS, HelpCenter, HelpTip, WorkflowNavigation } from "./Help";
 import { DashboardWorkspace } from "./workspace/DashboardWorkspace";
+import { dashboardPriceLabels, portfolioStoredPriceSummary, type DashboardAsset, type PortfolioPriceCoverage } from "./workspace/dashboard-valuation";
 import { EnvironmentNotice } from "./workspace/EnvironmentNotice";
 import { SourceWorkspace } from "./workspace/SourceWorkspace";
 import { ActivityWorkspace } from "./workspace/Transactions";
@@ -897,10 +898,10 @@ type Snapshot = {
   };
   portfolio?: {
     total_value_eur: string;
-    valuation_coverage_status?: "complete" | "partial" | "empty";
+    valuation_coverage_status?: PortfolioPriceCoverage;
     missing_price_assets: string[];
     positions: Array<Record<string, unknown>>;
-    asset_summary: Array<Record<string, unknown>>;
+    asset_summary: Array<Record<string, unknown> & DashboardAsset>;
     account_summary: Array<Record<string, unknown>>;
     excluded_account_summary: Array<Record<string, unknown>>;
     excluded_value_eur: string;
@@ -931,7 +932,7 @@ type Snapshot = {
     total_value_eur: string;
     missing_price_assets: string[];
     positions: Array<Record<string, unknown>>;
-    asset_summary: Array<Record<string, unknown>>;
+    asset_summary: Array<Record<string, unknown> & DashboardAsset>;
     account_summary: Array<Record<string, unknown>>;
     excluded_account_summary: Array<Record<string, unknown>>;
     excluded_value_eur: string;
@@ -6188,7 +6189,6 @@ function Content({
           sources={snapshot.portfolioSources}
           holdingPeriods={snapshot.taxHoldingPeriods}
           lossPlanner={snapshot.taxLossRealizationPlanner}
-          priceCoverage={snapshot.priceCoverage}
           onViewModeChange={onPortfolioViewModeChange}
         />
         <div className="taxViewSwitch" role="tablist" aria-label="Portfolio Ansicht">
@@ -9095,39 +9095,36 @@ function PortfolioDecisionPanel({
   sources,
   holdingPeriods,
   lossPlanner,
-  priceCoverage,
   onViewModeChange
 }: {
   portfolio: Snapshot["portfolio"];
   sources: Snapshot["portfolioSources"];
   holdingPeriods: Snapshot["taxHoldingPeriods"];
   lossPlanner: Snapshot["taxLossRealizationPlanner"];
-  priceCoverage: Snapshot["priceCoverage"];
   onViewModeChange: (mode: PortfolioViewMode) => void;
 }) {
-  const missingPrices = portfolio?.missing_price_assets ?? [];
-  const portfolioReady = Boolean(portfolio);
-  const priceCoveragePct = (priceCoverage?.missing_count ?? missingPrices.length) === 0 ? "100" : "0";
-  const tone = !portfolioReady ? "loading" : missingPrices.length > 0 ? "warning" : "ok";
-  const latestPriceAt = (portfolio?.asset_summary ?? [])
-    .map((row) => String(row.priced_at_latest ?? ""))
-    .filter(Boolean)
-    .sort()
-    .at(-1);
+  const prices = portfolio && portfolioStoredPriceSummary(
+    portfolio.asset_summary ?? [], portfolio.missing_price_assets ?? [], portfolio.valuation_coverage_status,
+  );
+  const futureTimestamp = prices?.counts.has("future");
+  const tone = !prices || prices.coverage === "empty" ? "loading" : prices.coverage === "partial" || futureTimestamp ? "warning" : "ok";
+  const coverageLabel = !prices ? "Wird geladen" : prices.coverage === "empty" ? "Keine Preisdeckung ausgewiesen"
+    : prices.coverage === "partial" ? "Bewertung ist unvollständig" : "Preiszeilen für alle Positionen vorhanden";
+  const savedValue = !portfolio ? "Portfolio wird geladen" : futureTimestamp ? "Bewertung zur Prüfung"
+    : prices?.coverage === "empty" ? "Kein bewerteter Bestand ausgewiesen" : exactMoney(portfolio.total_value_eur);
   const topSource = (sources?.groups ?? [])[0];
   return (
     <Stack>
       <section className={`portfolioDecision ${tone}`}>
         <div className="portfolioDecisionMain">
-          <span className="heroKicker">Portfolio-Uebersicht</span>
-          <h2>{portfolioReady ? `${formatCurrency(portfolio?.total_value_eur)} EUR` : "Portfolio wird geladen"}</h2>
-          <p>
-            Aktueller Bestand mit Preisdeckung, Quellenverteilung und Haltefrist-Ausblick. Detailabgleich und Preisdiagnosen liegen in den Tabs.
-          </p>
+          <span className="heroKicker">Gespeicherte Portfolio-Bewertung</span>
+          <h2>{savedValue}</h2>
           <div className="taxFilingTargets">
-            <span className={`statusPill ${tone}`}>{!portfolioReady ? "wird geladen" : missingPrices.length === 0 ? "Preise vollstaendig" : "Preise pruefen"}</span>
-            <span>Preisstand {portfolioReady ? latestPriceAt ? formatDateTime(latestPriceAt) : "nicht belegt" : "wird geladen"}</span>
-            <span>Top-Quelle {portfolioReady ? topSource ? String(topSource.source_group) : "nicht vorhanden" : "wird geladen"}</span>
+            <span className={`statusPill ${tone}`}>{coverageLabel}</span>
+            {Array.from(prices?.counts ?? []).map(([state, count]) => (
+              <span key={state}>{dashboardPriceLabels[state]} · {count} {count === 1 ? "Asset" : "Assets"}</span>
+            ))}
+            {topSource && <span>Größte Quelle · {String(topSource.source_group)}</span>}
           </div>
         </div>
         <div className="portfolioDecisionActions">
@@ -9145,10 +9142,9 @@ function PortfolioDecisionPanel({
           </button>
         </div>
         <div className="taxFilingDecisionMetrics">
-          <Metric title="Preisdeckung" value={portfolioReady && priceCoverage ? formatPercent(priceCoveragePct) : "Wird geladen"} />
           <Metric title="Jetzt steuerfrei" value={holdingPeriods ? `${formatCurrency(holdingPeriods.tax_free_now_value_eur)} EUR` : "Wird geladen"} />
           <Metric title="30 Tage" value={holdingPeriods ? `${formatCurrency(holdingPeriods.next_30_days_value_eur)} EUR` : "Wird geladen"} />
-          <Metric title="Technische Belegkonten" value={portfolioReady ? String(portfolio?.excluded_account_summary?.length ?? 0) : "Wird geladen"} />
+          <Metric title="Technische Belegkonten" value={portfolio ? String(portfolio.excluded_account_summary?.length ?? 0) : "Wird geladen"} />
         </div>
       </section>
       <PortfolioHoldingDecisionPanel

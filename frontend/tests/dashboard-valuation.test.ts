@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   dashboardHistoryPath, dashboardHistoryPoints, dashboardHistoryWindow,
-  dashboardPriceState, dashboardValuationState, type DashboardAsset
+  dashboardPriceState, dashboardValuationState, portfolioStoredPriceSummary, type DashboardAsset
 } from "../src/workspace/dashboard-valuation";
 import { parseView, viewHash } from "../src/workspace/view-state";
 
@@ -34,6 +34,19 @@ test("valuation remains incomplete or uncertain even when it has a numeric total
   assert.deepEqual(dashboardValuationState([{ ...asset, price_status: "missing" }], [], now), { incomplete: true, uncertain: true });
   assert.deepEqual(dashboardValuationState([{ ...asset, price_conflict: true }], [], now), { incomplete: true, uncertain: true });
   assert.deepEqual(dashboardValuationState([{ ...asset, priced_at_latest: "2026-10-30T13:00:00Z" }], [], now), { incomplete: false, uncertain: true });
+});
+
+test("portfolio coverage separates missing price rows from the age of saved timestamps", () => {
+  const rows = [asset, { ...asset, asset: "OLDER", price_status: "stale" },
+    { ...asset, asset: "LATER", priced_at_latest: "2026-10-30T12:00:01Z" },
+    { ...asset, asset: "CONFLICT", price_status: "missing", price_conflict: true }];
+  const summary = portfolioStoredPriceSummary(rows, [], "complete", now);
+  assert.equal(summary.coverage, "partial");
+  assert.deepEqual(Object.fromEntries(summary.counts), { fresh: 1, old: 1, future: 1, conflict: 1 });
+  assert.equal(portfolioStoredPriceSummary([asset], ["ABSENT"], undefined, now).coverage, "partial");
+  assert.equal(portfolioStoredPriceSummary([asset], [], "partial", now).coverage, "partial");
+  assert.equal(portfolioStoredPriceSummary([asset], [], "complete", now).coverage, "complete");
+  assert.equal(portfolioStoredPriceSummary([], [], "complete", now).coverage, "empty");
 });
 
 test("history uses an open end for the current UTC year and day-end for past years", () => {

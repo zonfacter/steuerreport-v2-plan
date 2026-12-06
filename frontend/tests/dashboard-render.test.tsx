@@ -64,6 +64,8 @@ test("dashboard labels synthetic missing, old and future prices and stored live 
     assert.equal((html.match(/EUR-Referenzwert/g) || []).length, 1);
     assert.match(html, /Fester Wert: 1 EUR = 1 EUR/);
     assert.match(html, /Bewertungsquelle in Details/);
+    assert.match(html, /Gespeicherter Zeitstempel im Preisledger/);
+    assert.doesNotMatch(html, /Originalzeit|1970-01-01/);
     assert.doesNotMatch(html, /Berechneter Ledger-Bestand/);
   } finally {
     delete globals.dashboardFixtures;

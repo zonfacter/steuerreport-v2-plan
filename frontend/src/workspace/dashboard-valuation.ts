@@ -9,6 +9,7 @@ export type DashboardAsset = {
 };
 
 export type DashboardPriceState = "fiat" | "fresh" | "old" | "future" | "missing" | "conflict" | "unknown" | "derived";
+export type PortfolioPriceCoverage = "complete" | "partial" | "empty";
 
 export function dashboardPriceState(row: DashboardAsset, now = new Date()): DashboardPriceState {
   const sources = row.price_sources || [];
@@ -41,6 +42,19 @@ export function dashboardValuationState(assets: DashboardAsset[], missingAssets:
   const incomplete = missingAssets.length > 0 || states.some((state) => state === "missing" || state === "conflict");
   const uncertain = states.some((state) => state !== "fiat");
   return { incomplete, uncertain };
+}
+
+export function portfolioStoredPriceSummary(
+  assets: DashboardAsset[], missingAssets: string[], reportedCoverage?: PortfolioPriceCoverage, now = new Date(),
+) {
+  const counts = new Map<DashboardPriceState, number>();
+  for (const asset of assets) {
+    const state = dashboardPriceState(asset, now);
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  const incomplete = reportedCoverage === "partial" || missingAssets.length > 0 || counts.has("missing") || counts.has("conflict");
+  const coverage = !assets.length || reportedCoverage === "empty" ? "empty" : incomplete ? "partial" : "complete";
+  return { coverage, counts };
 }
 
 export function dashboardHistoryWindow(year: string, now = new Date()) {

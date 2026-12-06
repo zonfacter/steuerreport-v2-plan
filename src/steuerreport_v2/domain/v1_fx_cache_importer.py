@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import sqlite3
-from datetime import datetime, timezone
+from contextlib import closing
+from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
 from pathlib import Path
 
@@ -13,6 +15,77 @@ from steuerreport_v2.contracts.prices import (
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.valuation import PriceCoverageService
 from steuerreport_v2.domain.historical_fx import cache_fx_reference
+from steuerreport_v2.paths import PROJECT_ROOT
+
+
+_PROVIDER_ID_FIELDS = {"coingecko_history": "coingecko_id", "yahoo_finance_history": "yahoo_ticker"}
+
+
+def _configured_provider_ids() -> dict[tuple[str, str], set[str]]:
+    try:
+        document = json.loads((PROJECT_ROOT / "configs/crypto_price_sources.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(document, dict) or not isinstance(document.get("assets"), list):
+        return {}
+    ids: dict[tuple[str, str], set[str]] = {}
+    for asset in document["assets"]:
+        if not isinstance(asset, dict):
+            continue
+        keys = [asset.get("symbol")]
+        for field in ("store_keys", "aliases"):
+            if isinstance(asset.get(field), list):
+                keys.extend(asset[field])
+        for provider, field in _PROVIDER_ID_FIELDS.items():
+            identifier = asset.get(field)
+            if isinstance(identifier, str) and identifier:
+                for key in keys:
+                    if isinstance(key, str) and key:
+                        ids.setdefault((key.upper(), provider), set()).add(identifier)
+    return ids
+
+
+def _asset_evidence_review(asset, day, row, configured_ids) -> dict[str, str]:
+    source = str(row["source"] or "")
+    provider, _, identifier = source.partition(":")
+    expected = configured_ids.get((asset.upper(), provider), set())
+    identity_reason = None
+    if provider not in _PROVIDER_ID_FIELDS or not identifier:
+        identity_reason = "asset_provider_id_missing"
+    elif not expected:
+        identity_reason = "asset_provider_mapping_missing"
+    elif len(expected) != 1:
+        identity_reason = "asset_provider_mapping_ambiguous"
+    elif identifier not in expected:
+        identity_reason = "asset_provider_id_mismatch"
+
+    source_day = row["source_rate_date"]
+    day_reason = None
+    if source_day is None or source_day == "":
+        day_reason = "asset_source_day_missing"
+    else:
+        try:
+            observed = date.fromisoformat(source_day)
+            if observed.isoformat() != source_day:
+                raise ValueError
+        except (TypeError, ValueError):
+            day_reason = "asset_source_day_invalid"
+        else:
+            if observed > day:
+                day_reason = "asset_source_day_future"
+            elif observed < day:
+                day_reason = "asset_source_day_mismatch"
+
+    reason = day_reason or identity_reason
+    if reason is None:
+        return {}
+    return {
+        "asset": asset, "price_date": day.isoformat(), "status": "review_only",
+        "reason": reason,
+        "asset_source": source, "asset_source_rate_date": str(source_day or ""),
+        **({"identity_reason": identity_reason} if identity_reason else {}),
+        **({"source_day_reason": day_reason} if day_reason else {}),
+    }
 
 
 class V1FxCacheImporter:
@@ -20,16 +93,8 @@ class V1FxCacheImporter:
         self.store = store
 
     def preview(self, db_path: str) -> V1FxCacheImportPreview:
-        importable, missing, requirements_count, missing_asset_usd, missing_usd_eur = self._collect(db_path)
-        return V1FxCacheImportPreview(
-            db_path=str(Path(db_path).expanduser()),
-            requirements_count=requirements_count,
-            importable_count=len(importable),
-            missing_asset_usd_count=missing_asset_usd,
-            missing_usd_eur_count=missing_usd_eur,
-            importable=importable[:200],
-            missing=missing[:200],
-        )
+        preview, _ = self._preview(db_path, configured_ids=_configured_provider_ids())
+        return preview
 
     def to_price_points(
         self,
@@ -37,16 +102,7 @@ class V1FxCacheImporter:
         confidence: Decimal,
     ) -> tuple[V1FxCacheImportPreview, list[PricePointCreate]]:
         """Legacy-Rechenkern fuer Referenztests; keine belegte Uebernahmefreigabe."""
-        importable, missing, requirements_count, missing_asset_usd, missing_usd_eur = self._collect(db_path)
-        preview = V1FxCacheImportPreview(
-            db_path=str(Path(db_path).expanduser()),
-            requirements_count=requirements_count,
-            importable_count=len(importable),
-            missing_asset_usd_count=missing_asset_usd,
-            missing_usd_eur_count=missing_usd_eur,
-            importable=importable[:200],
-            missing=missing[:200],
-        )
+        preview, importable = self._preview(db_path, configured_ids=None)
         prices = [
             PricePointCreate(
                 asset=row.asset,
@@ -59,9 +115,22 @@ class V1FxCacheImporter:
         ]
         return preview, prices
 
+    def _preview(self, db_path, *, configured_ids):
+        importable, missing, requirements_count, missing_asset_usd, missing_usd_eur = self._collect(db_path, configured_ids)
+        return V1FxCacheImportPreview(
+            db_path=str(Path(db_path).expanduser()),
+            requirements_count=requirements_count,
+            importable_count=len(importable),
+            missing_asset_usd_count=missing_asset_usd,
+            missing_usd_eur_count=missing_usd_eur,
+            importable=importable[:200],
+            missing=missing[:200],
+        ), importable
+
     def _collect(
         self,
         db_path: str,
+        configured_ids: dict[tuple[str, str], set[str]] | None,
     ) -> tuple[list[V1FxCacheImportRow], list[dict[str, str]], int, int, int]:
         path = Path(db_path).expanduser()
         requirements = PriceCoverageService(self.store).requirements().requirements
@@ -85,17 +154,24 @@ class V1FxCacheImporter:
         missing: list[dict[str, str]] = []
         missing_asset_usd = 0
         missing_usd_eur = 0
-        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as con:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as con:
             con.row_factory = sqlite3.Row
+            con.execute("begin")
+            has_source_day = any(row[1] == "source_rate_date" for row in con.execute("pragma table_info(fx_cache)"))
             for item in requirements:
                 date_str = item.price_date.isoformat()
-                asset_row = self._fx_exact(con, date_str, item.asset, "USD")
+                asset_row = self._fx_exact(con, date_str, item.asset, "USD", has_source_day=has_source_day)
                 if asset_row is None:
                     missing_asset_usd += 1
                     missing.append(
                         {"asset": item.asset, "price_date": date_str, "reason": "asset_usd_missing"}
                     )
                     continue
+                if configured_ids is not None:
+                    review = _asset_evidence_review(item.asset, item.price_date, asset_row, configured_ids)
+                    if review:
+                        missing.append(review)
+                        continue
                 fx = cache_fx_reference(con, item.price_date)
                 if fx is None:
                     missing_usd_eur += 1
@@ -140,10 +216,13 @@ class V1FxCacheImporter:
         rate_date: str,
         base_ccy: str,
         quote_ccy: str,
+        *,
+        has_source_day: bool,
     ) -> sqlite3.Row | None:
+        source_day = "source_rate_date" if has_source_day else "null as source_rate_date"
         return con.execute(
-            """
-            select rate_date, base_ccy, quote_ccy, rate, source, source_rate_date
+            f"""
+            select rate_date, base_ccy, quote_ccy, rate, source, {source_day}
             from fx_cache
             where rate_date = ? and base_ccy = ? and quote_ccy = ?
             """,

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 
-test("dashboard history URL survives reload and browser navigation without changing tax year", async () => {
+test("ledger history keeps its year and portfolio coverage stays separate from price freshness", async () => {
   if (!process.env.PLAYWRIGHT_CORE || !process.env.CHROMIUM_EXECUTABLE) {
     throw new Error("Set PLAYWRIGHT_CORE and CHROMIUM_EXECUTABLE to local installations");
   }
@@ -27,6 +27,7 @@ test("dashboard history URL survives reload and browser navigation without chang
     const page = await browser.newPage();
     const requests = [];
     const blocked = [];
+    let portfolioMode = "empty";
     await page.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -41,7 +42,21 @@ test("dashboard history URL survives reload and browser navigation without chang
         year: Number(url.searchParams.get("year")), balance_entries: 1, events_count: 1, owned_sources_count: 1,
         dimensions: {}, next_section: "sources", next_action: "Prüfen", summary: "Test", final_available: false
       };
-      if (url.pathname === "/api/v1/portfolio/snapshot") data = { total_value_eur: "0", positions: [], asset_summary: [], missing_price_assets: [] };
+      if (url.pathname === "/api/v1/portfolio/snapshot") {
+        const row = (asset, value_eur, price_status, offsetDays) => ({
+          asset, quantity: "1", value_eur, price_status, price_sources: offsetDays === null ? [] : ["synthetic"],
+          priced_at_latest: offsetDays === null ? null : new Date(Date.now() + offsetDays * 86400000).toISOString(),
+        });
+        const assets = portfolioMode === "empty" ? [] : [
+          row("RECENT", "20", "fresh", portfolioMode === "future" ? 1 : -1),
+          row("OLDER", "10", "stale", -5), row("MISSING", "0", "missing", null),
+        ];
+        data = { total_value_eur: assets.length ? "30" : "0", positions: assets,
+          asset_summary: assets, account_summary: [], excluded_account_summary: [],
+          valuation_coverage_status: assets.length ? "partial" : "empty", missing_price_assets: assets.length ? ["MISSING"] : [],
+        };
+      }
+      if (url.pathname === "/api/v1/prices/coverage") data = { missing_count: 0, missing_assets: [], missing: [] };
       if (url.pathname === "/api/v1/workspace/sources") data = { sources: [] };
       if (url.pathname === "/api/v1/cockpit/summary") data = { portfolio_performance: { live_value_eur: null }, live_reconciliation: {} };
       if (url.pathname === "/api/v1/portfolio/value-history") {
@@ -91,6 +106,22 @@ test("dashboard history URL survives reload and browser navigation without chang
     await page.goto(`${origin}/#dashboard?tab=development&year=2024&history_year=2099`);
     await page.waitForFunction((year) => new URLSearchParams(location.hash.split("?")[1]).get("history_year") === year, String(current));
     assert.equal(await page.getByLabel("Gemeinsames Steuerjahr").inputValue(), "2024");
+
+    portfolioMode = "stored";
+    await page.goto(`${origin}/#portfolio?tab=overview&year=2024`);
+    const savedValue = page.locator("section.portfolioDecision");
+    await savedValue.getByRole("heading", { name: "30,00 EUR" }).waitFor();
+    await savedValue.getByText("Bewertung ist unvollständig").waitFor();
+    await savedValue.getByText(/Anbieterzeit ungeprüft/).waitFor();
+    await savedValue.getByText(/Gespeicherter Kurs veraltet/).waitFor();
+    await savedValue.getByText(/Kurs fehlt/).waitFor();
+    assert.equal(await savedValue.getByText(/Preisstand|\b(?:100|0)(?:[,.]\d+)?\s*%/).count(), 0);
+
+    portfolioMode = "future";
+    await page.reload();
+    await savedValue.getByRole("heading", { name: "Bewertung zur Prüfung" }).waitFor();
+    await savedValue.getByText(/Kurszeitpunkt liegt in der Zukunft/).waitFor();
+    assert.equal(await savedValue.getByRole("heading", { name: "30,00 EUR" }).count(), 0);
     assert.deepEqual(blocked, []);
   } finally {
     if (browser) await browser.close();

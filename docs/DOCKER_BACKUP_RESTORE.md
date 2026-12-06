@@ -147,6 +147,12 @@ Ein laufender Container belegt nicht, dass die urspruenglichen Image-Blobs
 noch vollstaendig exportierbar sind. Ein separates Image-Archiv muss das
 gebundene Manifest mit seiner Konfiguration und allen Schichten enthalten.
 
+Fuer einen Kaltstart mit einem zweiten Docker-Daemon auf demselben Linux-Host
+braucht der Test-Daemon einen eigenen Netzwerk-Namespace, eigene Docker- und
+Containerd-Datenverzeichnisse sowie getrennte Unix-Sockets. `--network none`
+isoliert den Testcontainer. Im gemeinsam genutzten Namespace kann ein
+zusaetzlicher Daemon beim Start Bridge-Schnittstellen des Hosts veraendern.
+
 ```sh
 python3 scripts/docker_state_v2.py restore-check \
   --backup-dir /geschuetzter/pfad/steuerreport-backup-YYYYMMDD \
