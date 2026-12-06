@@ -13,24 +13,31 @@ from typing import Any
 import zipfile
 from zoneinfo import ZoneInfo
 
+from pydantic import TypeAdapter, ValidationError
+
 from steuerreport_v2 import __version__
 from steuerreport_v2.contracts.tax_filing_audit import (
     TaxAuditAggregateReconciliation,
     TaxAuditCashSeparation,
     TaxAuditDelta,
+    TaxAuditDetailBindings,
     TaxAuditEndpointEvidence,
+    TaxAuditEventValuationBinding,
     TaxAuditReproducibility,
     TaxAuditSnapshotMetadata,
     TaxAuditSourceEvent,
     TaxAuditSourceReconciliation,
     TaxAuditMirrorMatch,
+    TaxAuditTaxLineBinding,
     TaxFilingAuditReport,
 )
+from steuerreport_v2.contracts.tax_valuation import TaxValuationEntry
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.audit_artifacts import (
     ArtifactIntegrityError, artifact_lock, read_json_object, read_regular_bytes, write_once,
 )
 from steuerreport_v2.domain.derivatives import DerivativesManager
+from steuerreport_v2.domain.lot_origin import LotOriginIndex
 from steuerreport_v2.domain.portfolio import PortfolioService
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_filing_snapshots import (
@@ -38,7 +45,7 @@ from steuerreport_v2.domain.tax_filing_snapshots import (
     TaxFilingSnapshotService,
 )
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
-from steuerreport_v2.domain.tax_time import PRIVATE_HOLDING_POLICY_VERSION, reporting_tax_year
+from steuerreport_v2.domain.tax_time import PRIVATE_HOLDING_POLICY_VERSION, reporting_tax_year, reporting_year_utc_bounds
 from steuerreport_v2.domain.tax_years import TaxYearService
 
 
@@ -64,6 +71,7 @@ PRIMARY_SOURCE_NAMES = frozenset(
     }
 )
 AGGREGATOR_SOURCE_NAMES = frozenset({"blockpit"})
+_VALUATION_ENTRIES = TypeAdapter(list[TaxValuationEntry])
 
 
 class TaxFilingAuditError(ValueError):
@@ -167,6 +175,19 @@ class TaxFilingAuditService:
             open_points.extend(source_reconciliation.open_review_points)
 
         current_tax_lines = self._current_tax_lines(year, source_evidence)
+        detail_bindings = self._detail_bindings(year, current_tax_lines, reference_package is not None)
+        if detail_bindings.current_missing_lot_tax_line_ids:
+            open_points.append(
+                "Mindestens eine aktuelle Steuerzeile hat kein verbrauchtes Lot und fehlt im Positionsvergleich."
+            )
+        if any(line.unresolved_reasons for line in detail_bindings.current_tax_lines):
+            open_points.append(
+                "Mindestens eine aktuelle Steuerzeile hat eine offene Ereignis-, Lot- oder Laufbindung."
+            )
+        if any(item.status != "recorded_for_event" for item in detail_bindings.current_event_valuations.values()):
+            open_points.append(
+                "Zu mindestens einem verknuepften Ereignis fehlt ein eindeutiger Bewertungsnachweis des gespeicherten Steuerlaufs."
+            )
         tax_deltas, _tax_delta_objects = self._compare_positions(
             reference_tax_lines, current_tax_lines, position_kind="tax_line"
         )
@@ -198,6 +219,7 @@ class TaxFilingAuditService:
                 "method_version": METHOD_VERSION,
                 "runtime": current_runtime,
                 "tax_lines": current_tax_lines,
+                "detail_bindings": detail_bindings.model_dump(mode="json", exclude={"reference_gaps"}),
                 "rewards": reward_delta_objects["current"],
                 "derivatives": derivative_delta_objects["current"],
                 "source_reconciliation": source_reconciliation.model_dump(mode="json"),
@@ -360,6 +382,7 @@ class TaxFilingAuditService:
         report = TaxFilingAuditReport(
             year=year,
             detail_comparison_status="partial" if reference_package else "not_available",
+            detail_bindings=detail_bindings,
             report_id="pending",
             generated_at_utc=queried_at.isoformat(),
             generated_at_europe_berlin=queried_at.astimezone(BERLIN).isoformat(),
@@ -586,16 +609,25 @@ class TaxFilingAuditService:
         from steuerreport_v2.domain.tax_time import private_disposal_within_year
 
         events = {item.event_id: item for item in self.store.list_canonical_events()}
+        tax_service = TaxService(self.store)
+        origins = LotOriginIndex(tax_service.list_tax_lots(), events.values())
         raw_metadata = self._raw_metadata()
         rows: list[dict[str, Any]] = []
-        for line in TaxService(self.store).list_tax_lines():
+        for line in tax_service.list_tax_lines():
             if reporting_tax_year(line.disposed_at) != year:
                 continue
             event = events.get(line.source_event_id)
             raw = raw_metadata.get(event.raw_object_id) if event else None
             validation = (source_evidence or {}).get(line.source_event_id, {})
+            trace = origins.resolve(line)
+            reasons = [trace.reason] if trace.reason else []
+            if event is None:
+                reasons.append("disposal_event_missing")
+            elif self._iso(event.event_time) != self._iso(line.disposed_at):
+                reasons.append("disposal_event_time_conflict")
             rows.append(
                 {
+                    "tax_line_id": line.tax_line_id,
                     "asset": line.asset.upper(),
                     "quantity": line.quantity,
                     "acquisition_cost": line.acquisition_cost_eur,
@@ -611,6 +643,11 @@ class TaxFilingAuditService:
                     "source_ref": event.source_ref if event else None,
                     "lot_id": line.lot_id,
                     "acquisition_event_id": line.acquisition_source_event_id,
+                    "lot_path": list(trace.lot_ids),
+                    "acquisition_event_path": list(origins.source_event_ids(trace)),
+                    "origin_lot_id": trace.lot_ids[-1] if trace.origin_event_id else None,
+                    "origin_event_id": trace.origin_event_id,
+                    "lineage_gaps": reasons,
                     "filename": raw.get("filename") if raw else None,
                     "file_hash": raw.get("file_hash") if raw else None,
                     "row_number": raw.get("row_number") if raw else None,
@@ -629,6 +666,74 @@ class TaxFilingAuditService:
                 }
             )
         return self._add_occurrences(rows)
+
+    def _detail_bindings(
+        self, year: int, lines: list[dict[str, Any]], reference_available: bool,
+    ) -> TaxAuditDetailBindings:
+        start, end = (instant.replace(tzinfo=None) for instant in reporting_year_utc_bounds(year))
+        event_ids = sorted({event_id for line in lines
+                            for event_id in [line["event_id"], *line["acquisition_event_path"]]})
+        with self.store.connect() as con:
+            run = con.execute(
+                "select run_id, created_at from tax_run_summaries order by created_at desc, run_id desc limit 1"
+            ).fetchone()
+            line_stamps = dict(con.execute(
+                "select tax_line_id, created_at from tax_lines where disposed_at >= ? and disposed_at < ?",
+                [start, end],
+            ).fetchall())
+            valuations = {event_id: (recorded_at, payload) for event_id, recorded_at, payload in con.execute(
+                """select valuation.event_id, valuation.recorded_at, valuation.entries_json
+                   from tax_event_valuation_evidence valuation
+                   join canonical_events event on event.event_id = valuation.event_id
+                   where valuation.run_id = ? and valuation.event_id in (select unnest(?))""",
+                [run[0], event_ids],
+            ).fetchall()} if run and event_ids else {}
+
+        bindings = []
+        for line in lines:
+            reasons = list(line["lineage_gaps"])
+            run_id = None
+            if run is None:
+                reasons.append("tax_run_missing")
+            elif line_stamps.get(line["tax_line_id"]) != run[1]:
+                reasons.append("tax_line_run_mismatch")
+            else:
+                run_id = run[0]
+            bindings.append(TaxAuditTaxLineBinding(
+                tax_line_id=line["tax_line_id"], disposal_event_id=line["event_id"],
+                consumed_lot_id=line["lot_id"], lot_path=line["lot_path"],
+                acquisition_event_path=line["acquisition_event_path"], origin_lot_id=line["origin_lot_id"],
+                origin_event_id=line["origin_event_id"], run_id=run_id, unresolved_reasons=reasons,
+            ))
+
+        event_bindings = {}
+        for event_id in event_ids:
+            if event_id not in valuations:
+                event_bindings[event_id] = TaxAuditEventValuationBinding(status="not_recorded")
+                continue
+            at, payload = valuations[event_id]
+            if at != run[1]:
+                event_bindings[event_id] = TaxAuditEventValuationBinding(status="inconsistent_run")
+                continue
+            try:
+                entries = _VALUATION_ENTRIES.validate_json(payload)
+            except ValidationError:
+                entries = []
+            if not entries or any(event_id not in (entry.source_event_id, entry.linked_event_id) for entry in entries):
+                event_bindings[event_id] = TaxAuditEventValuationBinding(status="invalid")
+            else:
+                event_bindings[event_id] = TaxAuditEventValuationBinding(status="recorded_for_event", entries=entries)
+
+        return TaxAuditDetailBindings(
+            current_tax_run_id=run[0] if run else None,
+            current_tax_lines=bindings,
+            current_event_valuations=event_bindings,
+            current_missing_lot_tax_line_ids=sorted(line_stamps.keys() - {line["tax_line_id"] for line in lines}),
+            reference_gaps=(
+                ["reference_tax_line_origin_and_run_not_manifested", "reference_price_fx_not_manifested"]
+                if reference_available else ["reference_details_unavailable"]
+            ),
+        )
 
     def _compare_positions(
         self,
@@ -1691,6 +1796,23 @@ class TaxFilingAuditService:
             lines.append("Kein Referenzstand vorhanden.")
         lines.extend(["", "## Aktueller Vergleichsstand", ""])
         lines.extend(self._metadata_markdown(report.current))
+        if report.detail_bindings is not None:
+            bindings = report.detail_bindings
+            linked_count = sum(not item.unresolved_reasons for item in bindings.current_tax_lines)
+            total_count = len(bindings.current_tax_lines) + len(bindings.current_missing_lot_tax_line_ids)
+            valued_count = sum(item.status == "recorded_for_event" for item in bindings.current_event_valuations.values())
+            lines.extend([
+                "", "## Detailnachweise", "",
+                f"- Gespeicherter Steuerlauf: {bindings.current_tax_run_id or 'offen'}",
+                f"- Ereignis und FIFO-Ursprung bis zur Steuerzeile aufgeloest: {linked_count}/{total_count}",
+                f"- Aufgezeichnete Bewertungen auf Ereignisebene: {valued_count}/{len(bindings.current_event_valuations)}",
+                "- Der JSON-Bericht enthaelt die IDs, den Lot-Pfad und die aufgezeichneten Kurs-/FX-Referenzen. "
+                "Die Verteilung der Bewertung auf einzelne FIFO-Zeilen und die Eingabeaktualitaet bleiben separat zu pruefen.",
+            ])
+            if bindings.reference_gaps == ["reference_details_unavailable"]:
+                lines.append("- Referenzdetails fehlen.")
+            else:
+                lines.append("- Im Referenzpaket fehlen die vollstaendige Steuerlauf-/Ursprungsbindung und Preis-/FX-Nachweise je Position.")
         lines.extend(
             [
                 "",

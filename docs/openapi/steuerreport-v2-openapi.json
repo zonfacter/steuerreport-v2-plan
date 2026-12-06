@@ -58966,6 +58966,51 @@
         "title": "TaxAuditDelta",
         "type": "object"
       },
+      "TaxAuditDetailBindings": {
+        "properties": {
+          "current_event_valuations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TaxAuditEventValuationBinding"
+            },
+            "title": "Current Event Valuations",
+            "type": "object"
+          },
+          "current_missing_lot_tax_line_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Current Missing Lot Tax Line Ids",
+            "type": "array"
+          },
+          "current_tax_lines": {
+            "items": {
+              "$ref": "#/components/schemas/TaxAuditTaxLineBinding"
+            },
+            "title": "Current Tax Lines",
+            "type": "array"
+          },
+          "current_tax_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Tax Run Id"
+          },
+          "reference_gaps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Gaps",
+            "type": "array"
+          }
+        },
+        "title": "TaxAuditDetailBindings",
+        "type": "object"
+      },
       "TaxAuditEndpointEvidence": {
         "properties": {
           "available": {
@@ -59023,6 +59068,32 @@
           "available"
         ],
         "title": "TaxAuditEndpointEvidence",
+        "type": "object"
+      },
+      "TaxAuditEventValuationBinding": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TaxValuationEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "recorded_for_event",
+              "not_recorded",
+              "inconsistent_run",
+              "invalid"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "TaxAuditEventValuationBinding",
         "type": "object"
       },
       "TaxAuditMirrorMatch": {
@@ -59467,6 +59538,83 @@
           "status"
         ],
         "title": "TaxAuditSourceReconciliation",
+        "type": "object"
+      },
+      "TaxAuditTaxLineBinding": {
+        "properties": {
+          "acquisition_event_path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Acquisition Event Path",
+            "type": "array"
+          },
+          "consumed_lot_id": {
+            "title": "Consumed Lot Id",
+            "type": "string"
+          },
+          "disposal_event_id": {
+            "title": "Disposal Event Id",
+            "type": "string"
+          },
+          "lot_path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lot Path",
+            "type": "array"
+          },
+          "origin_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Event Id"
+          },
+          "origin_lot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Lot Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "tax_line_id": {
+            "title": "Tax Line Id",
+            "type": "string"
+          },
+          "unresolved_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unresolved Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tax_line_id",
+          "disposal_event_id",
+          "consumed_lot_id"
+        ],
+        "title": "TaxAuditTaxLineBinding",
         "type": "object"
       },
       "TaxBmfActionItem": {
@@ -62300,6 +62448,16 @@
             },
             "title": "Deltas",
             "type": "array"
+          },
+          "detail_bindings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaxAuditDetailBindings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "detail_comparison_status": {
             "default": "not_available",
