@@ -1062,25 +1062,25 @@ class HistoricalPriceService:
             return  # Historical and manually submitted SHA-only archives retain their original semantics.
         if type(preview["request_evidence_version"]) is not int or preview["request_evidence_version"] != 1:
             fail("historical_price_evidence_changed")
-        requests, legacy_hashes = {}, set()
+        evidence_by_id, legacy_hashes = {}, set()
         for item in preview["evidence"]:
             if "request_evidence_id" not in item:
                 legacy_hashes.add(item["sha256"])
                 continue
             identifier = item["request_evidence_id"]
             if (not isinstance(identifier, str) or re.fullmatch(r"[0-9a-f]{32}", identifier) is None
-                    or identifier in requests):
+                    or identifier in evidence_by_id):
                 fail("historical_price_evidence_changed")
-            requests[identifier] = item
+            evidence_by_id[identifier] = item
 
         def validate_links(item):
             hashes = item.get("evidence_sha256", [])
             identifiers = item.get("evidence_request_ids", [])
             if (not isinstance(identifiers, list)
-                    or any(not isinstance(ident, str) or ident not in requests for ident in identifiers)
+                    or any(not isinstance(ident, str) or ident not in evidence_by_id for ident in identifiers)
                     or len(identifiers) != len(set(identifiers))):
                 fail("historical_price_evidence_changed")
-            linked_hashes = {requests[ident]["sha256"] for ident in identifiers}
+            linked_hashes = {evidence_by_id[ident]["sha256"] for ident in identifiers}
             if (not isinstance(hashes, list) or any(not isinstance(sha, str) for sha in hashes)
                     or not linked_hashes.issubset(hashes)
                     or any(sha not in linked_hashes and sha not in legacy_hashes for sha in hashes)):
@@ -1093,7 +1093,7 @@ class HistoricalPriceService:
                 if not validate_links(attempt).issubset(identifiers):
                     fail("historical_price_evidence_changed")
         for item in preview.get("fx_series", {}).values():
-            if "request_evidence_id" in item and requests.get(item["request_evidence_id"]) != item:
+            if "request_evidence_id" in item and evidence_by_id.get(item["request_evidence_id"]) != item:
                 fail("historical_price_evidence_changed")
 
     def get(self, request_id):
