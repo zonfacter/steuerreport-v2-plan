@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc43 - 2026-12-06 (Releasekandidat)
+
+- Ein Offline-Vergleich ordnet Alt- und Docker-Buchungen über belegte Quellen zu.
+  Er stimmt Detailbeträge ab und weist fehlende Bezüge und ungeklärte Deltas aus.
+- Der Abgabeaudit bindet Steuerzeilen und FIFO-Ursprungslose an den Steuerlauf.
+  Preis- und FX-Belege werden auf Ereignisebene ausgewiesen.
 - Die Portfolio-Uebersicht zeigt gespeicherten Wert, Kursdeckung und Kursalter
   getrennt. Zukuenftige Kurszeitpunkte loesen einen Pruefhinweis aus.
 - Die V1-FX-Cache-Vorschau kennzeichnet unbelegte Anbieter-IDs und Quelltage
