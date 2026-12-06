@@ -3,6 +3,7 @@ from __future__ import annotations
 from steuerreport_v2.private_settings import private_config_path, private_value
 
 import ast
+from collections import defaultdict
 import json
 import calendar
 import re
@@ -105,9 +106,9 @@ class RawNormalizer:
             batch.source == "bitget" and batch.import_context.get("product_scope") == "cross_margin"
             and bitget_scoped_account(batch.connection_id, batch.import_context) is not None
         )
-        if is_cross_margin:
+        if is_cross_margin or batch.source == "helium":
             with self.store.exclusive_access():
-                return self._normalize_loaded_batch(batch, keep_cross_margin_ids=True)
+                return self._normalize_loaded_batch(batch, keep_cross_margin_ids=is_cross_margin)
         return self._normalize_loaded_batch(batch)
 
     def _normalize_loaded_batch(
@@ -227,7 +228,11 @@ class RawNormalizer:
                 margin_pair=batch.import_context.get("margin_pair"),
             )
         event_payloads = [event for event, _row in event_rows]
-        events = self.store.add_canonical_events(event_payloads)
+        if batch.source == "helium":
+            fee_indices = self._apply_legacy_hnt_transfer_fees(event_rows, event_payloads)
+            events = self.store.add_canonical_events(event_payloads, derived_fee_indices=fee_indices)
+        else:
+            events = self.store.add_canonical_events(event_payloads)
         if keep_cross_margin_ids:
             refresh_cross_margin_account(self.store, str(batch.connection_id))
             events = self.store.list_canonical_events(batch_id)
@@ -2099,6 +2104,83 @@ class RawNormalizer:
             or lowered_type == "transfer"
             or lowered_type.startswith("payment_")
         )
+
+    def legacy_hnt_transfer_fee(
+        self, raw_row: dict[str, str | None], event: CanonicalEventCreate,
+    ) -> Decimal | None:
+        """Read a separate payer debit from a native Helium Legacy payment receipt."""
+        if (
+            event.source != "helium" or event.event_type != "transfer" or event.asset != "HNT"
+            or not event.quantity.is_finite() or event.quantity >= 0
+            or event.fee_asset is not None or event.fee_quantity is not None or not event.tx_id
+        ):
+            return None
+        row = {self._normalize_key(key): value for key, value in raw_row.items()}
+        payer = row.get("payer")
+        payee = row.get("payee")
+        wallet = self._first_value(row, ["wallet", "account"])
+        if (
+            (self._first_value(row, ["type"]) or "").strip().lower() != "payment_v2"
+            or self._first_value(row, list(profile_for_source("helium").tx_id_columns)) != event.tx_id
+            or not payer or not payee or payer == payee or payer != event.account
+            or (wallet is not None and wallet != payer)
+        ):
+            return None
+        principal = self._decimal_or_none(self._first_value(row, ["hnt_amount"]))
+        fee = self._decimal_or_none(self._first_value(row, ["hnt_fee"]))
+        if (
+            principal is None or not principal.is_finite() or principal != -event.quantity
+            or fee is None or not fee.is_finite() or fee <= 0
+        ):
+            return None
+        return fee
+
+    @staticmethod
+    def _helium_fee_scope(account: str | None, tx_id: str | None) -> tuple[str | None, str | None]:
+        # Native exports may use standard or URL-safe Base64, including a dot
+        # for the hyphen. Only apply that equivalence to a full legacy hash.
+        if tx_id and re.fullmatch(r"[A-Za-z0-9_./+\-]{43}=?", tx_id):
+            tx_id = tx_id.translate(str.maketrans("./+", "-_-")).removesuffix("=")
+        return account, tx_id
+
+    def _apply_legacy_hnt_transfer_fees(
+        self,
+        event_rows: list[tuple[CanonicalEventCreate, dict[str, str | None]]],
+        event_payloads: list[CanonicalEventCreate],
+    ) -> frozenset[int]:
+        claims = defaultdict(list)
+        covered = set()
+        for index, (event, row) in enumerate(event_rows):
+            key = self._helium_fee_scope(event.account, event.tx_id)
+            if (
+                (event.fee_asset == "HNT" and event.fee_quantity)
+                or (event.event_type == "fee" and event.asset == "HNT" and event.quantity < 0)
+            ):
+                covered.add(key)
+            elif (fee := self.legacy_hnt_transfer_fee(row, event)) is not None:
+                claims[key].append((index, fee))
+        if not claims:
+            return frozenset()
+        with self.store.connect() as con:
+            existing = con.execute(
+                """
+                select account, tx_id from canonical_events
+                where source='helium' and tx_id is not null
+                  and ((fee_asset='HNT' and fee_quantity<>0)
+                    or (event_type='fee' and asset='HNT' and quantity<0))
+                """
+            ).fetchall()
+        covered.update(self._helium_fee_scope(account, tx_id) for account, tx_id in existing)
+        attached = set()
+        for key in claims.keys() - covered:
+            candidates = claims[key]
+            if len({fee for _, fee in candidates}) != 1:
+                continue
+            # A payment transaction can have several output rows and one fee.
+            index, fee = candidates[0]
+            event_payloads[index] = event_payloads[index].model_copy(update={"fee_asset": "HNT", "fee_quantity": fee})
+            attached.add(index)
+        return frozenset(attached)
 
     def _event_account(
         self,

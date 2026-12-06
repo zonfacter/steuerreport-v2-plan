@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Der Helium-Legacy-Import erfasst die im Original ausgewiesene HNT-Gebühr
+  ausgehender Zahlungen getrennt vom Transferbetrag. Die Buchungskennung
+  bleibt bei erneuter Verarbeitung erhalten.
+
 - Die V1-FX-Cache-Vorschau bindet die angezeigten Kandidaten an eine einheitliche
   SQLite-Lesekopie mit WAL-Stand, den V2-Preisbedarf und die Anbieterzuordnungen.
 
