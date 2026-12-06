@@ -15,6 +15,8 @@ import datetime as dt
 import decimal
 import gzip
 import hashlib
+import io
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -33,6 +35,7 @@ import zlib
 
 
 FORMAT_VERSION = 1
+RUNTIME_SETTINGS_FORMAT_VERSION = 2
 MAX_MANIFEST_SIZE_BYTES = 32 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 250_000
 RESTORE_CLEANUP_ATTEMPTS = 10
@@ -63,6 +66,7 @@ IMAGE_LABELS = (
     "org.opencontainers.image.source",
 )
 SOFTWARE_PATH_ENV_KEYS = {"STEUERREPORT_V2_ROOT"}
+HOST_ALLOWLIST_ENV = "STEUERREPORT_ALLOWED_HOSTS"
 
 
 class OpsError(RuntimeError):
@@ -155,7 +159,29 @@ def _image_info(image: str) -> dict:
     }
 
 
-def _check_runtime_environment(source: dict, image_id: str) -> None:
+def _validated_runtime_settings(settings: object) -> dict[str, str]:
+    if not isinstance(settings, dict) or set(settings) - {HOST_ALLOWLIST_ENV}:
+        _fail("backup_manifest_runtime_settings_invalid")
+    if HOST_ALLOWLIST_ENV not in settings:
+        return {}
+    value = settings[HOST_ALLOWLIST_ENV]
+    if not isinstance(value, str) or len(value) > 4096 or any(ord(char) < 32 for char in value):
+        _fail("backup_manifest_runtime_settings_invalid")
+    hosts = [host.strip() for host in value.split(",") if host.strip()]
+    if not hosts or len(hosts) > 64:
+        _fail("backup_manifest_runtime_settings_invalid")
+    for host in hosts:
+        if host.startswith("[") and host.endswith("]") and "%" not in host:
+            try:
+                ipaddress.IPv6Address(host[1:-1])
+            except ValueError:
+                _fail("backup_manifest_runtime_settings_invalid")
+        elif host != "*" and not re.fullmatch(r"(?:\*\.)?[A-Za-z0-9][A-Za-z0-9_.-]{0,252}", host):
+            _fail("backup_manifest_runtime_settings_invalid")
+    return {HOST_ALLOWLIST_ENV: value}
+
+
+def _check_runtime_environment(source: dict, image_id: str) -> dict[str, str]:
     def environment(config: dict) -> dict:
         rows = config.get("Env") or []
         if not isinstance(rows, list) or any(not isinstance(row, str) or "=" not in row for row in rows):
@@ -166,13 +192,18 @@ def _check_runtime_environment(source: dict, image_id: str) -> None:
         return result
     actual = environment(source.get("Config") or {})
     defaults = environment(_inspect("image", image_id).get("Config") or {})
-    overrides = sorted(key for key, value in actual.items()
-                       if key.startswith("STEUERREPORT_") and key not in PATH_ENV_KEYS
-                       and (key not in defaults or defaults[key] != value))
+    changed = {key: value for key, value in actual.items()
+               if key.startswith("STEUERREPORT_") and key not in PATH_ENV_KEYS
+               and defaults.get(key) != value}
+    runtime_settings = _validated_runtime_settings(
+        {HOST_ALLOWLIST_ENV: changed.pop(HOST_ALLOWLIST_ENV)} if HOST_ALLOWLIST_ENV in changed else {}
+    )
+    overrides = sorted(changed)
     if overrides:
         # Never silently drop runtime wallets, permissions or env-only secrets.
         # Their values do not belong in a plaintext manifest.
         _fail("application_environment_not_persisted:" + ",".join(overrides))
+    return runtime_settings
 
 
 def _reject_volume_subpaths(container: dict) -> None:
@@ -393,11 +424,15 @@ def _cleanup_helper_container(cidfile: Path, run_id: str, *, require_observed: b
     )
 
 
-def _ensure_new_private_dir(path: Path) -> None:
+def _validate_new_output_dir(path: Path) -> None:
     if path.exists():
         _fail("output_directory_already_exists")
     if not path.parent.is_dir():
         _fail("output_parent_directory_missing")
+
+
+def _ensure_new_private_dir(path: Path) -> None:
+    _validate_new_output_dir(path)
     path.mkdir(mode=0o700)
     if stat.S_IMODE(path.stat().st_mode) != 0o700:
         _fail("output_directory_permissions_invalid")
@@ -538,8 +573,8 @@ def _load_backup(
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         _fail("backup_manifest_invalid")
-    if (not isinstance(manifest, dict) or isinstance(manifest.get("format_version"), bool)
-            or manifest.get("format_version") != FORMAT_VERSION):
+    if (not isinstance(manifest, dict) or type(manifest.get("format_version")) is not int
+            or manifest["format_version"] not in (FORMAT_VERSION, RUNTIME_SETTINGS_FORMAT_VERSION)):
         _fail("backup_format_unsupported")
     if not isinstance(manifest.get("mounts"), list) or not manifest["mounts"] or not all(
         isinstance(row, dict)
@@ -594,6 +629,9 @@ def _load_backup(
         key in PATH_ENV_KEYS and isinstance(value, str) for key, value in runtime_paths.items()
     ):
         _fail("backup_manifest_runtime_path_invalid")
+    runtime_settings = _validated_runtime_settings(manifest.get("runtime_settings", {}))
+    if bool(runtime_settings) != (manifest["format_version"] == RUNTIME_SETTINGS_FORMAT_VERSION):
+        _fail("backup_manifest_runtime_settings_version_mismatch")
     mount_ids = [row["id"] for row in manifest["mounts"]]
     mount_targets = [row["target"] for row in manifest["mounts"]]
     prefixes = [row["archive_prefix"] for row in manifest["mounts"]]
@@ -695,7 +733,7 @@ def backup(args: argparse.Namespace) -> dict:
     if not image_id:
         _fail("source_image_missing")
     image = _image_info(image_id)
-    _check_runtime_environment(source, image_id)
+    runtime_settings = _check_runtime_environment(source, image_id)
     image["container_reference"] = source.get("Config", {}).get("Image", "")
     env_rows = source.get("Config", {}).get("Env") or []
     env = dict(entry.split("=", 1) for entry in env_rows if "=" in entry)
@@ -721,6 +759,36 @@ def backup(args: argparse.Namespace) -> dict:
             or catalog != inventory.get("database_catalog_sha256")):
         _fail("source_changed_during_semantic_inspection")
     output_dir = Path(args.output_dir).expanduser().absolute()
+    _validate_new_output_dir(output_dir)
+    archive_bound = _gzip_archive_bound(inventory.get("archive_tar_size_bytes"))
+    manifest = {
+        "format_version": RUNTIME_SETTINGS_FORMAT_VERSION if runtime_settings else FORMAT_VERSION,
+        "created_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds"),
+        "application": "steuerreport-v2",
+        "source_image": image,
+        "source_container_stopped_confirmed": args.confirm_source_stopped,
+        "source_pause_boundary_checked": True,
+        "schema_version": inventory["schema_version"],
+        "database_table_count": len(semantic_snapshot["tables"]),
+        "database_row_count": sum(row["rows"] for row in semantic_snapshot["tables"].values()),
+        "database_present": inventory["database_present"],
+        "database_tables": semantic_snapshot["tables"],
+        "database_semantic_sha256": semantic_snapshot["database_semantic_sha256"],
+        "database_catalog_sha256": catalog,
+        "wal_files": inventory["wal_files"],
+        "runtime_paths": runtime_paths,
+        "runtime_settings": runtime_settings,
+        "mounts": [{key: item[key] for key in ("id", "kind", "target", "read_only", "archive_prefix")}
+                   for item in mounts],
+        "archive_members": inventory["archive_members"],
+        "archive_sha256": "0" * 64,
+        "archive_size_bytes": archive_bound,
+        "configured_path_count_checked": inventory["configured_path_count_checked"],
+        "external_paths_quiesced_confirmed": args.confirm_external_paths_quiesced,
+        "vault": inventory["vault"],
+        "secret_values_in_manifest": False,
+    }
+    _require_backup_destination_capacity(output_dir.parent, archive_bound, manifest)
     _ensure_new_private_dir(output_dir)
     archive_path = output_dir / "state.tar.gz"
     manifest_path = output_dir / "manifest.json"
@@ -764,32 +832,11 @@ def backup(args: argparse.Namespace) -> dict:
                 or any(source.get("State", {}).get(key) != after.get("State", {}).get(key)
                        for key in ("StartedAt", "FinishedAt", "ExitCode"))):
             _fail("source_changed_during_backup")
-        manifest = {
-            "format_version": FORMAT_VERSION,
-            "created_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-            "application": "steuerreport-v2",
-            "source_image": image,
-            "source_container_stopped_confirmed": args.confirm_source_stopped,
-            "source_pause_boundary_checked": True,
-            "schema_version": inventory["schema_version"],
-            "database_table_count": len(semantic_snapshot["tables"]),
-            "database_row_count": sum(row["rows"] for row in semantic_snapshot["tables"].values()),
-            "database_present": inventory["database_present"],
-            "database_tables": semantic_snapshot["tables"],
-            "database_semantic_sha256": semantic_snapshot["database_semantic_sha256"],
-            "database_catalog_sha256": catalog,
-            "wal_files": inventory["wal_files"],
-            "runtime_paths": runtime_paths,
-            "mounts": [{key: item[key] for key in ("id", "kind", "target", "read_only", "archive_prefix")}
-                       for item in mounts],
-            "archive_members": records,
-            "archive_sha256": _sha256(archive_path),
-            "archive_size_bytes": archive_path.stat().st_size,
-            "configured_path_count_checked": inventory["configured_path_count_checked"],
-            "external_paths_quiesced_confirmed": args.confirm_external_paths_quiesced,
-            "vault": inventory["vault"],
-            "secret_values_in_manifest": False,
-        }
+        manifest.update(
+            created_at_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
+            archive_sha256=_sha256(archive_path),
+            archive_size_bytes=archive_path.stat().st_size,
+        )
         _write_private_json(manifest_path, manifest)
     except BaseException:
         if created_archive and not preserve_partial:
@@ -895,6 +942,23 @@ def _require_storage(
         _fail(f"{phase}_storage_insufficient")
     if available_inodes is not None and required_inodes > available_inodes:
         _fail(f"{phase}_inodes_insufficient")
+
+
+def _gzip_archive_bound(tar_size: int | None) -> int:
+    if not isinstance(tar_size, int) or tar_size < tarfile.RECORDSIZE or tar_size % tarfile.RECORDSIZE:
+        _fail("backup_archive_size_unavailable")
+    # zlib compressBound for the default window and memory level, plus room for the gzip wrapper.
+    return tar_size + (tar_size >> 12) + (tar_size >> 14) + (tar_size >> 25) + 32
+
+
+def _require_backup_destination_capacity(parent: Path, archive_bound: int, manifest: dict) -> None:
+    _, block, free, inodes = _storage_budget(parent, "backup_destination")
+    encoded = json.JSONEncoder(indent=2, sort_keys=True).iterencode(manifest)
+    manifest_size = sum(len(chunk) + chunk.count("\n") * (len(os.linesep) - 1) for chunk in encoded)
+    required_bytes = (
+        block + _allocated_bytes(archive_bound, block) + _allocated_bytes(manifest_size + len(os.linesep), block)
+    )
+    _require_storage("backup_destination", required_bytes, free, 3, inodes)
 
 
 def _require_restore_volume_capacity(roots: dict[str, Path], records: list[dict]) -> None:
@@ -1027,7 +1091,10 @@ def _compose_literal(value: str) -> str:
     return json.dumps(value.replace("$", "$$"))
 
 
-def _compose_override(image_reference: str, mounts: list[dict], volumes: list[str], runtime_paths: dict) -> str:
+def _compose_override(
+    image_reference: str, mounts: list[dict], volumes: list[str], runtime_paths: dict,
+    runtime_settings: dict | None = None,
+) -> str:
     lines = [
         "# Generated by scripts/docker_state_v2.py; review before applying.",
         "services:",
@@ -1044,11 +1111,12 @@ def _compose_override(image_reference: str, mounts: list[dict], volumes: list[st
             f"        target: {_compose_literal(mount['target'])}",
             f"        read_only: {'true' if mount['read_only'] else 'false'}",
         ])
-    if runtime_paths:
+    settings = _validated_runtime_settings(runtime_settings if runtime_settings is not None else {})
+    if any(key not in PATH_ENV_KEYS for key in runtime_paths):
+        _fail("backup_manifest_runtime_path_key_invalid")
+    if runtime_paths or settings:
         lines.append("    environment:")
-        for key, value in sorted(runtime_paths.items()):
-            if key not in PATH_ENV_KEYS:
-                _fail("backup_manifest_runtime_path_key_invalid")
+        for key, value in sorted((runtime_paths | settings).items()):
             lines.append(f"      {key}: {_compose_literal(value)}")
     lines.append("volumes:")
     for index, volume_name in enumerate(volumes):
@@ -1071,9 +1139,9 @@ def restore(args: argparse.Namespace) -> dict:
     )
     run_id = _validated_run_id(args.run_id)
     uncompressed_size = _validate_restore_size(manifest, args.max_restore_bytes)
-    image_id = args.image or manifest["source_image"]["image_id"]
-    image = _image_info(image_id)
-    if image["image_id"] != manifest["source_image"]["image_id"]:
+    image = _image_info(args.image or manifest["source_image"]["image_id"])
+    image_id = image["image_id"]
+    if image_id != manifest["source_image"]["image_id"]:
         _fail("restore_image_id_mismatch")
     if image["revision"] != manifest["source_image"]["revision"] or image["version"] != manifest["source_image"]["version"]:
         _fail("restore_image_metadata_mismatch")
@@ -1111,7 +1179,9 @@ def restore(args: argparse.Namespace) -> dict:
             _fail("restored_database_row_count_mismatch")
         if not snapshot["required_private_files_present"] or not snapshot["vault"]["decryptable"]:
             _fail("restored_private_state_or_vault_check_failed")
-        override = _compose_override(image_reference, mounts, volumes, manifest.get("runtime_paths", {}))
+        override = _compose_override(
+            image_reference, mounts, volumes, manifest.get("runtime_paths", {}), manifest.get("runtime_settings", {}),
+        )
         override_path = output_dir / "compose.restore.override.yml"
         override_descriptor = os.open(override_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(override_descriptor, "w", encoding="utf-8") as handle:
@@ -1315,8 +1385,12 @@ def _equal_after_start(before: dict, after: dict) -> bool:
 
 def _wait_health(container: str, version: str) -> dict:
     code = (
-        "import json,urllib.request; d=json.load(urllib.request.urlopen("
-        "'http://127.0.0.1:8010/api/v1/health',timeout=3))['data']; "
+        "import json,os,urllib.request; local='127.0.0.1'; "
+        "hosts=[part.strip() for part in os.environ.get('STEUERREPORT_ALLOWED_HOSTS',local).split(',') if part.strip()]; "
+        "host=local if local in hosts or '*' in hosts else next((part.replace('*.', 'restore-check.', 1) "
+        "for part in hosts if not part.startswith('[')),local); "
+        "request=urllib.request.Request('http://127.0.0.1:8010/api/v1/health',headers={'Host':host}); "
+        "d=json.load(urllib.request.urlopen(request,timeout=3))['data']; "
         "print(json.dumps({'version':d.get('app_version'),'database_type':d.get('database_type')}))"
     )
     for _ in range(45):
@@ -1349,9 +1423,9 @@ def restore_check(args: argparse.Namespace) -> dict:
     if _inspect_optional("container", container_name) is not None:
         _fail("restore_container_already_exists")
     _validate_restore_size(manifest, args.max_restore_bytes)
-    image_id = args.image or manifest["source_image"]["image_id"]
-    image = _image_info(image_id)
-    if image["image_id"] != manifest["source_image"]["image_id"]:
+    image = _image_info(args.image or manifest["source_image"]["image_id"])
+    image_id = image["image_id"]
+    if image_id != manifest["source_image"]["image_id"]:
         _fail("restore_image_id_mismatch")
     if image["revision"] != manifest["source_image"]["revision"] or image["version"] != manifest["source_image"]["version"]:
         _fail("restore_image_metadata_mismatch")
@@ -1426,6 +1500,8 @@ def restore_check(args: argparse.Namespace) -> dict:
         for key, value in manifest.get("runtime_paths", {}).items():
             if key not in PATH_ENV_KEYS:
                 _fail("backup_manifest_runtime_path_key_invalid")
+            env_args.extend(["--env", key + "=" + value])
+        for key, value in _validated_runtime_settings(manifest.get("runtime_settings", {})).items():
             env_args.extend(["--env", key + "=" + value])
         create = [
             "create", "--pull=never", "--name", container_name,
@@ -1900,6 +1976,7 @@ def _helper_inventory_mapped(payload: dict, *, semantic: bool) -> dict:
     return {
         "complete": True,
         "archive_members": all_files,
+        "archive_tar_size_bytes": None if semantic else _backup_tar_size(mounts, all_files),
         "database_present": database_present,
         "schema_version": schema_version,
         "tables": tables,
@@ -1926,6 +2003,25 @@ def _record(path: Path, mount: dict, relative: str, *, is_directory: bool = Fals
     if not is_directory:
         record["sha256"] = _file_sha(path)
     return record
+
+
+def _backup_tar_size(mounts: list[dict], records: list[dict]) -> int:
+    roots = {mount["archive_prefix"]: Path(mount["helper_root"]) for mount in mounts}
+    size = 2 * tarfile.BLOCKSIZE  # End-of-archive records, before final padding.
+    with tarfile.open(fileobj=io.BytesIO(), mode="w", format=tarfile.PAX_FORMAT, dereference=True) as headers:
+        for row in records:
+            name = PurePosixPath(row["path"])
+            root = roots["/".join(name.parts[:2])]
+            path = root.joinpath(*name.parts[2:])
+            if path.is_symlink():
+                _fail("source_changed_during_inventory")
+            info = headers.gettarinfo(str(path), arcname=str(name))
+            expected_type = tarfile.DIRTYPE if row["type"] == "directory" else tarfile.REGTYPE
+            if info is None or info.size != row["size"] or info.type != expected_type:
+                _fail("source_changed_during_inventory")
+            size += len(info.tobuf(headers.format, headers.encoding, headers.errors))
+            size += _allocated_bytes(info.size, tarfile.BLOCKSIZE)
+    return _allocated_bytes(size, tarfile.RECORDSIZE)
 
 
 def _helper_archive(payload: dict) -> None:

@@ -117,6 +117,7 @@ def test_failed_batch_keeps_prior_fx_and_response_evidence(tmp_path, stage, batc
     assert len(calls) == 2 and not prices
     assert rows[0]["status"] == "open" and rows[0]["reason"] == f"historical_price_http_{batch_status}"
     assert set(rows[0]["evidence_sha256"]) == {item["sha256"] for item in evidence}
+    assert set(rows[0]["evidence_request_ids"]) == {item["request_evidence_id"] for item in evidence[1:]}
 
 
 @pytest.mark.parametrize("coin", [None, {"prices": None}, {"prices": [None]}])
@@ -170,7 +171,8 @@ def test_failed_continuation_reuses_stored_fx_and_keeps_original_evidence(tmp_pa
         yield scope
 
     query = SimpleNamespace(provider="defillama", max_requests=10, strategy="automatic")
-    initial = {**row(), "evidence_sha256": [primary_entry["sha256"]], "lookup_stage": "fallback"}
+    initial = {**row(), "evidence_sha256": [primary_entry["sha256"]],
+               "evidence_request_ids": [primary_entry["request_evidence_id"]], "lookup_stage": "fallback"}
     previous = {"evidence": previous_evidence, "fx_series": {"2024": fx_entry}}
     rows, evidence, prices, _, _ = collect_section(
         service, query, [initial], previous, lambda _: None, positive, fail,
@@ -179,6 +181,7 @@ def test_failed_continuation_reuses_stored_fx_and_keeps_original_evidence(tmp_pa
     assert len(calls) == 1 and not prices
     assert rows[0]["reason"] == "historical_price_http_429"
     assert set(rows[0]["evidence_sha256"]) == {item["sha256"] for item in evidence}
+    assert set(rows[0]["evidence_request_ids"]) == {item["request_evidence_id"] for item in evidence}
     assert all(service._path("evidence", item["sha256"] + ".body").is_file() for item in evidence)
 
 
@@ -217,15 +220,18 @@ def test_invalid_coin_does_not_block_other_batch_rows_or_trigger_fallback(tmp_pa
     assert all(set(item["evidence_sha256"]) == {entry["sha256"] for entry in evidence} for item in rows)
 
 
-def test_identical_response_bodies_do_not_distinguish_request_metadata(tmp_path):
+def test_identical_response_bodies_keep_each_request_occurrence(tmp_path):
     service = HistoricalPriceService(SimpleNamespace(path=tmp_path / "synthetic.duckdb"))
     evidence = []
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(429, json={"error": "limited"}))) as client:
-        for attempt in (1, 2):
+        for attempt in (1, 2, 2):
             with pytest.raises(HistoricalPriceError, match="^historical_price_http_429$"):
                 service._request(client, "defillama", "https://coins.llama.fi/batchHistorical", {"attempt": attempt}, evidence)
-    assert evidence[0]["sha256"] == evidence[1]["sha256"]
+    sha, = {item["sha256"] for item in evidence}
+    assert len({item["request_evidence_id"] for item in evidence}) == 3
     assert evidence[0]["params"] != evidence[1]["params"]
+    assert evidence[1]["params"] == evidence[2]["params"]
+    assert list((service.root / "evidence").iterdir()) == [service.root / "evidence" / f"{sha}.body"]
 
 
 @pytest.mark.parametrize("fx_status,fx_payload,reason", [
@@ -260,6 +266,7 @@ def test_all_rows_link_reused_fx_failure_evidence(tmp_path, fx_status, fx_payloa
     assert len(evidence) == 1 and evidence[0]["provider"] == "fx"
     assert all(item["status"] == "open" and item["reason"] == reason for item in rows)
     assert all(item["evidence_sha256"] == [evidence[0]["sha256"]] for item in rows)
+    assert all(item["evidence_request_ids"] == [evidence[0]["request_evidence_id"]] for item in rows)
 
 
 @pytest.mark.parametrize("payload", [None, [], {"id": "test", "market_data": None},
