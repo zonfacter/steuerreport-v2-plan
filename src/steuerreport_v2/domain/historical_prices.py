@@ -12,9 +12,10 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
@@ -284,7 +285,8 @@ class HistoricalPriceService:
         sha = hashlib.sha256(body).hexdigest()
         self._write(self._path("evidence", sha + ".body"), body)
         evidence.append({"provider": provider, "url": url, "params": params, "http_status": response.status_code,
-                         "sha256": sha, "fetched_at_utc": datetime.now(timezone.utc).isoformat()})
+                         "sha256": sha, "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
+                         "request_evidence_id": uuid4().hex})
         if response.status_code != 200:
             fail("historical_price_http_" + str(response.status_code))
         try:
@@ -756,6 +758,8 @@ class HistoricalPriceService:
             return self.get(request.request_id)
 
     def _fetch_tax_required(self, request):
+        from steuerreport_v2.domain.historical_price_collection import bind_evidence
+
         directory = self._directory(request.request_id)
         query = HistoricalPriceQuery.model_validate(request.model_dump(include=set(HistoricalPriceQuery.model_fields)))
         with self._lock(self._path("collection")), self._lock(directory):
@@ -779,7 +783,9 @@ class HistoricalPriceService:
                     linked = []
                     try:
                         eur, instant, fx_date = self._quote(client, row, query, linked, fx_cache)
-                        source = f"historical:v2:{query.provider}:{row['provider_id']}:day:{row['price_date']}:evidence:{digest(linked)}"
+                        evidence_digest = digest([{key: value for key, value in item.items() if key != "request_evidence_id"}
+                                                  for item in linked])
+                        source = f"historical:v2:{query.provider}:{row['provider_id']}:day:{row['price_date']}:evidence:{evidence_digest}"
                         prices.append(PricePointCreate(asset=row["asset"], price_eur=eur, priced_at=instant, source=source, confidence=Decimal("0.95")))
                         row.update(status="fetched", price_eur=str(eur), priced_at=instant.isoformat(), fx_date=fx_date, source=source)
                     except RequestLimitError:
@@ -788,14 +794,15 @@ class HistoricalPriceService:
                         row.update(status="open", reason=str(error))
                     except Exception:
                         row.update(status="open", reason="historical_price_provider_unavailable")
-                    row["evidence_sha256"] = [entry["sha256"] for entry in linked]
+                    bind_evidence(row, linked)
                     evidence.extend(linked)
                     rows.append(row)
                     if scope.budget.requests_started >= available:
                         break
             preview = {"id": str(request.request_id), "software_version": __version__, "methodology": METHOD,
                        "plan_sha256": plan["plan_sha256"], "created_at": datetime.now(timezone.utc).isoformat(),
-                       "requests_started": scope.budget.requests_started, "rows": rows, "evidence": evidence,
+                       "requests_started": scope.budget.requests_started, "rows": rows, "request_evidence_version": 1,
+                       "evidence": list({item["request_evidence_id"]: item for item in evidence}.values()),
                        "prices": [p.model_dump(mode="json") for p in prices], "query": query.model_dump(mode="json"),
                        "requirements_count": plan["requirements_count"], "prices_count": len(prices),
                        "database_revision": plan["database_revision"], "status": "ready" if prices else "no_prices"}
@@ -875,6 +882,7 @@ class HistoricalPriceService:
                        "plan_sha256": plan["plan_sha256"], "created_at": datetime.now(timezone.utc).isoformat(),
                        "requests_started": (parent or {}).get("requests_started", 0) + requests_started,
                        "section_requests_started": requests_started, "rows": rows, "evidence": evidence, "fx_series": fx_series,
+                       "request_evidence_version": 1,
                        "max_total_requests": query.max_total_requests,
                        "prices": [item.model_dump(mode="json") for item in prices], "query": query.model_dump(mode="json"),
                        "requirements_count": plan["requirements_count"], "prices_count": len(prices), "total_rows": len(rows),
@@ -1048,6 +1056,46 @@ class HistoricalPriceService:
             fail("historical_price_apply_decision_invalid")
         return True
 
+    @staticmethod
+    def _validate_request_evidence(preview):
+        if "request_evidence_version" not in preview:
+            return  # Historical and manually submitted SHA-only archives retain their original semantics.
+        if type(preview["request_evidence_version"]) is not int or preview["request_evidence_version"] != 1:
+            fail("historical_price_evidence_changed")
+        evidence_by_id, legacy_hashes = {}, set()
+        for item in preview["evidence"]:
+            if "request_evidence_id" not in item:
+                legacy_hashes.add(item["sha256"])
+                continue
+            identifier = item["request_evidence_id"]
+            if (not isinstance(identifier, str) or re.fullmatch(r"[0-9a-f]{32}", identifier) is None
+                    or identifier in evidence_by_id):
+                fail("historical_price_evidence_changed")
+            evidence_by_id[identifier] = item
+
+        def validate_links(item):
+            hashes = item.get("evidence_sha256", [])
+            identifiers = item.get("evidence_request_ids", [])
+            if (not isinstance(identifiers, list)
+                    or any(not isinstance(ident, str) or ident not in evidence_by_id for ident in identifiers)
+                    or len(identifiers) != len(set(identifiers))):
+                fail("historical_price_evidence_changed")
+            linked_hashes = {evidence_by_id[ident]["sha256"] for ident in identifiers}
+            if (not isinstance(hashes, list) or any(not isinstance(sha, str) for sha in hashes)
+                    or not linked_hashes.issubset(hashes)
+                    or any(sha not in linked_hashes and sha not in legacy_hashes for sha in hashes)):
+                fail("historical_price_evidence_changed")
+            return set(identifiers)
+
+        for row in preview["rows"]:
+            identifiers = validate_links(row)
+            for attempt in row.get("lookup_attempts", []):
+                if not validate_links(attempt).issubset(identifiers):
+                    fail("historical_price_evidence_changed")
+        for item in preview.get("fx_series", {}).values():
+            if "request_evidence_id" in item and evidence_by_id.get(item["request_evidence_id"]) != item:
+                fail("historical_price_evidence_changed")
+
     def get(self, request_id):
         directory = self._directory(request_id)
         preview = self._json(directory / "preview.json")
@@ -1057,9 +1105,10 @@ class HistoricalPriceService:
             plan = self._json(directory / "plan.json")
             if digest({key: value for key, value in plan.items() if key != "plan_sha256"}) != preview["plan_sha256"]:
                 fail("historical_price_evidence_changed")
-        for item in preview["evidence"]:
-            path = self._path("evidence", item["sha256"] + ".body")
-            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
+        self._validate_request_evidence(preview)
+        for sha256 in dict.fromkeys(item["sha256"] for item in preview["evidence"]):
+            path = self._path("evidence", sha256 + ".body")
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
                 fail("historical_price_evidence_changed")
         with self.store.read_snapshot() as snapshot, snapshot.connect() as con:
             applied = self._applied_decision(con, request_id, preview["preview_sha256"])

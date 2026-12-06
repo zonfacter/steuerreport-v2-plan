@@ -42,6 +42,12 @@ oder still in ein Klartextmanifest kopiert. Solche Einstellungen muessen
 bewusst in die unterstuetzte private Persistenz ueberfuehrt oder als konkrete
 offene Betriebsabhaengigkeit behandelt werden; der Helfer aendert sie nicht.
 
+Die HTTP-Host-Freigabeliste `STEUERREPORT_ALLOWED_HOSTS` wird als gepruefte
+Betriebseinstellung in einem privaten Manifest im Format 2 erhalten. Restore
+und Restore-Pruefung uebernehmen sie unveraendert. Backups im Format 1 ohne
+eine abweichende Freigabeliste bleiben lesbar. Ein altes Werkzeug verweigert
+Format 2, damit es die Zugriffseinstellung nicht still uebergeht.
+
 ## Backup im gestoppten Zustand
 
 1. Wartungsfenster ankundigen und Schreibzugriffe an der Anwendung sowie an
@@ -74,6 +80,16 @@ Bind-Mounts, einschliesslich `.wal`, werden in das Archiv aufgenommen und im
 Manifest gehasht. Es entfernt keine WAL-Datei. Ein vorhandener WAL blockiert
 spaeter die Restore-Pruefung; vor manueller Bereinigung muss die Ursache
 untersucht werden.
+
+Vor Anlegen des Ausgabeordners prueft `backup` den verfuegbaren Platz auf dem
+Dateisystem des Ziel-Elternordners. Die Pruefung rechnet mit der Tar-Groesse
+einschliesslich PAX-Headern und Padding, dem maximalen Gzip-Mehraufwand und
+dem Manifest. Sie setzt keine Kompressionsersparnis voraus. Wenn das
+Dateisystem freie Inodes meldet, zaehlt die Pruefung auch Ausgabeordner,
+Archiv und Manifest. Bei `backup_destination_storage_insufficient`,
+`backup_destination_inodes_insufficient` oder
+`backup_destination_storage_unavailable` startet das Schreiben des Archivs
+nicht. Die Messung reserviert keinen Platz und ermittelt keine Quotas.
 
 Nach dem Archivieren werden Quellidentitaet, Start-/Stoppzeit, Konfiguration,
 Mounts und andere Docker-Nutzer erneut geprueft. Ein zwischenzeitlicher Neustart
@@ -124,6 +140,12 @@ label-markierte Docker-Volumes, stellt die Daten hinein, startet einen
 isolierten Container mit Netzwerk `none`, ohne Portfreigaben und mit
 Ressourcenbegrenzung, prueft Health und Dateninvarianten nach Start und Neustart
 und versucht anschliessend die eigenen Testressourcen zu entfernen.
+
+Fuer einen Rueckweg nach Verlust des Docker-Hosts braucht es zusaetzlich ein
+vollstaendiges Image-Archiv oder eine abrufbare unveraenderliche Registry-Referenz.
+Ein laufender Container belegt nicht, dass die urspruenglichen Image-Blobs
+noch vollstaendig exportierbar sind. Ein separates Image-Archiv muss das
+gebundene Manifest mit seiner Konfiguration und allen Schichten enthalten.
 
 ```sh
 python3 scripts/docker_state_v2.py restore-check \

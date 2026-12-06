@@ -148,7 +148,8 @@ def backup_case(ops, tmp_path, monkeypatch):
     snapshot = {"database_present": True, "schema_version": 3, "archive_members": [],
                 "vault": {"decryptable": True}, "tables": {}, "database_semantic_sha256": "c" * 64,
                 "database_catalog_sha256": "e" * 64}
-    inventory = {**snapshot, "complete": True, "wal_files": [], "configured_path_count_checked": 1}
+    inventory = {**snapshot, "complete": True, "archive_tar_size_bytes": 10240,
+                 "wal_files": [], "configured_path_count_checked": 1}
     monkeypatch.setattr(ops, "_inspect", lambda *a: copy.deepcopy(source))
     monkeypatch.setattr(ops, "_mounts", lambda *a: [])
     monkeypatch.setattr(ops, "_docker", lambda *a, **kw: "")
@@ -164,6 +165,39 @@ def backup_case(ops, tmp_path, monkeypatch):
             return 0
     monkeypatch.setattr(ops.subprocess, "Popen", lambda *a, **kw: Process())
     return args, source
+
+
+@pytest.mark.parametrize(("free", "inodes", "error"), [
+    (0, 100, "backup_destination_storage_insufficient"),
+    (1_000_000, 2, "backup_destination_inodes_insufficient"),
+])
+def test_backup_checks_destination_before_creating_output_or_archiving(ops, backup_case, monkeypatch, free, inodes, error):
+    args, _ = backup_case
+    measured = []
+
+    def measure(path, phase):
+        measured.append((path, phase))
+        return 1, 4096, free, inodes
+
+    monkeypatch.setattr(ops, "_storage_budget", measure)
+    monkeypatch.setattr(ops.subprocess, "Popen", lambda *a, **kw: pytest.fail("Backup helper must not start"))
+    with pytest.raises(ops.OpsError, match=error):
+        ops.backup(args)
+    assert measured == [(args.output_dir.parent, "backup_destination")]
+    assert not args.output_dir.exists()
+
+
+def test_backup_reports_unavailable_destination_space_without_private_path(ops, backup_case, monkeypatch):
+    args, _ = backup_case
+
+    def unavailable(*a, **kw):
+        raise OSError("synthetic private mount detail")
+
+    monkeypatch.setattr(ops.os, "statvfs", unavailable)
+    monkeypatch.setattr(ops.subprocess, "Popen", lambda *a, **kw: pytest.fail("Backup helper must not start"))
+    with pytest.raises(ops.OpsError, match="^backup_destination_storage_unavailable$"):
+        ops.backup(args)
+    assert not args.output_dir.exists()
 
 
 @pytest.mark.parametrize("state", ["restarted", "running"])

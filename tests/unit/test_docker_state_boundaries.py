@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 import errno
+import gzip
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import stat
 import tarfile
@@ -311,6 +313,19 @@ def test_legitimate_small_backup_and_unchanged_schema_pass(
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in directory.iterdir())
 
 
+def test_backup_inventory_bounds_pax_header_and_gzip_overhead(state, tmp_path, monkeypatch):
+    directory = _root(state) / "imports" / ("synthetisch-" + "ä" * 70)
+    directory.mkdir()
+    (directory / ("Beleg-" + "ö" * 60)).write_bytes(random.Random(30).randbytes(131_089))
+    inventory = ops._helper_inventory(state, semantic=False)
+    archive = tmp_path / "synthetic.tar.gz"
+    records = _archive(state, archive, monkeypatch)
+    assert records == inventory["archive_members"]
+    tar_size = inventory["archive_tar_size_bytes"]
+    assert tar_size == len(gzip.decompress(archive.read_bytes()))
+    assert ops._gzip_archive_bound(tar_size) >= archive.stat().st_size
+
+
 @pytest.mark.parametrize("semantic", [False, True])
 def test_inventory_exposes_known_catalog_hash_in_both_modes(state: dict, semantic: bool) -> None:
     result = ops._helper_inventory(state, semantic=semantic)
@@ -365,6 +380,28 @@ def test_legacy_manifest_missing_catalog_hash_stays_integrity_verifiable(
     )
     (directory / "manifest.json").write_text(json.dumps(manifest), encoding="ascii")
     assert ops._load_backup(directory)[1]["database_catalog_sha256"] == manifest["database_catalog_sha256"]
+
+
+def test_manifest_versions_bind_any_persisted_http_host_policy(
+    state: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = _backup(state, tmp_path, monkeypatch)
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="ascii"))
+    assert ops._load_backup(directory)[1]["format_version"] == 1
+    settings = {"STEUERREPORT_ALLOWED_HOSTS": "cabinet.example,127.0.0.1"}
+    manifest["runtime_settings"] = settings
+    path.write_text(json.dumps(manifest), encoding="ascii")
+    with pytest.raises(ops.OpsError, match="backup_manifest_runtime_settings_version_mismatch"):
+        ops._load_backup(directory)
+
+    manifest["format_version"] = 2
+    path.write_text(json.dumps(manifest), encoding="ascii")
+    assert ops._load_backup(directory)[1]["runtime_settings"] == settings
+    del manifest["runtime_settings"]
+    path.write_text(json.dumps(manifest), encoding="ascii")
+    with pytest.raises(ops.OpsError, match="backup_manifest_runtime_settings_version_mismatch"):
+        ops._load_backup(directory)
 
 
 @pytest.mark.parametrize("runtime_key", ["STEUERREPORT_V2_DB", "STEUERREPORT_PRIVATE_CONFIG_DIR",

@@ -455,6 +455,36 @@ def test_restore_requires_repository_digest_for_compose_activation() -> None:
     }) == "ghcr.io/example/app@sha256:" + "a" * 64
 
 
+def test_backup_and_compose_preserve_operator_http_host_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "STEUERREPORT_ALLOWED_HOSTS"
+    value = "cabinet.example, 127.0.0.1, [::1], *.example.invalid"
+    monkeypatch.setattr(ops, "_inspect", lambda *args: {"Config": {"Env": []}})
+    settings = ops._check_runtime_environment({
+        "Config": {"Env": [f"{key}={value}", "STEUERREPORT_V2_DB=/state/books.duckdb"]},
+    }, "synthetic")
+    assert settings == {key: value}
+    rendered = ops._compose_override(
+        "ghcr.io/example/steuerreport@sha256:" + "a" * 64,
+        [{"id": "m000", "target": "/state", "read_only": False}],
+        ["sr-restore-run-001-000"],
+        {"STEUERREPORT_V2_DB": "/state/books.duckdb"},
+        settings,
+    )
+    line = next(line for line in rendered.splitlines() if line.strip().startswith(key + ":"))
+    assert json.loads(line.split(": ", 1)[1]) == value
+
+
+@pytest.mark.parametrize("settings", [
+    None, {"STEUERREPORT_ERP_TOKEN": "synthetic-secret"},
+    {"STEUERREPORT_ALLOWED_HOSTS": ""}, {"STEUERREPORT_ALLOWED_HOSTS": "host\nsecret"},
+    {"STEUERREPORT_ALLOWED_HOSTS": "https://example.invalid:8000"},
+    {"STEUERREPORT_ALLOWED_HOSTS": "[invalid::host]"},
+])
+def test_restore_never_replays_unknown_or_malformed_runtime_settings(settings) -> None:
+    with pytest.raises(ops.OpsError, match="^backup_manifest_runtime_settings_invalid$"):
+        ops._validated_runtime_settings(settings)
+
+
 def test_compose_override_escapes_literal_dollars_in_mapped_paths() -> None:
     rendered = ops._compose_override(
         "ghcr.io/example/steuerreport@sha256:" + "a" * 64,

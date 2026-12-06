@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Docker-Restores bewahren die konfigurierte HTTP-Host-Freigabeliste im
+  privaten Backup-Manifest und melden die kanonische Image-ID.
+- Historische Kursvorschauen unterscheiden einzelne Anbieterabrufe mit
+  identischen Antwortbytes und halten die vorhandenen Originaldownloads stabil.
+- MEXC verwendet eine bekannte Buchungs-ID desselben Kontos nur fuer die
+  belegte Buchung und meldet widerspruechliche Altzuordnungen.
+
+- Docker-Backups pruefen den Ziel-Datentraeger vor dem Schreiben auf Platz
+  fuer das Archiv und Manifest sowie auf gemeldete freie Inodes.
 - Der Docker-Wiederherstellungstest und der Restore pruefen vorab Speicherplatz
   und Dateikapazitaet der tatsaechlich verwendeten Ziel-Dateisysteme. Geteilte
   Laufwerke werden gemeinsam gerechnet.

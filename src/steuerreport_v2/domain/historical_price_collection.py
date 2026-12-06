@@ -95,6 +95,15 @@ def mark_open(row, error):
     row.update(status="open", reason=code if code.startswith("historical_price_") else "historical_price_provider_unavailable")
 
 
+def bind_evidence(row, entries):
+    row["evidence_sha256"] = list(dict.fromkeys([
+        *row.get("evidence_sha256", []), *(item["sha256"] for item in entries),
+    ]))
+    request_ids = [item["request_evidence_id"] for item in entries if "request_evidence_id" in item]
+    if request_ids:
+        row["evidence_request_ids"] = list(dict.fromkeys([*row.get("evidence_request_ids", []), *request_ids]))
+
+
 def collect_section(service, query, rows, previous, progress, positive, fail, *, client_factory, scope_factory):
     """Alle Pending-Zeilen beachten, nie nur die sichtbare Listenseite."""
     evidence = list((previous or {}).get("evidence", []))
@@ -103,14 +112,14 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
     fx_errors = {}
     pending = [row for row in rows if row["status"] == "pending"]
 
-    def finish(row, eur, instant, fx_day, linked, fx_sha=None, resolved_provider_id=None, search="primary"):
-        hashes = list(dict.fromkeys([*row.get("evidence_sha256", []), *(item["sha256"] for item in linked), *([fx_sha] if fx_sha else [])]))
-        identity = hashlib.sha256(canonical_json(hashes).encode()).hexdigest()
+    def finish(row, eur, instant, fx_day, linked, fx_evidence=None, resolved_provider_id=None, search="primary"):
+        bind_evidence(row, [*linked, *([fx_evidence] if fx_evidence else [])])
+        identity = hashlib.sha256(canonical_json(row["evidence_sha256"]).encode()).hexdigest()
         provider_id = resolved_provider_id or row["provider_id"]
         source = f"historical:v2:{query.provider}:{provider_id}:day:{row['price_date']}:evidence:{identity}"
         prices.append(PricePointCreate(asset=row["asset"], price_eur=eur, priced_at=instant, source=source, confidence=Decimal("0.95")))
         row.update(status="fetched", reason=None, price_eur=str(eur), priced_at=instant.isoformat(), fx_date=fx_day,
-                   source=source, evidence_sha256=hashes, resolved_provider_id=provider_id, resolved_search=search, lookup_stage="complete")
+                   source=source, resolved_provider_id=provider_id, resolved_search=search, lookup_stage="complete")
 
     with scope_factory(max_requests=query.max_requests) as scope, client_factory(timeout=20) as client:
         def checkpoint(phase):
@@ -128,8 +137,8 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
             day = date.fromisoformat(row["price_date"])
             key = str(day.year)
             if key in fx_errors:
-                error, hashes = fx_errors[key]
-                row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), *hashes]))
+                error, entries = fx_errors[key]
+                bind_evidence(row, entries)
                 raise error
             if key not in fx_series:
                 days = [date.fromisoformat(item["price_date"]) for item in rows if item["price_date"].startswith(key) and item["status"] in {"pending", "fetched"}]
@@ -142,9 +151,9 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                 except RequestLimitError:
                     raise
                 except Exception as error:
-                    hashes = [item["sha256"] for item in evidence[before:]]
-                    row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), *hashes]))
-                    fx_errors[key] = (error, hashes)
+                    entries = evidence[before:]
+                    bind_evidence(row, entries)
+                    fx_errors[key] = (error, entries)
                     raise
                 fx_series[key] = linked[-1]
             entry = fx_series[key]
@@ -155,17 +164,18 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
             try:
                 rate, fx_day = historical_fx(payload, day, positive, fail)
             except Exception:
-                row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), entry["sha256"]]))
+                bind_evidence(row, [entry])
                 raise
-            return rate, fx_day, entry["sha256"]
+            return rate, fx_day, entry
 
         def resolve(row, payload, provider_id, search, linked):
-            attempt = {"provider_id": provider_id, "search": search, "evidence_sha256": [entry["sha256"] for entry in linked]}
+            attempt = {"provider_id": provider_id, "search": search}
+            bind_evidence(attempt, linked)
             row.setdefault("lookup_attempts", []).append(attempt)
-            row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), *attempt["evidence_sha256"]]))
+            bind_evidence(row, linked)
             try:
                 usd, instant = historical_quote(payload, {**row, "provider_id": provider_id}, positive, fail)
-                rate, fx_day, fx_sha = row["_fx"]
+                rate, fx_day, fx_evidence = row["_fx"]
                 with localcontext() as arithmetic:
                     arithmetic.prec = 60
                     eur = positive((usd * rate).quantize(Decimal("0.000000000000000001")))
@@ -173,13 +183,13 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                 row["valuation_origin"] = TaxPriceOrigin(
                     price_observed_at=instant, price_original_currency="USD", price_original_value=usd,
                     fx_rate_to_eur=rate, fx_source="ECB via Frankfurter", fx_date=fx_day,
-                    source_sha256=list(dict.fromkeys([*(item["sha256"] for item in linked), fx_sha])),
+                    source_sha256=list(dict.fromkeys([*(item["sha256"] for item in linked), fx_evidence["sha256"]])),
                 ).model_dump(mode="json")
-                finish(row, eur, instant, fx_day, linked, fx_sha, provider_id, search)
+                finish(row, eur, instant, fx_day, linked, fx_evidence, provider_id, search)
                 return True
             except Exception as error:
                 mark_open(row, error)
-                row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), row["_fx"][2]]))
+                bind_evidence(row, [row["_fx"][2]])
                 attempt.update(status="open", reason=row["reason"])
                 return False
 
@@ -206,7 +216,7 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                     mark_open(row, error)
                 finally:
                     evidence.extend(linked)
-                    row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), *(item["sha256"] for item in linked)]))
+                    bind_evidence(row, linked)
                     checkpoint("Kurse abrufen")
         else:
             for offset in range(0, len(pending), POINTS_PER_BATCH):
@@ -221,7 +231,7 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                         break
                     except Exception as error:
                         mark_open(row, error)
-                        row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), *(item["sha256"] for item in evidence[before:])]))
+                        bind_evidence(row, evidence[before:])
                 if scope.budget.requests_started >= query.max_requests:
                     checkpoint("Abrufabschnitt beendet")
                     break
@@ -241,7 +251,7 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                     except Exception as error:
                         for row in primary:
                             mark_open(row, error)
-                            row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), *(item["sha256"] for item in evidence[before:]), row["_fx"][2]]))
+                            bind_evidence(row, [*evidence[before:], row["_fx"][2]])
                 alternatives = [row for row in ready if row["status"] == "pending" and row.get("lookup_stage") == "fallback"]
                 if alternatives and scope.budget.requests_started < query.max_requests:
                     before = len(evidence)
@@ -260,7 +270,7 @@ def collect_section(service, query, rows, previous, progress, positive, fail, *,
                     except Exception as error:
                         for row in alternatives:
                             mark_open(row, error)
-                            row["evidence_sha256"] = list(dict.fromkeys([*row.get("evidence_sha256", []), *(item["sha256"] for item in evidence[before:]), row["_fx"][2]]))
+                            bind_evidence(row, [*evidence[before:], row["_fx"][2]])
                             row["lookup_stage"] = "exhausted"
                 checkpoint("Kurse abrufen")
         for row in rows:

@@ -28,6 +28,7 @@ from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.file_raw_importer import FileRawImporter
+from steuerreport_v2.importers.mexc_native import MexcNativeImporter
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
@@ -1527,6 +1528,75 @@ def test_provider_id_introduced_by_linked_evidence_also_blocks_conflicts(case, m
     _reject_before_batch(case, monkeypatch, conflict, options)
     assert len(case[0].list_canonical_events()) == 1
     assert _positions(case) == {(LEDGER_ACCOUNT, "DEMOCOIN"): D("2.5")}
+
+
+@pytest.mark.parametrize("id_from_link", [False, True])
+def test_known_provider_id_has_only_one_candidate_among_equal_bookings(case, monkeypatch, id_from_link):
+    provider_id = "SYNTHETIC-EQUAL-BOOKINGS-ID"
+    first = _spot() if id_from_link else _spot(**{"Transaction ID": provider_id})
+    content = _xlsx([first, _spot()], extra_headers=("Transaction ID",))
+    batch, events = _import(case, content, _options())
+    known, other = _raw(case, batch)
+    assert len(events) == 2
+    if id_from_link:
+        identified = _xlsx([_funding(**{"Record ID": provider_id})], "funding_other", extra_headers=("Record ID",))
+        options = _options("funding_other", decisions={"2": _decision("link_existing", known.raw_object_id)})
+        _import(case, identified, options)
+
+    next_copy = _xlsx([_spot(**{"Transaction ID": provider_id})], extra_headers=("Transaction ID",), revision="next")
+    preview = _preview(case, next_copy, _options())
+    row, = _native(preview)["rows"]
+    assert row["status"] == "duplicate_candidate"
+    assert [candidate["raw_object_id"] for candidate in row["candidates"]] == [known.raw_object_id]
+
+    wrong = _options(decisions={"2": _decision("link_existing", other.raw_object_id)})
+    assert not _preview(case, next_copy, wrong).can_import
+    _reject_before_batch(case, monkeypatch, next_copy, wrong)
+
+    correct = _options(decisions={"2": _decision("link_existing", known.raw_object_id)})
+    linked_batch, linked_events = _import(case, next_copy, correct)
+    assert linked_events == []
+    assert _metadata(_raw(case, linked_batch)[0])[1]["link_target_raw_object_id"] == known.raw_object_id
+    retry, retry_events = _import(case, next_copy, _options())
+    assert retry.batch_id == linked_batch.batch_id
+    assert retry_events == []
+    assert {event.event_id for event in case[0].list_canonical_events()} == {event.event_id for event in events}
+    assert _positions(case) == {(LEDGER_ACCOUNT, "DEMOCOIN"): D("5.0")}
+
+
+def test_legacy_provider_id_linked_to_two_bookings_requires_review(case, monkeypatch):
+    provider_id = "SYNTHETIC-AMBIGUOUS-PROVIDER-ID"
+    known_row = _spot(**{"Transaction ID": provider_id})
+    content = _xlsx([known_row, _spot()], extra_headers=("Transaction ID",))
+    batch, _ = _import(case, content, _options())
+    known, other = _raw(case, batch)
+    existing = MexcNativeImporter._existing
+
+    def without_owner_check(importer):
+        index, roots, root_ids = existing(importer)
+        root_ids[known.raw_object_id].clear()
+        return index, roots, root_ids
+
+    # Persist a link to the second candidate as accepted before the ID owner was enforced.
+    content = _xlsx([_funding(**{"Record ID": provider_id})], "funding_other", extra_headers=("Record ID",))
+    wrong = _options("funding_other", decisions={"2": _decision("link_existing", other.raw_object_id)})
+    with monkeypatch.context() as legacy:
+        legacy.setattr(MexcNativeImporter, "_existing", without_owner_check)
+        _import(case, content, wrong)
+
+    repeated = _xlsx([known_row], extra_headers=("Transaction ID",), revision="regenerated")
+    preview = _preview(case, repeated, _options())
+    row, = _native(preview)["rows"]
+    assert not preview.can_import
+    assert row["status"] == "invalid"
+    assert not row["candidates"]
+    assert "bereits mehreren Buchungen zugeordnet" in row["reason"]
+    _reject_before_batch(case, monkeypatch, repeated, _options())
+
+    unrelated = _xlsx([_spot(**{"Transaction ID": "SYNTHETIC-DIFFERENT-ID", "Quantity": "1"})],
+                      extra_headers=("Transaction ID",))
+    assert _preview(case, unrelated, _options()).can_import
+    assert _positions(case) == {(LEDGER_ACCOUNT, "DEMOCOIN"): D("5.0")}
 
 
 @pytest.mark.parametrize("action", ["link_existing", "separate"])

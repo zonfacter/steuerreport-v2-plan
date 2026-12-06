@@ -265,10 +265,10 @@ class MexcNativeImporter:
         except MexcValidationError as exc:
             report.blocking_reasons.append(str(exc))
             index, roots, root_ids = {}, {}, {}
-        provider_ids = defaultdict(set)
+        provider_roots = defaultdict(set)
         for raw_id, root in roots.items():
             for provider_id in root_ids[raw_id]:
-                provider_ids[(root["uid"], root["account"], provider_id)].add(root["signature"])
+                provider_roots[(root["uid"], root["account"], provider_id)].add(raw_id)
         seen_provider_ids = set()
         prepared = []
         valid_decisions = set()
@@ -285,14 +285,19 @@ class MexcNativeImporter:
                 self._row(row, detected, time_column, basis, options, meta, item)
                 if meta["role"] == "book" and not duplicate:
                     provider = meta.get("provider_id")
-                    if provider:
-                        key = (meta["uid"], meta["account"], provider)
-                        if key in seen_provider_ids or provider_ids.get(key, {meta["signature"]}) != {meta["signature"]}:
-                            raise MexcValidationError("Wiederholte oder widerspruechliche Provider-Buchungs-ID.")
-                        seen_provider_ids.add(key)
                     candidates = index.get(meta["signature"], [])
                     if provider:
-                        candidates = [c for c in candidates if not c.provider_id or c.provider_id == provider]
+                        key = (meta["uid"], meta["account"], provider)
+                        known_roots = provider_roots.get(key, set())
+                        if len(known_roots) > 1:
+                            raise MexcValidationError("Provider-Buchungs-ID ist bereits mehreren Buchungen zugeordnet; Originalbelege pruefen.")
+                        if key in seen_provider_ids or any(roots[raw_id]["signature"] != meta["signature"] for raw_id in known_roots):
+                            raise MexcValidationError("Wiederholte oder widerspruechliche Provider-Buchungs-ID.")
+                        seen_provider_ids.add(key)
+                        if known_roots:
+                            candidates = [candidate for candidate in candidates if candidate.raw_object_id in known_roots]
+                        else:
+                            candidates = [candidate for candidate in candidates if not candidate.provider_id]
                     item.candidates = candidates
                     facts = [{"raw_object_id": c.raw_object_id,
                         **{k: roots[c.raw_object_id].get(k) for k in ("signature", "uid", "account", "file_sha256", "row_number",
