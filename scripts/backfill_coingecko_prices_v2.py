@@ -6,6 +6,7 @@ import json
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -46,7 +47,10 @@ def main() -> None:
             "Preisvorschau verwenden."
         )
 
-    store = DuckDbStore(args.db)
+    db_path = Path(args.db).expanduser()
+    if not db_path.is_file():
+        parser.error("--db muss auf eine vorhandene Datenbankdatei zeigen")
+    store = DuckDbStore(db_path)
     targets = _missing_portfolio_targets(store)
     if args.assets:
         requested = {asset.upper() for asset in args.assets}
@@ -85,6 +89,9 @@ def main() -> None:
         result["price_source"] = source
         result["price_at"] = priced_at
         result["price_at_is_verified"] = False
+        result["price_reference_kind"] = (
+            "daily_reference_candidate" if source == COINGECKO_SOURCE else "unknown"
+        )
         result["note"] = (
             "Ungepruefter Kandidat; Zeit und Assetidentitaet sind nicht "
             "durch archivierte Providerbelege nachgewiesen."
@@ -108,7 +115,7 @@ def main() -> None:
 
 
 def _missing_portfolio_targets(store: DuckDbStore) -> list[dict[str, Any]]:
-    with store.connect() as con:
+    with store.read_existing_snapshot() as snapshot, snapshot.connect() as con:
         rows = con.execute(
             """
             with positions as (
@@ -184,11 +191,20 @@ def _fetch_history_price_eur(
         headers={"accept": "application/json"},
     )
     response.raise_for_status()
-    payload = response.json()
-    price = payload.get("market_data", {}).get("current_price", {}).get("eur")
-    if price is None:
+    payload = response.json(parse_float=Decimal)
+    if not isinstance(payload, dict) or payload.get("id") != coin_id:
+        raise ValueError("historical_price_identity_mismatch")
+    market_data = payload.get("market_data")
+    current_price = market_data.get("current_price") if isinstance(market_data, dict) else None
+    if not isinstance(current_price, dict):
+        raise ValueError("historical_price_response_invalid")
+    value = current_price.get("eur")
+    if value is None:
         return None
-    return Decimal(str(price))
+    price = Decimal(str(value))
+    if not price.is_finite() or price <= 0:
+        raise ValueError("historical_price_value_invalid")
+    return price
 
 
 def _fetch_current_price_eur(*, coin_id: str, timeout: float) -> Decimal | None:

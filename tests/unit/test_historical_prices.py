@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -108,6 +109,76 @@ def test_direct_coingecko_eur_preserves_decimal_precision_and_needs_no_fx(setup)
     assert preview["requests_started"] == 1
     assert preview["rows"][0]["price_eur"] == "140.123456789123456789"
     assert preview["rows"][0]["fx_date"] is None
+
+
+def test_coingecko_provider_responses_keep_legacy_candidate_separate_from_bound_preview(setup, capsys):
+    store, service, _, monkeypatch, limiter = setup
+    script = Path(__file__).resolve().parents[2] / "scripts/backfill_coingecko_prices_v2.py"
+    spec = importlib.util.spec_from_file_location("legacy_coingecko_comparison", script)
+    legacy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(legacy)
+    timestamp = datetime(2024, 6, 2, 12, tzinfo=timezone.utc)
+    monkeypatch.setitem(legacy.ASSET_IDS, "SOL", "solana")
+    monkeypatch.setattr(legacy, "_missing_portfolio_targets", lambda _: [
+        {"asset": "SOL", "priced_at": timestamp},
+    ])
+    monkeypatch.setattr("sys.argv", ["backfill", "--db", str(store.path)])
+    received = []
+    responses = (
+        (200, b'{"id":"other","market_data":{"current_price":{"eur":"140.12"}}}',
+         "historical_price_identity_mismatch"),
+        (429, b'{"error":"synthetic rate limit"}', "historical_price_http_429"),
+        (200, b'{"id":"solana","market_data":{"current_price":{"eur":140.123456789123456789}}}', None),
+    )
+    before = service._revision()
+    previous_previews = {}
+    for http_status, body, problem in responses:
+        def handle(request):
+            received.append(request)
+            assert request.url.path == "/api/v3/coins/solana/history"
+            assert request.url.params["date"] == "2024-06-02"
+            assert request.url.params["localization"] == "false"
+            return httpx.Response(http_status, content=body)
+
+        transport = httpx.MockTransport(handle)
+        monkeypatch.setattr(module, "managed_client", lambda **kwargs: managed_client(
+            transport=transport, limiter=limiter, clock=limiter._clock, monotonic=limiter._monotonic,
+            max_retries=0, **kwargs,
+        ))
+        with httpx.Client(transport=transport) as client:
+            monkeypatch.setattr(legacy.httpx, "get", client.get)
+            legacy.main()
+        cli = json.loads(capsys.readouterr().out)
+        legacy_row, = cli["targets"]
+        request, preview = fetched(service, provider="coingecko", max_requests=1)
+        preview_row, = preview["rows"]
+        provider_response, = preview["evidence"]
+        sha = hashlib.sha256(body).hexdigest()
+        assert provider_response["sha256"] == sha
+        assert provider_response["http_status"] == http_status
+        assert provider_response["params"]["date"] == preview_row["price_date"] == "2024-06-02"
+        assert preview_row["evidence_request_ids"] == [provider_response["request_evidence_id"]]
+        assert preview_row["evidence_sha256"] == [sha]
+        assert service.evidence(request.request_id, sha) == body
+        assert cli["created"] == cli["ready"] == 0 and cli["pipeline"] is None
+        if problem:
+            assert legacy_row["status"] == "error" and "price_eur" not in legacy_row
+            assert problem in legacy_row["error"] or str(http_status) in legacy_row["error"]
+            assert preview_row["status"] == "open" and preview_row["reason"] == problem
+            assert preview["prices_count"] == 0
+        else:
+            assert legacy_row["status"] == "candidate_unverified"
+            assert legacy_row["price_reference_kind"] == "daily_reference_candidate"
+            assert legacy_row["price_at_is_verified"] is False
+            assert preview_row["status"] == "fetched" and preview["prices_count"] == 1
+            assert preview_row["valuation_origin"]["price_observed_at"] is None
+            assert legacy_row["price_at"] == preview_row["priced_at"] == "2024-06-02T00:00:00+00:00"
+            assert legacy_row["price_eur"] == preview_row["price_eur"] == "140.123456789123456789"
+        path = service._directory(request.request_id) / "preview.json"
+        previous_previews[path] = path.read_bytes()
+    assert len(received) == 2 * len(responses)
+    assert all(path.read_bytes() == original for path, original in previous_previews.items())
+    assert service._revision() == before and not store.list_price_points()
 
 
 @pytest.mark.parametrize("scope", ["tax_required", "all_observed"])

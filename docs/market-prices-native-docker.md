@@ -20,14 +20,13 @@ in der V2-Konfiguration implementiert keinen entsprechenden V2-Connector.
 Die native Solana-Bestandsansicht versucht ferner Jupiter-Preise und fuer SOL
 einen CoinGecko-Fallback; daraus folgt kein allgemeiner taeglicher Kursjob.
 
-Der aeltere direkte V2-Backfill und die neuere Preisvorschau unterscheiden
-sich bei der Evidenz. In rc40 sendet der direkte Altpfad das Datum als
-`DD-MM-YYYY`, obwohl die offizielle Dokumentation `YYYY-MM-DD` nennt.
-Der Entwicklungsstand korrigiert das Datumsformat mit Mock-Test; ein Live-Test
-des alten oder neuen Formats wurde nicht durchgefuehrt. Das Gesamtproblem wird in
+Der aeltere direkte V2-Backfill und die neuere Preisvorschau senden das
+CoinGecko-Datum in `YYYY-MM-DD` und pruefen die Antwort-ID. Nur die
+Vorschau archiviert die Rohantwort zusammen mit HTTP-Status, Abrufzeit,
+Anfragetag und eindeutiger Anfrage-Evidenz. Beim direkten Backfill kann
+die ausdruecklich ausgefuehrte Aktion Preise schreiben und die Pipeline
+neu berechnen. Ein Live-Test mit einem Anbieter-Tarif steht aus.
 [Issue #39](https://github.com/zonfacter/steuerreport-v2-plan/issues/39)
-verfolgt. Der direkte Altpfad darf nicht als gleichwertige beweisgebundene
-Vorschau dargestellt werden.
 
 ## Bedienung des vorhandenen V2-Standes
 
@@ -81,15 +80,17 @@ jeden Token oder jeden vergangenen Tag.
 
 ## Aelteres CoinGecko-Backfill-Skript
 
-`scripts/backfill_coingecko_prices_v2.py` ist nur eine ungepruefte
-Kandidatenvorschau. `--execute` ist vor Datenbank- und Netzwerkzugriff
-gesperrt: Das Skript archiviert weder einen ausreichenden Providerbeleg noch
-beweist sein Symbolmapping die Assetidentitaet. Auch ein gespeicherter
-Abfragezeitpunkt ist kein belegter Kurszeitpunkt. Bereits vorhandene Werte
-werden durch diese Sperre nicht automatisch bewertet oder veraendert.
+`scripts/backfill_coingecko_prices_v2.py` erstellt eine
+Kandidatenvorschau aus einer vorhandenen Datenbank. Es oeffnet diese
+schreibgeschuetzt und initialisiert oder migriert das Schema nicht.
+`--execute` bleibt vor Datenbank- und Netzwerkzugriff gesperrt. Die
+CoinGecko-Antwort muss die angefragte Coin-ID enthalten. Das lokale
+Symbolmapping und die Kandidatenausgabe allein belegen keine
+Assetidentitaet oder historische Einzelbeobachtung.
 
 Der historische Abruf verwendet das UTC-Datum im Format `YYYY-MM-DD`; die
 [CoinGecko-Referenz](https://docs.coingecko.com/reference/coins-id-history)
 beschreibt fuer diesen Endpunkt einen Snapshot um 00:00 UTC. Die separate,
-ausdruecklich aktivierbare aktuelle Ersatzabfrage ist keine historische
-Beobachtung und rechtfertigt keine Jahres- oder Stichtagsfreigabe.
+ausdruecklich aktivierbare aktuelle Ersatzabfrage bleibt als aktuelle
+Quelle und zeitlich ungepruefter Kandidat gekennzeichnet. Bei einer
+abweichenden Antwort-ID startet das Skript keine Ersatzabfrage.
