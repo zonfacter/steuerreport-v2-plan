@@ -9,6 +9,7 @@ from pathlib import Path
 import zipfile
 
 from fastapi.testclient import TestClient
+import pytest
 
 from steuerreport_v2 import __version__
 from steuerreport_v2.api.app import create_app
@@ -23,7 +24,7 @@ from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_filing_audit import TaxFilingAuditService
 
 
-def _package(year: int = 2025) -> bytes:
+def _package(year: int = 2025, *, empty_filing: bool = False, include_tax_lines: bool = False) -> bytes:
     summary_path = f"02_Steuerliche_CSVs/tax-year-{year}-filing-summary.json"
     summary = {
         "year": year,
@@ -37,6 +38,10 @@ def _package(year: int = 2025) -> bytes:
         "tax_free_private_disposals_eur": "0",
         "tax_free_lines_count": 0,
     }
+    if empty_filing:
+        for field in ("taxable_private_disposals_eur", "taxable_disposal_proceeds_eur",
+                      "acquisition_cost_eur", "rewards_mining_staking_income_eur"):
+            summary[field] = "0"
     summary_bytes = json.dumps(summary).encode("utf-8")
     manifest = {
         "generated_at": "2026-07-05T10:31:21+00:00",
@@ -50,11 +55,47 @@ def _package(year: int = 2025) -> bytes:
             }
         ],
     }
+    tax_lines_name = "02_Steuerliche_CSVs/tax-lines.csv"
+    tax_lines_content = b"Datum_Verkauf,Asset,Menge,Anschaffungskosten_EUR,Veraeusserungserloes_EUR,Gewinn_Verlust_EUR\n"
+    if include_tax_lines:
+        manifest["files"].append({
+            "path": tax_lines_name,
+            "source_endpoint": "/api/v1/export/tax-lines.csv",
+            "size_bytes": len(tax_lines_content),
+            "sha256": hashlib.sha256(tax_lines_content).hexdigest(),
+        })
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as package:
         package.writestr("00_Manifest/year-evidence-manifest.json", json.dumps(manifest))
         package.writestr(summary_path, summary_bytes)
+        if include_tax_lines:
+            package.writestr(tax_lines_name, tax_lines_content)
     return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("include_tax_lines", "expected_status", "expected_count"),
+    [(False, "not_available", None), (True, "partial", 0)],
+    ids=["aggregate_only", "explicitly_empty_line_export"],
+)
+def test_equal_annual_aggregates_do_not_claim_identical_detail_coverage(
+    tmp_path, include_tax_lines, expected_status, expected_count,
+):
+    store = DuckDbStore(tmp_path / "synthetic-filing-audit.duckdb")
+    service = TaxFilingAuditService(store)
+    original = _package(empty_filing=True, include_tax_lines=include_tax_lines)
+    snapshot = service.snapshots.capture_package(
+        year=2025, package_bytes=original, request=TaxFilingSnapshotCaptureRequest(state="reference"), source_kind="test",
+    ).snapshot
+    report = service.build(2025, materialize=False)
+    assert report.reproducibility.sums_identical
+    assert not report.reproducibility.delta_list_identical
+    assert "reference_detail_coverage" in report.reproducibility.differences
+    assert report.tax_line_count_reference == expected_count
+    assert report.detail_comparison_status == expected_status
+    assert f"Detailabdeckung: {expected_status}" in service._markdown(report)
+    assert service.build(2025, materialize=False).report_id == report.report_id
+    assert service.snapshots.read_package(snapshot.snapshot_id) == original
 
 
 def test_audit_snapshot_metadata_and_unknown_cause_are_explicit(tmp_path: Path):
@@ -185,8 +226,8 @@ def test_audit_hash_binds_the_current_tax_line_lineage_and_recorded_event_prices
     assert price.fx_rate_to_eur == Decimal("0.91")
     assert price.fx_date == origin.fx_date
     assert price.source_sha256 == origin.source_sha256
-    assert report.detail_comparison_status == "partial"
-    assert "reference_price_fx_not_manifested" in detail.reference_gaps
+    assert report.detail_comparison_status == "not_available"
+    assert detail.reference_gaps == ["reference_details_unavailable"]
     assert service.build(2025, materialize=False).report_content_sha256 == report.report_content_sha256
 
     # The current price table cannot replace a recorded input from the completed calculation.

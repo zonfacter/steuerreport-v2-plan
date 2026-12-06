@@ -2407,6 +2407,17 @@ Unbekannte Ursachen erhalten immer eine gesonderte Erklaerung und bleiben
 reviewpflichtig. Der Status `reconciliation_failed` wird gesetzt, sobald die
 Einzelpositionen nicht exakt auf eine der sechs geforderten Summen ueberleiten.
 
+Im Auditvertrag `tax-filing-audit-v3` meldet `detail_comparison_status` den
+Umfang der archivierten Positionsdaten. `not_available` gilt, wenn kein
+gebundener Export mit Steuerzeilen, Einkuenften oder Derivatezeilen vorliegt.
+`partial` setzt mindestens einen dieser Exporte voraus. Ein vorhandener
+Steuerzeilenexport mit Kopfzeile und ohne Datenzeilen zaehlt als leerer Export.
+`reproducibility.delta_list_identical` kann nur bei Vorliegen aller drei
+Exporte und ohne ermittelte Deltas wahr sein. Bei fehlenden Exporten nennt
+`reproducibility.differences` die Luecke `reference_detail_coverage`. Die
+rechnerische Summenueberleitung bleibt verfuegbar. Ohne archivierte
+Positionsdaten bleibt die Identitaet der Einzelpositionen offen.
+
 Der Report ruft read-only die Vergleichs-, Snapshot-, Methodik-, Treiber-,
 Umsatz- und drei Gain-Evidence-Routen ab. Handels-/Swapvolumen,
 tatsaechliche EUR-Einzahlungen, EUR-Auszahlungen, steuerliche Ergebnisse und
