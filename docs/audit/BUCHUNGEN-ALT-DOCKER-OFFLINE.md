@@ -74,3 +74,17 @@ bestätigt weder dieselben Methoden noch eine vollständige Datenmigration.
 Externe Abgabepakete, Anbieterkursoriginale, Einkunftsgruppen und Derivate
 liegen außerhalb dieses ersten Vergleichsumfangs. Archivierte und laufende
 Abgabestände werden durch den Vergleich nicht verändert oder freigegeben.
+
+## Prüfnachweis Dezember 2026
+
+Eine synthetische Teilveräußerung 2025 verweist testweise auf einen anderen
+Kauf aus 2024 mit gleichem Datum und gleicher Bewertung. Der frühere
+Vergleich meldete dafür keine abweichende Steuergruppe. Der neue Vergleich
+meldet den Widerspruch, während die Jahresbeträge weiterhin übereinstimmen.
+
+Eine getrennte schreibgeschützte Prüfung der gebundenen nativen V2-Kopie
+und der zugehörigen Docker-Vergleichskopie fand in den gespeicherten
+Steuerläufen keine fehlenden verknüpften Lots und keine Widersprüche beim
+Anschaffungsereignis, Datum, Asset oder Depot. Keiner der beiden Läufe
+speicherte zusätzliche Ursprungslots. Dieser Befund bestätigt die
+geprüften gespeicherten Verknüpfungen innerhalb der Datenbanken.
