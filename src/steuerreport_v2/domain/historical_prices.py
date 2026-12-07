@@ -453,6 +453,8 @@ class HistoricalPriceService:
     def _manual_request_document(request, price_file, fx_file):
         payload = request.model_dump(mode="json")
         payload.pop("request_id", None)
+        if request.expected_covered_price_id is None:
+            payload.pop("expected_covered_price_id", None)
         payload["price_evidence"].pop("content_base64", None)
         payload["price_evidence"].update(
             sha256=price_file["sha256"], byte_length=price_file["byte_length"]
@@ -515,6 +517,16 @@ class HistoricalPriceService:
 
         with self._lock(self._path("collection")), self._lock(self._directory(request.request_id)):
             directory = self._directory(request.request_id)
+            request_doc = self._manual_request_document(request, price_file, fx_file)
+            request_path = directory / "request.json"
+            preview_path = directory / "preview.json"
+            if request_path.exists():
+                if self._json(request_path) != request_doc:
+                    fail("historical_price_request_conflict")
+                if not preview_path.exists():
+                    fail("historical_price_incomplete_request")
+                return self.get(request.request_id)
+
             plan = self._full_plan(query)
             if plan["plan_sha256"] != request.plan_sha256:
                 fail("historical_price_plan_stale")
@@ -526,7 +538,16 @@ class HistoricalPriceService:
             if len(matches) != 1:
                 fail("historical_price_manual_need_not_found")
             need = matches[0]
-            if need.get("status") not in {"planned", "blocked"}:
+            supersedes = None
+            expected_price_id = request.expected_covered_price_id
+            if expected_price_id is not None:
+                if (query.scope != "all_observed" or need.get("status") != "covered"
+                        or need.get("covered_price_id") != expected_price_id):
+                    fail("historical_price_manual_covered_price_changed")
+                if price_time <= as_utc(datetime.fromisoformat(need["priced_at"])):
+                    fail("historical_price_manual_covered_price_not_newer")
+                supersedes = {key: need[key] for key in ("covered_price_id", "price_eur", "priced_at", "source")}
+            elif need.get("status") not in {"planned", "blocked"}:
                 fail("historical_price_manual_need_not_open")
             if not self._manual_identity_is_clear(need):
                 fail("historical_price_manual_identity_ambiguous")
@@ -605,21 +626,14 @@ class HistoricalPriceService:
                 "fx": fx_observation,
                 "fx_block_reason": fx_reason,
             }
+            if supersedes is not None:
+                manual_submission["supersedes"] = supersedes
             manual_submission_sha = digest(manual_submission)
             evidence_key = digest({
                 "need_sha256": need_sha,
                 "price_evidence_sha256": price_file["sha256"],
                 "fx_evidence_sha256": fx_file["sha256"] if fx_file else None,
             })
-            request_doc = self._manual_request_document(request, price_file, fx_file)
-            request_path = directory / "request.json"
-            preview_path = directory / "preview.json"
-            if request_path.exists():
-                if self._json(request_path) != request_doc:
-                    fail("historical_price_request_conflict")
-                if not preview_path.exists():
-                    fail("historical_price_incomplete_request")
-                return self.get(request.request_id)
             previous = self._existing_manual_preview(evidence_key, manual_submission_sha)
             if previous is not None:
                 return previous

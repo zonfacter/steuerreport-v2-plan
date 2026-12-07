@@ -223,7 +223,17 @@ eine eigene menschliche Aktion. Archivierte Abgabesnapshots bleiben erhalten.
 ### Manueller Einzelbeleg
 
 Der additive Endpunkt `POST /api/v1/prices/historical/manual-previews` startet
-bei genau einer offenen Planzeile. Der Request bindet Asset/Identitaet,
+bei genau einer offenen Planzeile. Im Umfang `all_observed` kann der Anwender
+alternativ mit `expected_covered_price_id` einen bereits abgedeckten Tag
+auswaehlen. Er uebergibt die `covered_price_id` aus dem aktuellen gehashten
+Plan. Der neue Beleg muss zeitlich nach dem gebundenen Kurs und spaetestens
+beim ersten Ereignis des Assets an diesem UTC-Tag liegen. Das umfasst auch
+Gegenbuchungen und Gebuehren. Die Vorschau bindet den bisherigen Kurspunkt
+unter `manual_submission.supersedes`. Die Uebernahme ergaenzt den Kurspunkt
+und berechnet die vom Kurs beeinflussten Finanzdaten neu. Der aeltere Punkt
+bleibt als eigene Beobachtung im Kursledger erhalten.
+
+Der Request bindet Asset/Identitaet,
 UTC-Preistag, Planhash, Wert, Einheit, Belegquelle und den SHA-256 des
 unveraenderten Originaldokuments. PDF, CSV, Bild- oder Textbelege werden als
 Originalbytes in den privaten SHA-adressierten Belegspeicher uebernommen; die
@@ -261,9 +271,9 @@ Metainformation und kein bestaetigter Zeitstempel des Anbieters.
   manuelle Originale als Binaerdatei; Anbieterantworten behalten ihr bisheriges
   JSON-Verhalten.
 
-- `POST /api/v1/prices/historical/manual-previews`: isolierte manuelle
-  EUR- oder USD/FX-Vorschau fuer genau einen offenen Bedarf; keine externe
-  Anfrage oder produktive Finanzdatenbank-Aenderung.
+- `POST /api/v1/prices/historical/manual-previews` erstellt eine lokale
+  EUR- oder USD/FX-Vorschau fuer einen offenen Bedarf oder einen ausdruecklich
+  gebundenen abgedeckten Tag.
 
 - `POST /api/v1/prices/historical/plan`: rein lokaler Bedarf mit Plan-SHA256.
 - Additive Queryfelder: `scope=tax_required|all_observed`, `page` und

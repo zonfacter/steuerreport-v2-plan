@@ -58,12 +58,12 @@ _OBSERVED_SQL = f"""
     )
     select y.asset, y.price_date, y.event_year, y.event_count, y.event_types,
            g.first_event_at, i.mints, i.invalid_mint_type, i.solana_observed,
-           p.price_eur, p.priced_at, p.source
+           p.price_eur, p.priced_at, p.source, p.price_id
     from yearly y
     join global_days g using (asset, price_date)
     join identities i using (asset)
     left join lateral (
-        select price_eur, priced_at, source
+        select price_eur, priced_at, source, price_id
         from price_ledger p
         where upper(p.asset) = y.asset and p.price_eur > 0
           and p.priced_at >= g.price_date and p.priced_at <= g.first_event_at
@@ -150,7 +150,7 @@ def observed_requirements(
     combined = {}
     today = datetime.now(timezone.utc).date()
     for (asset, day, year, count, event_types, first, raw_mints, invalid_type,
-         solana_observed, price_eur, priced_at, source) in rows:
+         solana_observed, price_eur, priced_at, source, price_id) in rows:
         key = (day, asset)
         if key in combined:
             row = combined[key]
@@ -189,6 +189,8 @@ def observed_requirements(
                     priced_at=(fiat.priced_at if fiat else as_utc(priced_at)).isoformat(),
                     source=fiat.source if fiat else source,
                 )
+                if fiat is None:
+                    row["covered_price_id"] = price_id
             elif not identifier or day >= today:
                 row.update(status="blocked", reason="asset_not_configured" if not identifier else "future_date")
         combined[key] = row

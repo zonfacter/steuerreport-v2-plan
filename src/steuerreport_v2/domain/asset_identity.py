@@ -179,5 +179,6 @@ class AssetIdentityIndex:
                         row.update(status="planned", reason=None)
             if reason:
                 existing_reason = row.get("reason") if row.get("status") == "blocked" else None
+                row.pop("covered_price_id", None)
                 row.update(status="blocked", reason=existing_reason if existing_reason and existing_reason != "asset_not_configured" else reason,
                            price_eur=None, priced_at=None, source=None)

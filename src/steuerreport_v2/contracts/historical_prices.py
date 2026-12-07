@@ -167,6 +167,7 @@ class ManualHistoricalPricePreviewRequest(BaseModel):
     price_evidence: ManualPriceEvidenceFile
     fx_evidence: ManualPriceEvidenceFile | None = None
     fx_observations: list[ManualFxObservation] = Field(default_factory=list, max_length=50)
+    expected_covered_price_id: str | None = Field(default=None, strict=True, min_length=1, max_length=150)
 
     @field_validator("asset")
     @classmethod
