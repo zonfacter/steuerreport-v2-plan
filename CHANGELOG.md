@@ -8,6 +8,8 @@
 - Der Abgabeaudit meldet Einzelpositionsdeltas nur für Bereiche mit einem
   verifizierten Detail-CSV. Leere und fehlende Referenzexporte bleiben
   unterscheidbar. Archivierte Derivatezeilen werden im Exportformat eingelesen.
+- Die Reward-Einzelpositionen im Abgabeaudit verwenden dieselbe gespeicherte
+  FIFO-Bewertung wie die Steuerjahressumme und das Jahres-ZIP.
 
 - Der Helium-Legacy-Import stimmt Gebühren je Zahler und Transaktion über
   Import-Batches hinweg ab. Widersprüchliche Gebührenbelege werden zur Prüfung
