@@ -163,6 +163,50 @@ def _count_optional(con, tables, name, *, run_id=None):
     return con.execute(f"select count(*) from {name} where run_id=?", [run_id]).fetchone()[0]
 
 
+def _lot_origin(lot, lot_index, events):
+    origin_id = lot.get("origin_lot_id")
+    if not origin_id:
+        return None, False
+    origin = lot_index.get(origin_id)
+    if origin is None or origin.get("origin_lot_id") or origin["source_event_id"] not in events:
+        return None, True
+    return origin["source_event_id"], False
+
+
+def _bind_tax_line_basis(line, lot, events):
+    stored_source = line.get("acquisition_source_event_id")
+    stored_date = line.get("acquired_at")
+    issues = []
+    conflicts = {}
+    if lot is None:
+        issues.append("lot_reference_missing")
+        source, acquired = stored_source, stored_date
+    else:
+        source, acquired = lot["source_event_id"], lot["acquired_at"]
+        for issue, stored, linked in (
+            ("acquisition_event_mismatch", stored_source, source),
+            ("acquisition_date_mismatch", stored_date, acquired),
+            ("lot_asset_mismatch", line["asset"], lot["asset"]),
+            ("lot_pool_mismatch", line.get("pool_id"), lot.get("pool_id")),
+            ("origin_lot_mismatch", line.get("origin_lot_id"), lot.get("origin_lot_id")),
+        ):
+            if stored not in (None, "") and stored != linked:
+                conflicts[issue] = {"stored": stored, "linked": linked}
+        if lot["origin_reference_missing"]:
+            issues.append("origin_lot_reference_missing")
+    if source not in events:
+        issues.append("acquisition_event_missing")
+    if not isinstance(acquired, datetime):
+        issues.append("acquisition_date_missing")
+    line.update(
+        acquisition_source_event_id=source, acquired_at=acquired,
+        basis_reference_missing=bool(issues), basis_conflicts=conflicts,
+        basis_evidence_issues=[*issues, *conflicts],
+        origin_source_event_id=lot and lot["origin_source_event_id"],
+        linked_lot=lot and {field: lot.get(field) for field in ("pool_id", "quantity_total", "cost_basis_eur_total")},
+    )
+
+
 def _read_snapshot(path, year):
     path = path.expanduser().absolute()
     stamp = offline_database_stamp(path)
@@ -179,6 +223,8 @@ def _read_snapshot(path, year):
         run = _reported_run(con)
         lots = list(_rows(con, "select * from tax_lots", ("lot_id", "source_event_id", "asset", "acquired_at", *_LOT_FIELDS)))
         lot_index = {lot["lot_id"]: lot for lot in lots}
+        for lot in lots:
+            lot["origin_source_event_id"], lot["origin_reference_missing"] = _lot_origin(lot, lot_index, events)
         tax_lines = []
         lines_count = 0
         for line in _rows(con, "select * from tax_lines", ("source_event_id", "lot_id", "asset", "disposed_at", *_TAX_FIELDS)):
@@ -187,12 +233,7 @@ def _read_snapshot(path, year):
                 raise BookingComparisonError("tax_disposal_time_unavailable")
             if year is not None and reporting_tax_year(line["disposed_at"]) != year:
                 continue
-            lot = lot_index.get(line["lot_id"])
-            line["acquisition_source_event_id"] = line.get("acquisition_source_event_id") or (lot and lot["source_event_id"])
-            line["acquired_at"] = line.get("acquired_at") or (lot and lot["acquired_at"])
-            line["basis_reference_missing"] = (
-                lot is None or line["acquisition_source_event_id"] not in events or line["acquired_at"] is None
-            )
+            _bind_tax_line_basis(line, lot_index.get(line["lot_id"]), events)
             tax_lines.append(line)
         if (run is None and (lines_count or lots)) or (run is not None and run["tax_lines_count"] != lines_count):
             raise BookingComparisonError("tax_run_unbound")
@@ -409,7 +450,7 @@ def _event_changes(left, right, matches):
     return pairs
 
 
-def _comparison_groups(left, right, matches, *, tax):
+def _comparison_groups(left, right, matches, *, tax, native_lots=True):
     fields = _TAX_FIELDS if tax else _LOT_FIELDS
     date_fields = ("acquired_at", "disposed_at") if tax else ("acquired_at",)
     detail_fields = (*fields, *date_fields, "pool_id", "fifo_method")
@@ -434,16 +475,31 @@ def _comparison_groups(left, right, matches, *, tax):
             value = {field: row.get(field) for field in detail_fields}
             if tax:
                 value["basis_reference_missing"] = row["basis_reference_missing"]
+                value["basis_evidence_issues"] = row.get("basis_evidence_issues", [])
+                value["basis_conflicts"] = row.get("basis_conflicts", {})
+                if native_lots:
+                    value["linked_lot"] = row["linked_lot"]
                 if "v1_classification" in row:
                     value["v1_classification"] = row["v1_classification"]
+            if native_lots:
+                origin_source = row["origin_source_event_id"]
+                value["origin_acquisition_identity"] = identity(side, origin_source) if origin_source else None
+                if not tax:
+                    value["origin_reference_missing"] = row["origin_reference_missing"]
             groups[key][side].append(value)
 
     result = []
     for key, sides in sorted(groups.items()):
         before, after = sorted(sides["legacy"], key=_json), sorted(sides["docker"], key=_json)
+        complete_references = not any(
+            row.get("basis_reference_missing") or row.get("basis_evidence_issues") or row.get("origin_reference_missing")
+            for row in (*before, *after)
+        )
         result.append({
             "identity": key, "legacy": before, "docker": after,
-            "same": [{name: value for name, value in row.items() if name != "v1_classification"} for row in before] == after,
+            "same": complete_references and [
+                {name: value for name, value in row.items() if name != "v1_classification"} for row in before
+            ] == after,
             "metrics": _metrics(before, after, fields),
         })
     return result
@@ -488,7 +544,7 @@ def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, 
     with localcontext() as arithmetic:
         arithmetic.prec = 100
         lots = _comparison_groups(left.lots, right.lots, matches, tax=False) if lot_available else []
-        tax = _comparison_groups(left.tax_lines, right.tax_lines, matches, tax=True) if tax_available else []
+        tax = _comparison_groups(left.tax_lines, right.tax_lines, matches, tax=True, native_lots=lot_available) if tax_available else []
         annual = _annual_reconciliation(left.tax_lines, right.tax_lines, tax) if tax_available else []
     summary = {
         "status": "comparison_completed", "same_method_verified": False, "tax_approval": False, "year": year,
@@ -511,6 +567,10 @@ def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, 
         "docker_tax_lines_with_missing_basis_evidence": sum(
             row["basis_reference_missing"] or row["acquisition_cost_eur"] is None for row in right.tax_lines
         ),
+        "legacy_tax_lines_with_conflicting_basis_evidence": (
+            sum(bool(row["basis_conflicts"]) for row in left.tax_lines) if left.lots_available else None
+        ),
+        "docker_tax_lines_with_conflicting_basis_evidence": sum(bool(row["basis_conflicts"]) for row in right.tax_lines),
         "legacy_unmatched_disposals_all_years": left.unmatched_disposals,
         "docker_unmatched_disposals_all_years": right.unmatched_disposals,
         "legacy_valuation_evidence_rows": left.valuation_evidence_rows,

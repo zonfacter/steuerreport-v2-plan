@@ -56,10 +56,18 @@ FIFO-Lots aller Jahre bleiben sichtbar, sodass die Anschaffung eines
 Teilverkaufs im Vorjahr nachvollziehbar bleibt. Steuerzeilen werden über die
 gebundenen Verkaufs- und Anschaffungsereignisse je Asset gruppiert. Die
 einzelnen Lot-Fragmente bleiben erhalten. Technisch erzeugte Lot-IDs werden
-zur Auflösung ihrer Erwerbsbezüge genutzt. Mengen, Anschaffungskosten, Erlöse
-und Gewinne werden getrennt und exakt als Dezimalzahlen abgeglichen.
-Fehlende Kostenwerte und fehlende Lotbezüge erscheinen separat. Die
-Summenprüfung umfasst auch Zeilen mit einseitig fehlender Zuordnung.
+zur Auflösung ihrer Erwerbsbezüge innerhalb derselben Datenbank genutzt.
+Verweist eine Steuerzeile auf ein anderes Erwerbsereignis, Datum, Asset, Depot
+oder Ursprungslot als das verknüpfte Lot, erscheint der Widerspruch separat.
+Bei älteren Schemata ohne wiederholten Erwerbsbezug stammt dieser aus dem Lot.
+Bei übertragenen Lot-Fragmenten vergleicht der Bericht auch das belegte
+Erwerbsereignis des Ursprungslots. Er gruppiert gleichartige Fragmente und
+leitet aus gleichem Datum oder Betrag keine Einzelidentität ab.
+
+Mengen, Anschaffungskosten, Erlöse und Gewinne werden getrennt und exakt als
+Dezimalzahlen abgeglichen. Fehlende Kostenwerte, fehlende Lotbezüge und
+widersprüchliche Bezüge bleiben auch bei gleichen Jahresbeträgen erkennbar.
+Die Summenprüfung umfasst auch Zeilen mit einseitig fehlender Zuordnung.
 
 Der Bericht vergleicht gespeicherte Buchungen und FIFO-Ergebnisse. Er
 bestätigt weder dieselben Methoden noch eine vollständige Datenmigration.
