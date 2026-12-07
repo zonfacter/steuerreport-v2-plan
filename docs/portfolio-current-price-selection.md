@@ -55,8 +55,12 @@ belegt selbst `fresh` keine echte Anbieter-Kursfrische.
   Preisauswahl, aber ihre eigene bestehende FIFO-Lot-Mengenbasis.
 - Die Token-Risikoauswertung und der Portfolio-Paritaetsvergleich konsumieren
   den Snapshot und koennen deshalb andere Wert- oder Fehlpreisangaben liefern.
-  Der Paritaetsvergleich uebernimmt den numerischen Snapshot-Teilwert bisher
-  ohne das neue Abdeckungsfeld; er ist keine Vollstaendigkeitsfreigabe.
+  Bei `partial` meldet der Paritaetsvergleich die EUR-Gesamtsumme als
+  `missing_v2` und laesst Wert und Differenz offen. Das gilt auch bei einer
+  Nullreferenz und bei Einzelwerten mit unbewerteten Positionen unter demselben
+  kanonischen Asset und Konto. Mengen bleiben vergleichbar. Fuer ein tatsaechlich
+  leeres Portfolio ist die EUR-Gesamtsumme null. Die Abdeckung sagt nur aus, ob
+  die enthaltenen Positionen bewertet sind. Die Kursfrische wird separat angezeigt.
 - Die aktuelle Mengenprojektion im Steuerdienst und die Quellenregistrierung
   lesen Snapshot-Positionen. Diese Aenderung ersetzt weder ihre Mengenregeln noch
   die historischen Ledger-Stichtags- oder Steuer-/FIFO-Preisregeln.

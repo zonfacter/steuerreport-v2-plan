@@ -27,6 +27,7 @@ from steuerreport_v2.contracts.parity import (
     V1ParitySummary,
     V1ParityTaxEventSample,
     V1ParityTaxSourceSummary,
+    V1ReferenceMetric,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.flows import FlowService
@@ -56,47 +57,10 @@ class V1ParityService:
 
     def compare(self) -> V1ParitySummary:
         v2_values = self._v2_metrics()
-        rows: list[V1ParityRow] = []
-        for reference in self.store.list_v1_reference_metrics():
-            key = self._key(
-                scope=reference.scope,
-                metric=reference.metric,
-                unit=reference.unit,
-                year=reference.year,
-                asset=reference.asset,
-                source=reference.source,
-            )
-            v2_value = v2_values.get(key)
-            if v2_value is None and reference.source is not None:
-                v2_value = v2_values.get(
-                    self._key(
-                        scope=reference.scope,
-                        metric=reference.metric,
-                        unit=reference.unit,
-                        year=reference.year,
-                        asset=reference.asset,
-                        source=None,
-                    )
-                )
-            if v2_value is None and reference.value == 0:
-                v2_value = Decimal("0")
-            difference = None if v2_value is None else v2_value - reference.value
-            absolute_difference = None if difference is None else abs(difference)
-            if v2_value is None:
-                status = "missing_v2"
-            elif difference == 0:
-                status = "match"
-            else:
-                status = "diff"
-            rows.append(
-                V1ParityRow(
-                    reference=reference,
-                    v2_value=v2_value,
-                    difference=difference,
-                    absolute_difference=absolute_difference,
-                    status=status,
-                )
-            )
+        rows = [
+            self._comparison_row(reference, self._reference_value(reference, v2_values))
+            for reference in self.store.list_v1_reference_metrics()
+        ]
 
         return V1ParitySummary(
             rows=rows,
@@ -108,6 +72,46 @@ class V1ParityService:
                 (row.absolute_difference for row in rows if row.absolute_difference is not None),
                 default=Decimal("0"),
             ),
+        )
+
+    def _reference_value(
+        self, reference: V1ReferenceMetric, v2_values: dict[MetricKey, Decimal | None]
+    ) -> Decimal | None:
+        key = self._key(reference.scope, reference.metric, reference.unit,
+                        reference.year, reference.asset, reference.source)
+        if key in v2_values:
+            return v2_values[key]
+        without_source = (*key[:-1], None)
+        if reference.source is not None and without_source in v2_values:
+            return v2_values[without_source]
+        if reference.value != 0:
+            return None
+
+        # A current portfolio metric has no year. Metadata on a reference can
+        # identify an unavailable value without making it a dated valuation.
+        scope, metric, unit, _, asset, source = key
+        if (scope, metric, unit) == ("portfolio", "total_value_eur", "EUR"):
+            if v2_values.get((scope, metric, unit, None, None, None), Decimal("0")) is None:
+                return None
+        if (scope, metric, unit) == ("portfolio", "value_eur", "EUR") and asset is not None:
+            if source is not None:
+                if v2_values.get((scope, metric, unit, None, asset, source), Decimal("0")) is None:
+                    return None
+            elif any(candidate[:5] == (scope, metric, unit, None, asset) and value is None
+                     for candidate, value in v2_values.items()):
+                return None
+        return Decimal("0")
+
+    @staticmethod
+    def _comparison_row(reference: V1ReferenceMetric, v2_value: Decimal | None) -> V1ParityRow:
+        difference = None if v2_value is None else v2_value - reference.value
+        status: ParityStatus = "missing_v2" if difference is None else "match" if difference == 0 else "diff"
+        return V1ParityRow(
+            reference=reference,
+            v2_value=v2_value,
+            difference=difference,
+            absolute_difference=None if difference is None else abs(difference),
+            status=status,
         )
 
     def diagnostics(self) -> V1ParityDiagnostics:
@@ -245,57 +249,38 @@ class V1ParityService:
             for reference in self.store.list_v1_reference_metrics()
             if reference.year == year and reference.asset == asset.upper()
         ]
-        tax_values = self._v2_tax_metrics_for_group(year, asset)
+        tax_values = None
+        v2_values = None
         rows: list[V1ParityRow] = []
         for reference in references:
-            v2_value = tax_values.get(
-                (
-                    reference.scope,
-                    reference.metric,
-                    self._canonical_unit(reference.unit),
-                )
-            )
-            if v2_value is None:
-                v2_value = self._v2_metrics().get(
-                    self._key(
-                        scope=reference.scope,
-                        metric=reference.metric,
-                        unit=reference.unit,
-                        year=reference.year,
-                    asset=self._canonical_asset(reference.asset),
-                        source=reference.source,
-                    )
-                )
-            if v2_value is None and reference.source is not None:
-                v2_value = tax_values.get(
-                    (
-                        reference.scope,
-                        reference.metric,
-                        self._canonical_unit(reference.unit),
-                    )
-                )
-            if v2_value is None and reference.value == 0:
-                v2_value = Decimal("0")
-            difference = None if v2_value is None else v2_value - reference.value
-            absolute_difference = None if difference is None else abs(difference)
-            row_status: ParityStatus
-            if v2_value is None:
-                row_status = "missing_v2"
-            elif difference == 0:
-                row_status = "match"
+            if reference.scope.strip().lower() == "portfolio":
+                if v2_values is None:
+                    v2_values = self._v2_metrics()
+                v2_value = self._reference_value(reference, v2_values)
             else:
-                row_status = "diff"
-            if row_status != status:
-                continue
-            rows.append(
-                V1ParityRow(
-                    reference=reference,
-                    v2_value=v2_value,
-                    difference=difference,
-                    absolute_difference=absolute_difference,
-                    status=row_status,
+                if tax_values is None:
+                    tax_values = self._v2_tax_metrics_for_group(year, asset)
+                v2_value = tax_values.get(
+                    (reference.scope, reference.metric, self._canonical_unit(reference.unit))
                 )
-            )
+                if v2_value is None:
+                    if v2_values is None:
+                        v2_values = self._v2_metrics()
+                    v2_value = v2_values.get(
+                        self._key(
+                            scope=reference.scope,
+                            metric=reference.metric,
+                            unit=reference.unit,
+                            year=reference.year,
+                            asset=self._canonical_asset(reference.asset),
+                            source=reference.source,
+                        )
+                    )
+                if v2_value is None and reference.value == 0:
+                    v2_value = Decimal("0")
+            row = self._comparison_row(reference, v2_value)
+            if row.status == status:
+                rows.append(row)
         return rows
 
     def _v2_tax_metrics_for_group(
@@ -1106,25 +1091,30 @@ class V1ParityService:
             )
         return result
 
-    def _v2_metrics(self) -> dict[MetricKey, Decimal]:
+    def _v2_metrics(self) -> dict[MetricKey, Decimal | None]:
         metrics: defaultdict[MetricKey, Decimal] = defaultdict(lambda: Decimal("0"))
+        unavailable: set[MetricKey] = set()
         reference_scopes = {
             reference.scope.strip().lower()
             for reference in self.store.list_v1_reference_metrics()
         }
         if "portfolio" in reference_scopes:
-            self._add_portfolio_metrics(metrics)
+            self._add_portfolio_metrics(metrics, unavailable)
         if "tax" in reference_scopes:
             self._add_tax_metrics(metrics)
         if "flow" in reference_scopes:
             self._add_flow_metrics(metrics)
-        return dict(metrics)
+        return {**metrics, **dict.fromkeys(unavailable)}
 
-    def _add_portfolio_metrics(self, metrics: defaultdict[MetricKey, Decimal]) -> None:
+    def _add_portfolio_metrics(
+        self, metrics: defaultdict[MetricKey, Decimal], unavailable: set[MetricKey]
+    ) -> None:
         snapshot = PortfolioService(self.store).snapshot()
-        metrics[self._key("portfolio", "total_value_eur", "EUR", None, None, None)] += (
-            snapshot.total_value_eur
-        )
+        total_key = self._key("portfolio", "total_value_eur", "EUR", None, None, None)
+        if snapshot.valuation_coverage_status == "partial":
+            unavailable.add(total_key)
+        else:
+            metrics[total_key] += snapshot.total_value_eur
         for position in snapshot.positions:
             metrics[
                 self._key(
@@ -1136,17 +1126,11 @@ class V1ParityService:
                     position.account,
                 )
             ] += position.quantity
-            if position.value_eur is not None:
-                metrics[
-                    self._key(
-                        "portfolio",
-                        "value_eur",
-                        "EUR",
-                        None,
-                        position.asset,
-                        position.account,
-                    )
-                ] += position.value_eur
+            value_key = self._key("portfolio", "value_eur", "EUR", None, position.asset, position.account)
+            if position.value_eur is None:
+                unavailable.add(value_key)
+            else:
+                metrics[value_key] += position.value_eur
 
     def _add_tax_metrics(self, metrics: defaultdict[MetricKey, Decimal]) -> None:
         with self.store.connect() as con:
