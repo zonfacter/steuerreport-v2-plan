@@ -23,7 +23,7 @@ new Function("module", "exports", "require", "window", bundle)(
   loaded, loaded.exports, frontendRequire,
   { location: { origin: "http://synthetic.invalid" } },
 );
-const { parseFilingAuditReport: parse, readBoundedAuditBytes: read } = loaded.exports;
+const { auditReconciliationLabel, parseFilingAuditReport: parse, readBoundedAuditBytes: read } = loaded.exports;
 const hash = "a".repeat(64);
 
 function fixture() {
@@ -98,6 +98,20 @@ async function main() {
     assert.equal(parse(report, "2025").reconciliation[0].reference_value_eur, "0");
   });
 
+  await test("Gleiche Summen belegen keine Einzelüberleitung", () => {
+    const report = fixture();
+    const row = report.reconciliation[0];
+    row.reference_value_eur = row.current_value_eur;
+    row.aggregate_delta_eur = "0";
+    row.individual_delta_eur = null;
+    const parsedRow = parse(report, "2025").reconciliation[0];
+    assert.equal(parsedRow.aggregate_delta_eur, "0");
+    assert.equal(parsedRow.individual_delta_eur, null);
+    assert.equal(parsedRow.residual_eur, null);
+    assert.equal(auditReconciliationLabel(parsedRow), "Einzelpositionsnachweis fehlt");
+    assert.equal(auditReconciliationLabel(parse(fixture(), "2025").reconciliation[0]), "Referenzsumme fehlt");
+  });
+
   const signal = new AbortController().signal;
   await test("Stream genau auf Groessengrenze", async () => {
     assert.equal(new TextDecoder().decode(await read(new Response("12345678"), signal, 8)), "12345678");
@@ -126,7 +140,7 @@ async function main() {
     await assert.rejects(read(new Response("123", { headers: { "Content-Length": "bad" } }), signal, 8));
   });
 
-  assert.equal(passed.length, 23, "Alle festgelegten Gegenproben muessen ausgefuehrt werden.");
+  assert.equal(passed.length, 24, "Alle festgelegten Gegenproben muessen ausgefuehrt werden.");
   console.log(JSON.stringify({
     passed: passed.length,
     synthetic: true,

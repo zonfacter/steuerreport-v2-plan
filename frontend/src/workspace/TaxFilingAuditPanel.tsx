@@ -41,7 +41,7 @@ const STATUS_LABELS: Record<FilingAuditReport["status"], string> = {
 };
 const KIND_LABELS: Record<string, string> = {
   tax_line: "Steuerzeile", reward_income_position: "Reward-/Einkommensposition", derivative_line: "Derivatezeile",
-  added: "Hinzugefügt", removed: "Entfallen", changed: "Geändert",
+  added: "Nur im aktuellen Vergleich", removed: "Nur im Referenzvergleich", changed: "Geändert",
 };
 const CAUSE_LABELS: Record<string, string> = {
   new_import: "Neuer Import", previously_unconsidered_source: "Zuvor unberücksichtigte Quelle",
@@ -170,6 +170,12 @@ function Amount({ value }: { value: AuditAmount }) {
   return value === null ? <span>Unbekannt / nicht verfügbar</span> : <><span>{money(value)}</span><small style={{ display: "block", overflowWrap: "anywhere" }}>Exakt: {value} EUR</small></>;
 }
 
+export function auditReconciliationLabel(row: AuditReconciliation): string {
+  if (row.status === "reconciled") return "Rechnerisch erklärt";
+  if (row.status === "reconciliation_failed") return "Rest ungeklärt";
+  return row.aggregate_delta_eur === null ? "Referenzsumme fehlt" : "Einzelpositionsnachweis fehlt";
+}
+
 export function TaxFilingAuditPanel({ year }: { year: string }) {
   const [state, setState] = useState<{ year: string; report?: FilingAuditReport; jsonSha256?: string; stale: boolean; error: string }>({ year, stale: false, error: "" });
   const [busy, setBusy] = useState(false);
@@ -277,9 +283,10 @@ export function TaxFilingAuditPanel({ year }: { year: string }) {
       <p>{report.reference ? `Referenz ${report.reference.snapshot_id}; Integritätsstatus ${report.reference.integrity_status}.` : "Kein unveränderlicher Referenzstand vorhanden. Ein Alt-/Neu-Vergleich ist damit nicht vollständig verfügbar."} Steuerzeilen: Referenz {report.tax_line_count_reference === null ? "unbekannt" : report.tax_line_count_reference}, aktuell {report.tax_line_count_current}.</p>
       <details><summary>Prüfbindung</summary><dl style={{ overflowWrap: "anywhere" }}><dt>Bericht-ID</dt><dd><code>{report.report_id}</code></dd><dt>Auditinhalt SHA-256</dt><dd><code>{report.report_content_sha256}</code></dd><dt>Markdown SHA-256</dt><dd><code>{report.markdown_content_sha256}</code></dd></dl></details>
       <h4>Überleitung der Jahresaggregate</h4>
-      <div className="wsTableScroll"><table><thead><tr><th>Bereich</th><th>Referenz</th><th>Aktuell</th><th>Aggregatdelta</th><th>Einzeldeltas</th><th>Restdifferenz</th><th>Überleitung</th></tr></thead><tbody>{report.reconciliation.slice(0, 50).map((row, index) => <tr key={`${row.key}:${index}`}><td>{row.label}</td><td><Amount value={row.reference_value_eur} /></td><td><Amount value={row.current_value_eur} /></td><td><Amount value={row.aggregate_delta_eur} /></td><td><Amount value={row.individual_delta_eur} /></td><td><Amount value={row.residual_eur} /></td><td>{row.status === "reconciled" ? "Rechnerisch erklärt; kein Vollständigkeitsnachweis" : row.status === "not_available" ? "Nicht vergleichbar" : "Rest ungeklärt"}</td></tr>)}</tbody></table></div>
+      <div className="wsTableScroll"><table><thead><tr><th>Bereich</th><th>Referenz</th><th>Aktuell</th><th>Aggregatdelta</th><th>Einzeldeltas</th><th>Restdifferenz</th><th>Überleitung</th></tr></thead><tbody>{report.reconciliation.slice(0, 50).map((row, index) => <tr key={`${row.key}:${index}`}><td>{row.label}</td><td><Amount value={row.reference_value_eur} /></td><td><Amount value={row.current_value_eur} /></td><td><Amount value={row.aggregate_delta_eur} /></td><td><Amount value={row.individual_delta_eur} /></td><td><Amount value={row.residual_eur} /></td><td>{auditReconciliationLabel(row)}</td></tr>)}</tbody></table></div>
       {report.reconciliation.length > 50 && <p>Anzeige auf 50 Aggregatzeilen begrenzt. Der gebundene JSON-Bericht enthält den vollständigen Serverumfang.</p>}
       <h4>Ermittelte Positionsänderungen</h4>
+      {report.deltas.length > 0 && <p>Bei fehlender eindeutiger Identität bleibt die Zuordnung zwischen Referenz und aktuellem Lauf offen.</p>}
       {shown.length === 0 ? <p>Keine Positionsdeltas ermittelt. Das bestätigt bei partieller oder fehlender Detailabdeckung keine vollständige Positionsgleichheit.</p> : <div className="wsTableScroll"><table><thead><tr><th>Position</th><th>Änderung</th><th>Alt</th><th>Neu</th><th>Delta</th><th>Ursache und Belege</th></tr></thead><tbody>{shown.map((row, index) => <tr key={`${page}:${index}`}><td style={{ maxWidth: "24rem", overflowWrap: "anywhere" }}>{KIND_LABELS[row.position_kind] ?? "Position"} · {row.asset ?? "Asset unbekannt"}<br /><code>{row.stable_event_id_or_fingerprint}</code>{row.source && <small style={{ display: "block" }}>Quelle: {row.source}</small>}</td><td>{KIND_LABELS[row.change_kind] ?? "Nicht eingeordnet"}</td><td><Amount value={row.old_value_eur} /></td><td><Amount value={row.new_value_eur} /></td><td><Amount value={row.value_delta_eur} /></td><td style={{ maxWidth: "30rem", overflowWrap: "anywhere" }}><strong>{CAUSE_LABELS[row.cause] ?? "Ursache nicht belegt"}</strong><p>{row.cause_explanation}</p><details><summary>Mengen und Lotbezug</summary><p>Menge alt: {row.quantity_old ?? "unbekannt"}; neu: {row.quantity_new ?? "unbekannt"}.</p><p>Lot alt: {row.fifo_lot_old ?? "unbekannt"}; neu: {row.fifo_lot_new ?? "unbekannt"}.</p></details>{row.review_required && <small>Fachliche Prüfung erforderlich</small>}</td></tr>)}</tbody></table></div>}
       <nav aria-label="Audit-Positionsseiten" className="wsPager"><span role="status">{report.deltas.length} Positionsdeltas · Seite {page} von {pages} · höchstens {PAGE_SIZE} je Seite</span><div className="buttonRow"><button type="button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Vorherige Delta-Seite</button><button type="button" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Nächste Delta-Seite</button></div></nav>
       <h4>Offene fachliche Punkte</h4>

@@ -44,10 +44,27 @@ def _zero_reference_package():
         "size_bytes": len(content),
         "sha256": hashlib.sha256(content).hexdigest(),
     }]
+    detail_exports = {
+        "02_Steuerliche_CSVs/tax-year-2025-tax-lines.csv": (
+            b"Datum_Verkauf,Asset,Menge,Anschaffungskosten_EUR,Veraeusserungserloes_EUR,Gewinn_Verlust_EUR\n"
+        ),
+        "02_Steuerliche_CSVs/tax-year-2025-tax-income-guide.csv": (
+            b"Jahr,Asset,Event_Typ,Klassifizierung,Menge,Wert_EUR,Steuerliche_Behandlung,Quellen\n"
+        ),
+        "02_Steuerliche_CSVs/tax-year-2025-derivative-lines.csv": (
+            b"Datum,Quelle,Referenz,Konto,Asset,Menge,Preis_EUR,Ergebnis_EUR,Preisquelle\n"
+        ),
+    }
+    for path, body in detail_exports.items():
+        manifest["files"].append({
+            "path": path, "size_bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+        })
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
         target.writestr(manifest_name, json.dumps(manifest))
         target.writestr(summary_name, content)
+        for path, body in detail_exports.items():
+            target.writestr(path, body)
     return output.getvalue()
 
 
