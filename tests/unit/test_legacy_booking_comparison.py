@@ -31,11 +31,14 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _store(path, *, proceeds="80", file_hash="a" * 64, imported_v1=False):
+def _store(path, *, proceeds="80", file_hash="a" * 64, imported_v1=False, extra_prior_lot=False):
     store = DuckDbStore(path)
     source = "solana_rpc" if imported_v1 else "synthetic"
     batch = store.create_import_batch(ImportBatchCreate(source=source, file_hash=file_hash))
-    for index, (year, month, quantity, quote) in enumerate(((2024, 12, "10", "100"), (2025, 6, "-4", proceeds)), 1):
+    entries = [(2024, 12, "10", "100"), (2025, 6, "-4", proceeds)]
+    if extra_prior_lot:
+        entries.append((2024, 12, "10", "100"))
+    for index, (year, month, quantity, quote) in enumerate(entries, 1):
         payload = {"original_synthetic_row": index}
         if imported_v1:
             payload = {"raw_row": payload, "source": source, "v1_unique_event_id": f"v1:{index}", "v1_row_index": index}
@@ -187,6 +190,77 @@ def test_absent_lot_link_is_flagged_even_when_old_eur_total_is_still_available(t
     raw_aggregate, = report["annual_asset_comparisons"]
     assert raw_aggregate["metrics"]["acquisition_cost_eur"]["docker_known"] == Decimal("40")
     assert report["summary"]["tax_approval"] is False
+
+
+def test_redirected_partial_disposal_to_another_identical_valued_lot_is_conflicting(tmp_path):
+    legacy = _store(tmp_path / "legacy.duckdb", extra_prior_lot=True)
+    docker = DuckDbStore(tmp_path / "docker.duckdb")
+    copy2(legacy.path, docker.path)
+    assert compare_bookings(legacy.path, docker.path, year=2025)["summary"]["tax_groups_with_deltas"] == 0
+    with docker.connect() as con:
+        con.execute("""update tax_lines t set acquisition_source_event_id=used.source_event_id,
+            acquired_at=used.acquired_at, lot_id=other.lot_id
+            from tax_lots used, tax_lots other
+            where t.lot_id=used.lot_id and other.lot_id<>used.lot_id""")
+
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    assert report["summary"]["matched_events"] == 3
+    assert report["summary"]["tax_groups_with_deltas"] == 2
+    assert report["summary"]["docker_tax_lines_with_conflicting_basis_evidence"] == 1
+    line, = [line for group in report["tax_line_comparisons"] for line in group["docker"]]
+    assert line["basis_evidence_issues"] == ["acquisition_event_mismatch"]
+    annual, = report["annual_asset_comparisons"]
+    assert {field: metric["delta"] for field, metric in annual["metrics"].items()} == {
+        "quantity": Decimal("0"), "acquisition_cost_eur": Decimal("0"),
+        "disposal_proceeds_eur": Decimal("0"), "gain_loss_eur": Decimal("0"),
+    }
+    duplicated_conflict = compare_bookings(docker.path, docker.path, year=2025)
+    assert duplicated_conflict["summary"]["tax_groups_with_deltas"] == 1
+    assert duplicated_conflict["tax_line_comparisons"][0]["same"] is False
+
+
+def test_fragment_origin_compares_original_without_using_technical_lot_ids(tmp_path):
+    legacy = _store(tmp_path / "legacy.duckdb", extra_prior_lot=True)
+    with legacy.connect() as con:
+        con.execute("""update tax_lots used set origin_lot_id=original.lot_id
+            from tax_lines t, tax_lots original
+            where used.lot_id=t.lot_id and original.lot_id<>t.lot_id""")
+    docker = DuckDbStore(tmp_path / "docker.duckdb")
+    copy2(legacy.path, docker.path)
+    with docker.connect() as con:
+        con.execute("update tax_lots set lot_id='new-generated-id' where origin_lot_id is null")
+        con.execute("update tax_lots set origin_lot_id='new-generated-id' where origin_lot_id is not null")
+
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    assert report["summary"]["tax_groups_with_deltas"] == 0
+    assert report["summary"]["lot_groups_with_deltas"] == 0
+    line, = report["tax_line_comparisons"]
+    assert line["legacy"][0]["origin_acquisition_identity"] == line["docker"][0]["origin_acquisition_identity"]
+
+    with docker.connect() as con:
+        con.execute("delete from tax_lots where lot_id='new-generated-id'")
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    assert report["summary"]["docker_tax_lines_with_missing_basis_evidence"] == 1
+    assert report["summary"]["docker_tax_lines_with_conflicting_basis_evidence"] == 0
+    group, = report["tax_line_comparisons"]
+    assert group["docker"][0]["basis_evidence_issues"] == ["origin_lot_reference_missing"]
+    assert group["same"] is False
+
+
+def test_prior_schema_uses_lot_source_and_acquisition_date_when_not_repeated(tmp_path):
+    legacy = _store(tmp_path / "legacy.duckdb")
+    docker = DuckDbStore(tmp_path / "docker.duckdb")
+    copy2(legacy.path, docker.path)
+    with legacy.connect() as con:
+        con.execute("alter table tax_lines drop column acquisition_source_event_id")
+        con.execute("alter table tax_lines drop column acquired_at")
+
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    assert report["summary"]["legacy_tax_lines_with_missing_basis_evidence"] == 0
+    assert report["summary"]["legacy_tax_lines_with_conflicting_basis_evidence"] == 0
+    assert report["summary"]["tax_groups_with_deltas"] == 0
+    group, = report["tax_line_comparisons"]
+    assert group["legacy"][0]["acquired_at"].year == 2024
 
 
 def test_pending_database_sidecar_is_refused_without_output_or_mutation(tmp_path, capsys):

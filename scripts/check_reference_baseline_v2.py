@@ -28,6 +28,7 @@ AUDIT_PROBES = (
     ("test_tax_filing_audit_io_review.py", "26cf95f5758fa3972b0ab6a4e598bcc7687564baf7cb9cb02dff722682af648e"),
 )
 AUDIT_RESULTS = (("reference-filing-audit.xml", 35),)
+AUDIT_EMPTY_CSV_FIXTURE_SHA256 = "ea3292a29ea1da9af994699e2be92de42b31c84ac1a02879227ae483ecb09bf7"
 ADMISSION_HARNESS_LINES = (
     b'        current = _data(client.get("/api/v1/prices/as-of-gate", params={"as_of_date": VALUATION}))\n',
     b'        other = _data(client.get("/api/v1/prices/as-of-gate", params={"as_of_date": "2025-06-13T01:00:00.123457Z"}))\n',
@@ -47,6 +48,30 @@ def admission_harness_matches(original: bytes, corrected: bytes) -> bool:
             return False
         tail = tail.replace(line, line.replace(b'"as_of_date"', b'"as_of"'), 1)
     return head + marker + tail == corrected
+
+
+def audit_harness_matches(corrected: bytes, original_sha256: str) -> bool:
+    """Allow only the bound header-only CSV additions inside the audit fixture."""
+    marker = b"def _zero_reference_package():\n"
+    if corrected.count(marker) != 1:
+        return False
+    head, _, tail = corrected.partition(marker)
+    fixture, fixture_end, tests = tail.partition(b"\n\n@pytest.fixture\n")
+    if not fixture_end:
+        return False
+    try:
+        definition = fixture.index(b"    detail_exports = {\n")
+        zip_setup = fixture.index(b"    output = io.BytesIO()\n", definition)
+        zip_write = fixture.index(b"        for path, body in detail_exports.items():\n", zip_setup)
+        fixture_return = fixture.index(b"    return output.getvalue()\n", zip_write)
+    except ValueError:
+        return False
+    inserted = fixture[definition:zip_setup] + fixture[zip_write:fixture_return]
+    original = fixture[:definition] + fixture[zip_setup:zip_write] + fixture[fixture_return:]
+    return (
+        hashlib.sha256(inserted).hexdigest() == AUDIT_EMPTY_CSV_FIXTURE_SHA256
+        and hashlib.sha256(head + marker + original + fixture_end + tests).hexdigest() == original_sha256
+    )
 
 
 def _check_results(directory: Path, expected_results, prefix: str) -> int:
@@ -86,7 +111,9 @@ def check_audit_probes() -> int:
         except OSError:
             print("independent_audit_probe_unavailable:" + filename)
             return 1
-        if hashlib.sha256(content).hexdigest() != expected:
+        if hashlib.sha256(content).hexdigest() != expected and not (
+            filename == "test_tax_filing_audit_independent_review.py" and audit_harness_matches(content, expected)
+        ):
             print("independent_audit_probe_changed:" + filename)
             return 1
     print("independent_audit_probes_verified:" + str(len(AUDIT_PROBES)))

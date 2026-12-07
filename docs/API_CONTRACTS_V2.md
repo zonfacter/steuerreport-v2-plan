@@ -2404,19 +2404,30 @@ Paket-/Manifest-SHA-256, UTC- und Europe/Berlin-Zeitstempel,
 Software-/Methodenversion, Datenbank-/Runtime-Fingerprint, Quellen- und
 Importdatei-Hashes, Zeilennummern, FIFO-Lots sowie die Ursachenklassifikation.
 Unbekannte Ursachen erhalten immer eine gesonderte Erklaerung und bleiben
-reviewpflichtig. Der Status `reconciliation_failed` wird gesetzt, sobald die
-Einzelpositionen nicht exakt auf eine der sechs geforderten Summen ueberleiten.
+reviewpflichtig. `reconciliation_failed` kennzeichnet eine rechnerische
+Restdifferenz in einem Bereich mit vorliegendem Detailvergleich.
 
 Im Auditvertrag `tax-filing-audit-v3` meldet `detail_comparison_status` den
 Umfang der archivierten Positionsdaten. `not_available` gilt, wenn kein
 gebundener Export mit Steuerzeilen, Einkuenften oder Derivatezeilen vorliegt.
-`partial` setzt mindestens einen dieser Exporte voraus. Ein vorhandener
-Steuerzeilenexport mit Kopfzeile und ohne Datenzeilen zaehlt als leerer Export.
+`partial` setzt mindestens einen dieser gueltigen Exporte voraus. Ein im
+Jahresmanifest hashgebundener CSV mit gueltiger Kopfzeile und ohne Datenzeilen
+belegt einen leeren Referenzbestand fuer diesen Bereich. Fehlt der Export, gibt
+es keine Positionsaenderungen fuer diesen Bereich. Einzeldelta und Rest stehen
+auf `null` und die Ueberleitung ist `not_available`. Das Aggregatdelta bleibt
+bei vorhandener Referenzsumme berechenbar. Nicht lesbare Detaildateien werden
+als Fehler gemeldet.
+Aktuelle Reward-Positionen im Audit verwenden wie die Jahressumme und der
+Nachweisexport die gespeicherten Kostenwerte der FIFO-Lots. Ein nachtraeglich
+erfasster historischer Kurs wirkt sich erst mit einer neuen Steuerberechnung aus.
 `reproducibility.delta_list_identical` kann nur bei Vorliegen aller drei
 Exporte und ohne ermittelte Deltas wahr sein. Bei fehlenden Exporten nennt
 `reproducibility.differences` die Luecke `reference_detail_coverage`. Die
-rechnerische Summenueberleitung bleibt verfuegbar. Ohne archivierte
-Positionsdaten bleibt die Identitaet der Einzelpositionen offen.
+Aggregatgleichheit wird getrennt ausgewiesen. Die Identitaet der Einzelpositionen
+bleibt ohne gebundene Positionsdaten offen.
+`added` und `removed` kennzeichnen im Detailvergleich einseitig zugeordnete
+Zeilen. Ohne eindeutige Ereignis- und gegebenenfalls FIFO-Ursprungs-ID bleibt
+die fachliche Zuordnung in der Referenz offen.
 
 Der Report ruft read-only die Vergleichs-, Snapshot-, Methodik-, Treiber-,
 Umsatz- und drei Gain-Evidence-Routen ab. Handels-/Swapvolumen,

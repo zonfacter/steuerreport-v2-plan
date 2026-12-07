@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 import csv
@@ -119,11 +120,11 @@ class TaxFilingAuditService:
             raise TaxFilingAuditError("Referenz-Summary ist nicht an das Archiv gebunden.")
 
         reference_package: dict[str, Any] | None = None
-        reference_tax_lines: list[dict[str, Any]] = []
-        reference_rewards: list[dict[str, Any]] = []
-        reference_derivatives: list[dict[str, Any]] = []
+        reference_tax_lines: list[dict[str, Any]] | None = None
+        reference_rewards: list[dict[str, Any]] | None = None
+        reference_derivatives: list[dict[str, Any]] | None = None
         reference_files: list[dict[str, Any]] = []
-        reference_detail_exports = 0
+        reference_detail_exports: set[str] = set()
         open_points: list[str] = []
         if baseline is not None:
             if baseline.integrity_status != "verified":
@@ -146,14 +147,17 @@ class TaxFilingAuditService:
                         dict(item)
                         for item in reference_package["manifest"].get("files", [])
                     ]
-                    for suffix in REFERENCE_DETAIL_EXPORTS:
-                        if self._member(reference_package["members"], suffix) is None:
+                    for suffix, rows in zip(
+                        REFERENCE_DETAIL_EXPORTS,
+                        (reference_tax_lines, reference_rewards, reference_derivatives),
+                        strict=True,
+                    ):
+                        if rows is None:
                             open_points.append(
-                                f"Referenzexport {suffix} fehlt; eine leere Positionsliste "
-                                "beweist hier keine vollstaendige Detailabdeckung."
+                                f"Referenzexport {suffix} fehlt. Die Einzelueberleitung dieses Bereichs bleibt offen."
                             )
                         else:
-                            reference_detail_exports += 1
+                            reference_detail_exports.add(suffix)
                 except (OSError, KeyError, ValueError, ArithmeticError, csv.Error, zipfile.BadZipFile) as exc:
                     raise TaxFilingAuditError(
                         "Referenzdetails sind nicht vollstaendig lesbar; kein Auditvergleich "
@@ -179,13 +183,23 @@ class TaxFilingAuditService:
             open_points.append(
                 "Das historische Tax-Line-Exportformat enthaelt keine Quellspalte; die zugrunde liegende Importquelle ist fuer diese Positionen nicht direkt reproduzierbar."
             )
+        if reference_tax_lines and any(
+            not all(item.get(field) for field in ("event_id", "lot_id", "acquisition_event_id"))
+            for item in reference_tax_lines
+        ):
+            open_points.append(
+                "Bei archivierten Steuerzeilen fehlt die durchgaengige Ereignis-, Lot- oder "
+                "Anschaffungs-ID. Eine einseitig zugeordnete Zeile bleibt als Identitaetspruefung offen."
+            )
+        if reference_derivatives and any(not item.get("event_id") for item in reference_derivatives):
+            open_points.append("Archivierte Derivatezeilen ohne Ereignis-ID bleiben in der Identitaetspruefung offen.")
 
         source_reconciliation, source_evidence = self._source_reconciliation(year)
         if source_reconciliation.status == "review_required":
             open_points.extend(source_reconciliation.open_review_points)
 
         current_tax_lines = self._current_tax_lines(year, source_evidence)
-        detail_bindings = self._detail_bindings(year, current_tax_lines, reference_detail_exports > 0)
+        detail_bindings = self._detail_bindings(year, current_tax_lines, bool(reference_detail_exports))
         if detail_bindings.current_missing_lot_tax_line_ids:
             open_points.append(
                 "Mindestens eine aktuelle Steuerzeile hat kein verbrauchtes Lot und fehlt im Positionsvergleich."
@@ -198,7 +212,7 @@ class TaxFilingAuditService:
             open_points.append(
                 "Zu mindestens einem verknuepften Ereignis fehlt ein eindeutiger Bewertungsnachweis des gespeicherten Steuerlaufs."
             )
-        tax_deltas, _tax_delta_objects = self._compare_positions(
+        tax_deltas, _ = self._compare_positions(
             reference_tax_lines, current_tax_lines, position_kind="tax_line"
         )
         reward_deltas, reward_delta_objects = self._compare_reward_positions(
@@ -299,6 +313,7 @@ class TaxFilingAuditService:
             baseline_values=baseline.values if baseline else None,
             current_values=current_values,
             deltas=deltas,
+            reference_detail_exports=reference_detail_exports,
         )
         if any(item.status == "reconciliation_failed" for item in reconciliation):
             open_points.append(
@@ -314,11 +329,7 @@ class TaxFilingAuditService:
         reconciliation_failed = any(
             item.status == "reconciliation_failed" for item in reconciliation
         )
-        tax_count_reference = (
-            len(reference_tax_lines)
-            if reference_package and self._member(reference_package["members"], "tax-lines.csv")
-            else None
-        )
+        tax_count_reference = len(reference_tax_lines) if reference_tax_lines is not None else None
         reproducibility_differences: list[str] = []
         snapshot_hashes_identical = False
         tax_line_count_identical = False
@@ -331,7 +342,7 @@ class TaxFilingAuditService:
                 and baseline.manifest_sha256 == current_manifest_sha
             )
             tax_line_count_identical = tax_count_reference == len(current_tax_lines)
-            all_reference_exports = reference_detail_exports == len(REFERENCE_DETAIL_EXPORTS)
+            all_reference_exports = len(reference_detail_exports) == len(REFERENCE_DETAIL_EXPORTS)
             delta_list_identical = all_reference_exports and not deltas
             if not snapshot_hashes_identical:
                 reproducibility_differences.append("snapshot_formats_not_comparable")
@@ -379,10 +390,7 @@ class TaxFilingAuditService:
         reproducibility = TaxAuditReproducibility(
             snapshot_hashes_identical=snapshot_hashes_identical,
             tax_line_count_identical=tax_line_count_identical,
-            sums_identical=baseline is not None and all(
-                item.status == "reconciled" and item.aggregate_delta_eur == 0
-                for item in reconciliation
-            ),
+            sums_identical=baseline is not None and all(item.aggregate_delta_eur == 0 for item in reconciliation),
             delta_list_identical=delta_list_identical,
             status=(
                 "not_verifiable" if baseline is None or not snapshot_hashes_identical
@@ -422,7 +430,9 @@ class TaxFilingAuditService:
                 "Read-only Vergleich des unveraenderlichen Referenzpakets mit der aktuellen "
                 "V2-Auswertung. Referenzpaket, Manifest, Laufzeitfingerprint, Quellen- und "
                 "Tax-Line-Daten werden gehasht; keine Tax-Line, kein Lot und keine Datenbankzeile "
-                "wird durch diesen Lauf veraendert. Blockpit-/Aggregator-Ereignisse werden gegen "
+                "wird durch diesen Lauf veraendert. Einzelpositionsdeltas setzen den hashgebundenen "
+                "Detail-CSV des jeweiligen Bereichs voraus. Aktuelle Reward-Positionen verwenden die "
+                "gespeicherten Lotwerte des Steuerlaufs. Blockpit-/Aggregator-Ereignisse werden gegen "
                 "primaere Quellen gespiegelt und ohne Gegenbeleg als pending_review ausgewiesen. "
                 "Materiale Aenderungen benoetigen eine menschliche Freigabe."
             ),
@@ -573,19 +583,27 @@ class TaxFilingAuditService:
             return False
         return None
 
-    def _reference_tax_lines(self, package: dict[str, Any], year: int) -> list[dict[str, Any]]:
+    def _reference_tax_lines(self, package: dict[str, Any], year: int) -> list[dict[str, Any]] | None:
         members = package["members"]
         name = self._member(members, "tax-lines.csv")
         if name is None:
-            return []
+            return None
         manifest_file = self._manifest_file(package["manifest"], name)
         canonical = self._reference_canonical_events(package)
         rows: list[dict[str, Any]] = []
-        for row_number, row in enumerate(self._csv(members[name]), start=2):
+        csv_rows = self._csv(members[name], required_columns=(
+            ("Datum_Verkauf",), ("Asset",), ("Menge",), ("Anschaffungskosten_EUR",),
+            ("Veraeusserungserloes_EUR",), ("Gewinn_Verlust_EUR",),
+        ))
+        for row_number, row in enumerate(csv_rows, start=2):
             disposed_at = self._parse_event_time(row.get("Datum_Verkauf"))
-            if disposed_at is None or reporting_tax_year(disposed_at) != year:
+            if disposed_at is None:
+                raise TaxFilingAuditError("Verkaufsdatum im Referenzexport fehlt oder ist ungueltig.")
+            if reporting_tax_year(disposed_at) != year:
                 continue
-            asset = str(row.get("Asset") or "").upper()
+            asset = row["Asset"].strip().upper()
+            if not asset:
+                raise TaxFilingAuditError("Asset fehlt im Referenzexport der Steuerzeilen.")
             event_id = row.get("Source_Event_ID") or None
             candidates = [item for item in canonical if event_id and item["event_id"] == event_id]
             event = candidates[0] if len(candidates) == 1 else None
@@ -750,11 +768,13 @@ class TaxFilingAuditService:
 
     def _compare_positions(
         self,
-        old: list[dict[str, Any]],
+        old: list[dict[str, Any]] | None,
         new: list[dict[str, Any]],
         *,
         position_kind: str,
     ) -> tuple[list[TaxAuditDelta], dict[str, Any]]:
+        if old is None:
+            return [], {"old": None, "current": new}
         pairs, removed, added = self._pair_positions(old, new)
         deltas: list[TaxAuditDelta] = []
         for prior, current in pairs:
@@ -879,9 +899,9 @@ class TaxFilingAuditService:
         return "unknown", "Die Position ist geaendert, aber die vorhandenen Daten belegen keine spezifischere Ursache."
 
     def _compare_reward_positions(
-        self, old: list[dict[str, Any]], year: int
+        self, old: list[dict[str, Any]] | None, year: int
     ) -> tuple[list[TaxAuditDelta], dict[str, Any]]:
-        current_report = TaxYearService(self.store).income_report(year)
+        current_assets = TaxYearService(self.store).income_asset_breakdown_from_lots(year)
         current = [
             {
                 "asset": item.asset.upper(),
@@ -894,9 +914,11 @@ class TaxFilingAuditService:
                 "filename": None,
                 "file_hash": None,
             }
-            for item in current_report.assets
+            for item in current_assets
             if item.income_eur != 0 and self._is_declaration_reward(item.classification)
         ]
+        if old is None:
+            return [], {"old": None, "current": current}
         pairs, removed, added = self._pair_reward_positions(old, current)
         deltas: list[TaxAuditDelta] = []
         for prior, item in pairs:
@@ -917,7 +939,7 @@ class TaxFilingAuditService:
 
     def _compare_derivative_positions(
         self,
-        old: list[dict[str, Any]],
+        old: list[dict[str, Any]] | None,
         year: int,
         source_evidence: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[list[TaxAuditDelta], dict[str, Any]]:
@@ -959,30 +981,35 @@ class TaxFilingAuditService:
         baseline_values: Any,
         current_values: Any,
         deltas: list[TaxAuditDelta],
+        reference_detail_exports: Collection[str] = REFERENCE_DETAIL_EXPORTS,
     ) -> list[TaxAuditAggregateReconciliation]:
         with localcontext() as context:
             context.prec = 80
             return self._reconciliation_values(
                 baseline_values=baseline_values, current_values=current_values, deltas=deltas,
+                reference_detail_exports=reference_detail_exports,
             )
 
     def _reconciliation_values(
         self, *, baseline_values: Any, current_values: Any, deltas: list[TaxAuditDelta],
+        reference_detail_exports: Collection[str],
     ) -> list[TaxAuditAggregateReconciliation]:
         result: list[TaxAuditAggregateReconciliation] = []
         definitions = (
-            ("private_disposals", "Private Veraeusserungen", "taxable_private_disposals_eur"),
-            ("tax_free_disposals", "Steuerfreie Veraeusserungen", "tax_free_private_disposals_eur"),
-            ("rewards_mining_staking", "Rewards/Mining/Staking", "rewards_mining_staking_income_eur"),
-            ("derivatives", "Derivate", "derivative_pnl_eur"),
-            ("disposal_proceeds", "Veraeusserungserloese", "taxable_disposal_proceeds_eur"),
-            ("acquisition_costs", "Anschaffungskosten", "acquisition_cost_eur"),
+            ("private_disposals", "Private Veraeusserungen", "taxable_private_disposals_eur", "tax-lines.csv"),
+            ("tax_free_disposals", "Steuerfreie Veraeusserungen", "tax_free_private_disposals_eur", "tax-lines.csv"),
+            ("rewards_mining_staking", "Rewards/Mining/Staking", "rewards_mining_staking_income_eur", "tax-income-guide.csv"),
+            ("derivatives", "Derivate", "derivative_pnl_eur", "derivative-lines.csv"),
+            ("disposal_proceeds", "Veraeusserungserloese", "taxable_disposal_proceeds_eur", "tax-lines.csv"),
+            ("acquisition_costs", "Anschaffungskosten", "acquisition_cost_eur", "tax-lines.csv"),
         )
-        for key, label, value_key in definitions:
+        for key, label, value_key, detail_export in definitions:
             reference = Decimal(getattr(baseline_values, value_key)) if baseline_values else None
             current = Decimal(getattr(current_values, value_key))
             aggregate_delta = current - reference if reference is not None else None
-            if key == "private_disposals":
+            if reference is None or detail_export not in reference_detail_exports:
+                individual = None
+            elif key == "private_disposals":
                 individual = self._line_delta(deltas, taxable=True)
             elif key == "tax_free_disposals":
                 individual = self._line_delta(deltas, taxable=False)
@@ -998,9 +1025,9 @@ class TaxFilingAuditService:
                 individual = sum((item.value_delta_eur or Decimal("0") for item in deltas if item.position_kind == "reward_income_position"), Decimal("0"))
             else:
                 individual = sum((item.value_delta_eur or Decimal("0") for item in deltas if item.position_kind == "derivative_line"), Decimal("0"))
-            residual = individual - aggregate_delta if aggregate_delta is not None else None
+            residual = individual - aggregate_delta if individual is not None and aggregate_delta is not None else None
             status = (
-                "not_available" if reference is None
+                "not_available" if residual is None
                 else "reconciled" if residual == 0 else "reconciliation_failed"
             )
             result.append(
@@ -1016,7 +1043,9 @@ class TaxFilingAuditService:
                     source="reference snapshot summary + current V2 tax lines/income/derivatives",
                     explanation=(
                         "Kein Referenzwert vorhanden; Differenz und Rest sind unbekannt."
-                        if status == "not_available"
+                        if reference is None
+                        else f"Gebundener Referenzexport {detail_export} fehlt. Einzeldelta und Rest sind unbekannt."
+                        if individual is None
                         else "Einzelpositionen leiten exakt auf die Aggregatdifferenz ueber."
                         if status == "reconciled"
                         else "Die Differenz zwischen Einzelpositionen und Aggregat ist nicht null; fachliche Klaerung erforderlich."
@@ -1515,22 +1544,31 @@ class TaxFilingAuditService:
             ).fetchone()
         return str(row[0]) if row else None
 
-    def _reference_rewards(self, package: dict[str, Any], year: int) -> list[dict[str, Any]]:
+    def _reference_rewards(self, package: dict[str, Any], year: int) -> list[dict[str, Any]] | None:
         name = self._member(package["members"], "tax-income-guide.csv")
         if name is None:
-            return []
+            return None
         manifest_file = self._manifest_file(package["manifest"], name)
         result = []
-        for row in self._csv(package["members"][name]):
-            if self._int(row.get("Jahr")) != year:
+        csv_rows = self._csv(package["members"][name], required_columns=(
+            ("Jahr",), ("Asset",), ("Event_Typ",), ("Klassifizierung",), ("Menge",), ("Wert_EUR",),
+        ))
+        for row in csv_rows:
+            row_year = self._int(row.get("Jahr"))
+            if not row_year:
+                raise TaxFilingAuditError("Jahr im Referenzexport der Einkuenfte fehlt oder ist ungueltig.")
+            if row_year != year:
                 continue
             treatment = str(row.get("Steuerliche_Behandlung") or "").lower()
             classification = str(row.get("Klassifizierung") or "")
             if not (treatment.startswith("eintragen") or self._is_declaration_reward(classification)):
                 continue
+            asset = row["Asset"].strip().upper()
+            if not asset:
+                raise TaxFilingAuditError("Asset fehlt im Referenzexport der Einkuenfte.")
             result.append(
                 {
-                    "asset": str(row.get("Asset") or "").upper(),
+                    "asset": asset,
                     "event_type": str(row.get("Event_Typ") or ""),
                     "classification": classification,
                     "quantity": self._decimal(row.get("Menge")),
@@ -1542,23 +1580,38 @@ class TaxFilingAuditService:
             )
         return result
 
-    def _reference_derivatives(self, package: dict[str, Any], year: int) -> list[dict[str, Any]]:
+    def _reference_derivatives(self, package: dict[str, Any], year: int) -> list[dict[str, Any]] | None:
         name = self._member(package["members"], "derivative-lines.csv")
         if name is None:
-            return []
+            return None
+        content = package["members"][name]
+        file_hash = hashlib.sha256(content).hexdigest()
+        csv_rows = self._csv(content, required_columns=(
+            ("event_time", "Zeitpunkt_UTC", "Datum"), ("asset", "Asset"), ("quantity", "Menge"),
+            ("value_eur", "Wert_EUR", "pnl_eur", "Ergebnis_EUR"),
+        ))
         result = []
-        for row in self._csv(package["members"][name]):
-            event_time = self._parse_event_time(row.get("event_time") or row.get("Zeitpunkt_UTC"))
-            if event_time is None or reporting_tax_year(event_time) != year:
+        for row_number, row in enumerate(csv_rows, start=2):
+            event_time = self._parse_event_time(row.get("event_time") or row.get("Zeitpunkt_UTC") or row.get("Datum"))
+            if event_time is None:
+                raise TaxFilingAuditError("Zeitpunkt im Referenzexport der Derivate fehlt oder ist ungueltig.")
+            if reporting_tax_year(event_time) != year:
                 continue
+            asset = (row.get("asset") or row.get("Asset") or "").strip().upper()
+            if not asset:
+                raise TaxFilingAuditError("Asset fehlt im Referenzexport der Derivate.")
             result.append(
                 {
-                    "asset": str(row.get("asset") or row.get("Asset") or "").upper(),
+                    "asset": asset,
                     "event_id": row.get("event_id") or row.get("Event_ID"),
                     "event_time": event_time,
                     "quantity": self._decimal(row.get("quantity") or row.get("Menge")),
-                    "gain": self._decimal(row.get("value_eur") or row.get("Wert_EUR") or row.get("pnl_eur")),
+                    "gain": self._decimal(row.get("value_eur") or row.get("Wert_EUR") or row.get("pnl_eur") or row.get("Ergebnis_EUR")),
                     "source": row.get("source") or row.get("Quelle"),
+                    "source_ref": row.get("source_ref") or row.get("Referenz"),
+                    "filename": name,
+                    "file_hash": file_hash,
+                    "row_number": row_number,
                 }
             )
         return result
@@ -1691,8 +1744,16 @@ class TaxFilingAuditService:
         return next((item for item in manifest.get("files", []) if item.get("path") == name), None)
 
     @staticmethod
-    def _csv(content: bytes) -> list[dict[str, str]]:
-        return list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+    def _csv(content: bytes, *, required_columns: tuple[tuple[str, ...], ...] = ()) -> list[dict[str, str]]:
+        reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")), strict=bool(required_columns))
+        if required_columns:
+            fields = reader.fieldnames or []
+            if len(fields) != len(set(fields)) or any(not set(options).intersection(fields) for options in required_columns):
+                raise TaxFilingAuditError("Kopfzeile des Referenzexports fehlt oder ist ungueltig.")
+        rows = list(reader)
+        if required_columns and any(None in row or None in row.values() for row in rows):
+            raise TaxFilingAuditError("Referenzexport enthaelt Zeilen mit einer ungueltigen Spaltenanzahl.")
+        return rows
 
     @staticmethod
     def _decimal(value: Any) -> Decimal:
@@ -1836,27 +1897,37 @@ class TaxFilingAuditService:
             ]
         )
         for item in report.reconciliation:
+            values = (
+                item.reference_value_eur, item.current_value_eur, item.aggregate_delta_eur,
+                item.individual_delta_eur, item.residual_eur,
+            )
+            amounts = " | ".join("offen" if value is None else str(value) for value in values)
             lines.append(
-                f"| {item.label} | {item.reference_value_eur} | {item.current_value_eur} | "
-                f"{item.aggregate_delta_eur} | {item.individual_delta_eur} | "
-                f"{item.residual_eur} | {item.status} |"
+                f"| {item.label} | {amounts} | {item.status} |"
             )
         lines.extend(
             [
                 "",
-                "## Vollstaendige Delta-Tabelle",
+                "## Ermittelte Positionsdeltas",
                 "",
-                "| Art | Aenderung | stabile ID/Fingerprint | Quelle | Quellenrolle | Quellenpruefung | Steuerstatus | Gegenereignisse | Importdatei/Hash/Zeile | Zeitpunkt | Asset/Menge | Anschaffung | Erloes | FIFO-Lot | Alter Wert | Neuer Wert | Differenz | Ursache | Erklaerung | Freigabe |",
+                "Einseitige Zeilen zeigen den Stand, dem die Zeile im Vergleich zugeordnet wurde. Bei fehlender Identitaet bleibt die Zuordnung offen.",
+                "",
+                "| Art | Zuordnung | stabile ID/Fingerprint | Quelle | Quellenrolle | Quellenpruefung | Steuerstatus | Gegenereignisse | Importdatei/Hash/Zeile | Zeitpunkt | Asset/Menge | Anschaffung | Erloes | FIFO-Lot | Alter Wert | Neuer Wert | Differenz | Ursache | Erklaerung | Freigabe |",
                 "|---|---|---|---|---|---|---|---|---|---|---|---:|---:|---|---:|---:|---:|---|---|---|",
             ]
         )
+        position_labels = {
+            "added": "Nur im aktuellen Vergleich (added)",
+            "removed": "Nur im Referenzvergleich (removed)",
+            "changed": "Geaendert (changed)",
+        }
         for item in report.deltas:
             source_file = (
                 f"{item.import_filename or '-'} / {item.import_file_sha256 or '-'} / "
                 f"{item.import_row_number or '-'}"
             )
             lines.append(
-                f"| {item.position_kind} | {item.change_kind} | {item.stable_event_id_or_fingerprint} | "
+                f"| {item.position_kind} | {position_labels[item.change_kind]} | {item.stable_event_id_or_fingerprint} | "
                 f"{item.source or '-'} | {item.source_role} | {item.source_validation_status} | "
                 f"{item.tax_inclusion_status} | {', '.join(item.counterpart_event_ids) or '-'} | "
                 f"{source_file} | {item.event_datetime_utc or '-'} | "

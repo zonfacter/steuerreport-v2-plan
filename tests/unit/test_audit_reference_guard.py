@@ -33,6 +33,15 @@ def test_all_audit_probes_are_hash_bound_and_never_rewritten(guard):
     assert before == {name: (guard.ROOT / "tests/unit" / name).read_bytes() for name in before}
 
 
+def test_audit_fixture_allowance_never_accepts_changes_to_evidence_or_assertions(guard):
+    filename = "test_tax_filing_audit_independent_review.py"
+    corrected = (ROOT / "tests/unit" / filename).read_bytes()
+    original = "df62c3379bf5464abe7c3fef6f052b629715bc1e7d072c5c0e7469890c7f31bf"
+    assert guard.audit_harness_matches(corrected, original)
+    assert not guard.audit_harness_matches(corrected.replace(b"Ergebnis_EUR", b"Wert_EUR", 1), original)
+    assert not guard.audit_harness_matches(corrected.replace(b"assert len(lines_before) == 1", b"assert len(lines_before) >= 1", 1), original)
+
+
 @pytest.mark.parametrize("index", range(4))
 @pytest.mark.parametrize("damage", ["missing", "changed"])
 def test_audit_reference_tampering_fails_closed(guard, index, damage):

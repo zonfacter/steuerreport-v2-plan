@@ -56,13 +56,35 @@ FIFO-Lots aller Jahre bleiben sichtbar, sodass die Anschaffung eines
 Teilverkaufs im Vorjahr nachvollziehbar bleibt. Steuerzeilen werden über die
 gebundenen Verkaufs- und Anschaffungsereignisse je Asset gruppiert. Die
 einzelnen Lot-Fragmente bleiben erhalten. Technisch erzeugte Lot-IDs werden
-zur Auflösung ihrer Erwerbsbezüge genutzt. Mengen, Anschaffungskosten, Erlöse
-und Gewinne werden getrennt und exakt als Dezimalzahlen abgeglichen.
-Fehlende Kostenwerte und fehlende Lotbezüge erscheinen separat. Die
-Summenprüfung umfasst auch Zeilen mit einseitig fehlender Zuordnung.
+zur Auflösung ihrer Erwerbsbezüge innerhalb derselben Datenbank genutzt.
+Verweist eine Steuerzeile auf ein anderes Erwerbsereignis, Datum, Asset, Depot
+oder Ursprungslot als das verknüpfte Lot, erscheint der Widerspruch separat.
+Bei älteren Schemata ohne wiederholten Erwerbsbezug stammt dieser aus dem Lot.
+Bei übertragenen Lot-Fragmenten vergleicht der Bericht auch das belegte
+Erwerbsereignis des Ursprungslots. Er gruppiert gleichartige Fragmente und
+leitet aus gleichem Datum oder Betrag keine Einzelidentität ab.
+
+Mengen, Anschaffungskosten, Erlöse und Gewinne werden getrennt und exakt als
+Dezimalzahlen abgeglichen. Fehlende Kostenwerte, fehlende Lotbezüge und
+widersprüchliche Bezüge bleiben auch bei gleichen Jahresbeträgen erkennbar.
+Die Summenprüfung umfasst auch Zeilen mit einseitig fehlender Zuordnung.
 
 Der Bericht vergleicht gespeicherte Buchungen und FIFO-Ergebnisse. Er
 bestätigt weder dieselben Methoden noch eine vollständige Datenmigration.
 Externe Abgabepakete, Anbieterkursoriginale, Einkunftsgruppen und Derivate
 liegen außerhalb dieses ersten Vergleichsumfangs. Archivierte und laufende
 Abgabestände werden durch den Vergleich nicht verändert oder freigegeben.
+
+## Prüfnachweis Dezember 2026
+
+Eine synthetische Teilveräußerung 2025 verweist testweise auf einen anderen
+Kauf aus 2024 mit gleichem Datum und gleicher Bewertung. Der frühere
+Vergleich meldete dafür keine abweichende Steuergruppe. Der neue Vergleich
+meldet den Widerspruch, während die Jahresbeträge weiterhin übereinstimmen.
+
+Eine getrennte schreibgeschützte Prüfung der gebundenen nativen V2-Kopie
+und der zugehörigen Docker-Vergleichskopie fand in den gespeicherten
+Steuerläufen keine fehlenden verknüpften Lots und keine Widersprüche beim
+Anschaffungsereignis, Datum, Asset oder Depot. Keiner der beiden Läufe
+speicherte zusätzliche Ursprungslots. Dieser Befund bestätigt die
+geprüften gespeicherten Verknüpfungen innerhalb der Datenbanken.
