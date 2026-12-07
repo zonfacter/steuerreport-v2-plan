@@ -88,3 +88,24 @@ Steuerläufen keine fehlenden verknüpften Lots und keine Widersprüche beim
 Anschaffungsereignis, Datum, Asset oder Depot. Keiner der beiden Läufe
 speicherte zusätzliche Ursprungslots. Dieser Befund bestätigt die
 geprüften gespeicherten Verknüpfungen innerhalb der Datenbanken.
+
+## Beleggebundene Bitget-Spot-FIFO-Zuordnung
+
+Der Steuerlauf kann eine fachlich geprüfte Bitget-Spot-Saldenkette für ein
+bestimmtes Konto und Asset berücksichtigen. Die Review-Entscheidung
+`bitget_spot_fifo_receipt_chain` bindet das Konto, das Asset, die vollständige
+Liste der Buchungs-IDs in Anbieterreihenfolge und den SHA-256 der Belegkette.
+Der Lauf prüft die gespeicherten Originalbuchungen, die Archivzeilen und die
+fortlaufenden Salden erneut. Änderungen erfordern eine aktualisierte Prüfung.
+
+Die Kauflose dieser Kette werden für Verkäufe im selben Spot-Konto reserviert.
+Bei gleichem Zeitstempel entscheidet die originale Buchungsnummer. Der
+erhaltene Token abzüglich der in diesem Token erhobenen Kaufgebühr bestimmt
+die Losmenge. Ein aus den Salden belegter älterer Anfangsbestand wird zuerst
+verbraucht. Der Lauf weist dessen nicht belegte Anschaffungsbasis für die
+offene Teilmenge aus. Die aus Kaufbelegen herleitbaren Teilmengen werden mit
+ihren tatsächlichen Kauf-Losen und anteiligen Erlösen ausgewertet.
+
+Für den Vergleich mit V1 bleibt die Zuordnung an dieselben Originalbelege
+gebunden. Unterschiede zwischen Losen werden anhand der Importe,
+Kontobewegungen und gewählten Bewertungsmethoden geprüft.

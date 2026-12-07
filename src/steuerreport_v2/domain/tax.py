@@ -32,6 +32,12 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.binance_earn_fifo import (
     locked_redemption_clawback_reward_event_ids,
 )
+from steuerreport_v2.domain.bitget_spot_fifo_scope import (
+    BookedBitgetSpotSale,
+    active_bitget_spot_fifo_chains,
+    allocate_bitget_spot_fifo,
+    bitget_spot_fifo_decisions,
+)
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.fifo_methods import (
     GLOBAL_ASSET_FIFO_SCOPE,
@@ -143,6 +149,9 @@ class TaxService:
             "prices": [point.model_dump(mode="json") for asset in sorted(self.price_lookup._points)
                        for point in self.price_lookup._points[asset]],
             "fifo_scope": active_fifo_scope(self.store), "conversion_inputs": config_binding()}
+        approved = bitget_spot_fifo_decisions(self.store)
+        if approved:
+            payload["bitget_spot_fifo_evidence_sha256"] = [item.evidence_sha256 for item in approved]
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
     def crypto_to_crypto_valuation_events(self) -> list[CanonicalEvent]:
@@ -220,6 +229,33 @@ class TaxService:
             self.store, events
         )
         operations = self._rebuild_operations(events)
+        bitget_chains = active_bitget_spot_fifo_chains(self.store, events)
+        bitget_assets = {
+            entry.event_id: asset
+            for _, asset, chain in bitget_chains
+            for entry in chain.entries
+        }
+        bitget_acquisitions: dict[str, TaxLot] = {}
+        bitget_sales: dict[str, BookedBitgetSpotSale] = {}
+
+        def append_trade_lot(lot: TaxLot) -> None:
+            all_lots.append(lot)
+            if bitget_assets.get(lot.source_event_id) == lot.asset:
+                bitget_acquisitions[lot.source_event_id] = lot
+            else:
+                lots_by_asset[lot.asset].append(lot)
+
+        def dispose_trade(
+            event: CanonicalEvent, asset: str, quantity: Decimal, proceeds: Decimal,
+        ) -> tuple[list[TaxLine], list[TaxUnmatchedDisposal]]:
+            if bitget_assets.get(event.event_id) == asset:
+                bitget_sales[event.event_id] = BookedBitgetSpotSale(event, quantity, proceeds)
+                return [], []
+            return self._consume_fifo_asset(
+                asset=asset, quantity=quantity, disposed_at=event.event_time,
+                proceeds_total=proceeds, event=event, lots=lots_by_asset[asset],
+            )
+
         if helium_positions:
             helium_event_ids = helium_deposits.keys() | helium_withdrawals.keys()
             canonical_operation_ids = {
@@ -338,16 +374,12 @@ class TaxService:
                     cost_basis_eur_total=self._trade_acquisition_cost(event, values.acquisition_cost_eur or Decimal("0")),
                     source_event_id=event.event_id,
                 )
-                lots_by_asset[lot.asset].append(lot)
-                all_lots.append(lot)
+                append_trade_lot(lot)
                 if event.quantity < 0 or values.given_asset in lots_by_asset:
                     proceeds = values.disposal_proceeds_eur or Decimal("0")
                     if event.quantity < 0:
                         proceeds = self._net_disposal_value_eur(event, proceeds)
-                    created, missing = self._consume_fifo_asset(
-                        asset=values.given_asset, quantity=values.given_quantity, disposed_at=event.event_time,
-                        proceeds_total=proceeds, event=event, lots=lots_by_asset[values.given_asset],
-                    )
+                    created, missing = dispose_trade(event, values.given_asset, values.given_quantity, proceeds)
                     tax_lines.extend(created)
                     unmatched.extend(missing)
                 created, missing = self._consume_trade_fee(event, lots_by_asset)
@@ -364,8 +396,7 @@ class TaxService:
                     ),
                 )
                 lot = self._lot_from_buy(event, value_eur=event_value_eur)
-                lots_by_asset[event.asset].append(lot)
-                all_lots.append(lot)
+                append_trade_lot(lot)
                 if (
                     self._is_taxable_quote_disposal(event)
                     and str(event.quote_asset) in lots_by_asset
@@ -387,7 +418,7 @@ class TaxService:
                 unmatched.extend(missing)
                 continue
             if event.event_type == "trade" and event.quantity < 0:
-                created, missing = self._consume_fifo(event, lots_by_asset[event.asset])
+                created, missing = dispose_trade(event, event.asset, abs(event.quantity), self._disposal_value_eur(event))
                 tax_lines.extend(created)
                 unmatched.extend(missing)
                 if self._is_taxable_quote_acquisition(event):
@@ -418,6 +449,11 @@ class TaxService:
 
         if helium_deposits or helium_withdrawals or locked_helium_lots:
             raise ValueError("Helium-FIFO: Verifizierte Sperre oder Rueckgabe fehlt im Berechnungslauf.")
+        scoped_lines, scoped_unmatched = allocate_bitget_spot_fifo(
+            bitget_chains, bitget_acquisitions, bitget_sales, self._consume_fifo_asset,
+        )
+        tax_lines.extend(scoped_lines)
+        unmatched.extend(scoped_unmatched)
         return TaxRunResult(
             lots=all_lots,
             tax_lines=tax_lines,
@@ -1198,20 +1234,6 @@ class TaxService:
                 proceeds_total_eur=Decimal("0"),
             )
         ]
-
-    def _consume_fifo(
-        self,
-        event: CanonicalEvent,
-        lots: deque[TaxLot],
-    ) -> tuple[list[TaxLine], list[TaxUnmatchedDisposal]]:
-        return self._consume_fifo_asset(
-            asset=event.asset,
-            quantity=abs(event.quantity),
-            disposed_at=event.event_time,
-            proceeds_total=self._disposal_value_eur(event),
-            event=event,
-            lots=lots,
-        )
 
     def _consume_fifo_asset(
         self,
