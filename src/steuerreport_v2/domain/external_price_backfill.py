@@ -4,7 +4,8 @@ import json
 import hashlib
 import logging
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -30,6 +31,7 @@ from steuerreport_v2.contracts.common import ApiMessage
 from steuerreport_v2.contracts.pipeline import PipelineResult
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.pipeline import PipelineService
+from steuerreport_v2.domain.price_policy import as_utc
 from steuerreport_v2.domain.request_limits import RequestCancelled, RequestDeadlineExceeded
 from steuerreport_v2.domain.valuation import PriceCoverageService
 from steuerreport_v2.domain.historical_fx import FxReference, cache_fx_reference, select_fx_reference
@@ -46,6 +48,7 @@ PRICE_OUT_OF_RANGE = "price_out_of_range"
 FX_SOURCE_UNREADABLE = "usd_eur_source_unreadable"
 PRICE_PROVIDER_ERROR = "price_provider_error"
 HISTORICAL_PRICE_IDENTITY_MISMATCH = "historical_price_identity_mismatch"
+HISTORICAL_PRICE_TIMESTAMP_MISMATCH = "historical_price_timestamp_mismatch"
 FX_REFERENCE_INVALID_MESSAGE = (
     "USD/EUR-Referenz nicht verwendet: Quelltag, Quelllabel oder Waehrungseinheit fehlen "
     "oder sind ungueltig; der Quelltag muss innerhalb von sieben Tagen vor dem Bewertungstag liegen. "
@@ -190,6 +193,12 @@ def fx_reference_warnings(jobs: list) -> list[ApiMessage]:
             code=HISTORICAL_PRICE_IDENTITY_MISMATCH,
             message="CoinGecko hat die angefragte Asset-ID im historischen Kursbeleg nicht bestätigt. Der betroffene Kurs wurde verworfen.",
         ))
+    if any(job.reason == HISTORICAL_PRICE_TIMESTAMP_MISMATCH for job in jobs):
+        warnings.append(ApiMessage(
+            code=HISTORICAL_PRICE_TIMESTAMP_MISMATCH,
+            message=("Ein DefiLlama-Kurs wurde verworfen, weil seine Beobachtungszeit fehlt oder nicht "
+                     "am UTC-Tag des Ereignisses vor oder zum ersten Bewertungszeitpunkt liegt."),
+        ))
     if any(job.reason == PRICE_CANDIDATE_OUT_OF_RANGE for job in jobs):
         warnings.append(ApiMessage(code=PRICE_CANDIDATE_OUT_OF_RANGE, message=(
             "Ein nicht darstellbarer Preiskandidat wurde verworfen; ein anderer Kurs wurde verwendet. "
@@ -243,6 +252,18 @@ class _PriceAsset:
     defillama_id: str | None = None
 
 
+@dataclass(frozen=True)
+class _DefiLlamaHistoryQuote:
+    price_usd: Decimal
+    source: str
+    observed_at: datetime | None
+
+    def __iter__(self) -> Iterator[Decimal | str]:
+        # Existing callers unpack only the value and source.
+        yield self.price_usd
+        yield self.source
+
+
 class ExternalPriceBackfillService:
     def __init__(self, store: DuckDbStore) -> None:
         self.store = store
@@ -270,6 +291,9 @@ class ExternalPriceBackfillService:
         assets = self._load_assets(config_path)
         alias_map = self._alias_map(assets)
         requirements = PriceCoverageService(self.store).requirements().requirements
+        requirements_by_asset_day = defaultdict(list)
+        for requirement in requirements:
+            requirements_by_asset_day[requirement.asset.upper(), requirement.price_date].append(requirement)
         jobs: list[ExternalPriceBackfillJob] = []
         prices: list[PricePointCreate] = []
         attempted = 0
@@ -278,14 +302,14 @@ class ExternalPriceBackfillService:
         max_requests = max(0, min(max_requests, 1000))
         timeout_seconds = max(3, min(timeout_seconds, 60))
         requested_assets = sorted({asset.strip().upper() for asset in assets_filter if asset.strip()})
-        seen_asset_dates: set[tuple[str, str]] = set()
+        seen_asset_dates: set[tuple[str, date]] = set()
         token_risk_statuses = self._token_risk_statuses()
 
         with managed_client(timeout=timeout_seconds, headers={"user-agent": "steuerreport-v2/0.1"}) as client:
             for requirement in requirements:
                 if requested_assets and requirement.asset.upper() not in requested_assets:
                     continue
-                asset_date_key = (requirement.asset.upper(), requirement.price_date.isoformat())
+                asset_date_key = (requirement.asset.upper(), requirement.price_date)
                 if asset_date_key in seen_asset_dates:
                     continue
                 seen_asset_dates.add(asset_date_key)
@@ -363,7 +387,8 @@ class ExternalPriceBackfillService:
                 if asset.defillama_id:
                     fetch_kwargs["defillama_id"] = asset.defillama_id
                 try:
-                    price_usd, source = self._fetch_price_usd(**fetch_kwargs)
+                    quote = self._fetch_price_usd(**fetch_kwargs)
+                    price_usd, source = quote
                 except (RequestCancelled, RequestDeadlineExceeded):
                     raise
                 except Exception as exc:
@@ -393,6 +418,22 @@ class ExternalPriceBackfillService:
                         )
                     )
                     continue
+                priced_at = datetime.combine(requirement.price_date, datetime.min.time(), tzinfo=timezone.utc)
+                if isinstance(quote, _DefiLlamaHistoryQuote):
+                    observed_at = quote.observed_at
+                    first_event_at = min(as_utc(item.first_event_at) for item in requirements_by_asset_day[asset_date_key])
+                    if (observed_at is None or observed_at.date() != requirement.price_date
+                            or observed_at > first_event_at):
+                        failed += 1
+                        jobs.append(ExternalPriceBackfillJob(
+                            asset=requirement.asset,
+                            price_date=requirement.price_date,
+                            provider_id=asset.defillama_id or asset.coingecko_id,
+                            status="failed",
+                            reason=HISTORICAL_PRICE_TIMESTAMP_MISMATCH,
+                        ))
+                        continue
+                    priced_at = observed_at
                 price_eur = checked_eur_price(price_usd, usd_eur)
                 if price_eur is None:
                     failed += 1
@@ -407,11 +448,7 @@ class ExternalPriceBackfillService:
                     PricePointCreate(
                         asset=requirement.asset,
                         price_eur=price_eur,
-                        priced_at=datetime.combine(
-                            requirement.price_date,
-                            datetime.min.time(),
-                            tzinfo=timezone.utc,
-                        ),
+                        priced_at=priced_at,
                         source=source_label,
                         confidence=confidence,
                     )
@@ -453,7 +490,8 @@ class ExternalPriceBackfillService:
             )
         visible_jobs = jobs[:200]
         tracked_reasons = (FX_REFERENCE_INVALID, FX_REFERENCE_UNVERIFIED, PRICE_OUT_OF_RANGE,
-                           FX_SOURCE_UNREADABLE, PRICE_PROVIDER_ERROR, HISTORICAL_PRICE_IDENTITY_MISMATCH)
+                           FX_SOURCE_UNREADABLE, PRICE_PROVIDER_ERROR, HISTORICAL_PRICE_IDENTITY_MISMATCH,
+                           HISTORICAL_PRICE_TIMESTAMP_MISMATCH)
         for reason in tracked_reasons:
             if any(job.reason == reason for job in jobs) and not any(job.reason == reason for job in visible_jobs):
                 counts = Counter(job.reason for job in visible_jobs)
@@ -1063,7 +1101,7 @@ class ExternalPriceBackfillService:
         date_str: str,
         provider: str,
         defillama_id: str | None = None,
-    ) -> tuple[Decimal, str]:
+    ) -> tuple[Decimal, str] | _DefiLlamaHistoryQuote:
         normalized_provider = provider if provider in {"auto", "coingecko", "defillama"} else "auto"
         if normalized_provider != "defillama" and coingecko_id:
             price = self._fetch_coingecko_history_price(client, coingecko_id, date_str)
@@ -1072,14 +1110,10 @@ class ExternalPriceBackfillService:
         if normalized_provider != "coingecko":
             token_id = defillama_id or (f"coingecko:{coingecko_id}" if coingecko_id else "")
             if token_id:
-                price = self._fetch_defillama_history_price(client, token_id, date_str)
+                price, observed_at = self._fetch_defillama_observation(client, token_id, date_str)
                 if price > 0:
-                    return (
-                        price,
-                        "defillama_token_history"
-                        if defillama_id
-                        else "defillama_coingecko_history",
-                    )
+                    source = "defillama_token_history" if defillama_id else "defillama_coingecko_history"
+                    return _DefiLlamaHistoryQuote(price, source, observed_at)
         return Decimal("0"), ""
 
     def _fetch_first_available_price_usd_after(
@@ -1133,12 +1167,13 @@ class ExternalPriceBackfillService:
             return Decimal("0")
         return self._decimal(current_price.get("usd"))
 
-    def _fetch_defillama_history_price(
-        self,
-        client: httpx.Client,
-        token_id: str,
-        date_str: str,
-    ) -> Decimal:
+    def _fetch_defillama_history_price(self, client: httpx.Client, token_id: str, date_str: str) -> Decimal:
+        price, _ = self._fetch_defillama_observation(client, token_id, date_str)
+        return price
+
+    def _fetch_defillama_observation(
+        self, client: httpx.Client, token_id: str, date_str: str,
+    ) -> tuple[Decimal, datetime | None]:
         dt = datetime.strptime(date_str, "%Y-%m-%d")
         timestamp = int(dt.replace(tzinfo=UTC).timestamp())
         response = client.get(
@@ -1146,14 +1181,21 @@ class ExternalPriceBackfillService:
             headers={"accept": "application/json"},
         )
         if response.status_code in {401, 403, 404, 429} or response.status_code >= 500:
-            return Decimal("0")
+            return Decimal("0"), None
         response.raise_for_status()
         data = response.json()
         coins = data.get("coins") if isinstance(data, dict) else None
         coin = coins.get(token_id) if isinstance(coins, dict) else None
         if not isinstance(coin, dict):
-            return Decimal("0")
-        return self._decimal(coin.get("price"))
+            return Decimal("0"), None
+        instant = coin.get("timestamp")
+        observed_at = None
+        if type(instant) is int:
+            try:
+                observed_at = datetime.fromtimestamp(instant, UTC)
+            except (OverflowError, OSError, ValueError):
+                pass
+        return self._decimal(coin.get("price")), observed_at
 
     def _fetch_defillama_current_prices_usd(
         self,
