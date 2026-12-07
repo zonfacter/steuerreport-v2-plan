@@ -106,7 +106,15 @@ class RawNormalizer:
             batch.source == "bitget" and batch.import_context.get("product_scope") == "cross_margin"
             and bitget_scoped_account(batch.connection_id, batch.import_context) is not None
         )
-        if is_cross_margin or batch.source == "helium":
+        if batch.source == "helium":
+            from steuerreport_v2.importers.helium_transfer_fees import NORMALIZATION_LOCK
+
+            with self.store.exclusive_access(), NORMALIZATION_LOCK:
+                current = self.store.get_import_batch(batch_id)
+                if current is None:
+                    raise ValueError(f"unknown import batch: {batch_id}")
+                return self._normalize_loaded_batch(current)
+        if is_cross_margin:
             with self.store.exclusive_access():
                 return self._normalize_loaded_batch(batch, keep_cross_margin_ids=is_cross_margin)
         return self._normalize_loaded_batch(batch)
@@ -115,19 +123,19 @@ class RawNormalizer:
         self, batch: ImportBatch, *, keep_cross_margin_ids: bool = False,
     ) -> tuple[list[CanonicalEvent], NormalizationReport]:
         batch_id = batch.batch_id
-        with self.store.connect() as con:
-            con.execute(
-                "update raw_import_batches set status = 'loaded' where batch_id = ? and status = 'normalized'",
-                [batch_id],
-            )
-        if not keep_cross_margin_ids:
-            self.store.delete_canonical_events_for_batch(batch_id)
+        if batch.source != "helium":
+            with self.store.connect() as con:
+                con.execute(
+                    "update raw_import_batches set status = 'loaded' where batch_id = ? and status = 'normalized'",
+                    [batch_id],
+                )
+            if not keep_cross_margin_ids:
+                self.store.delete_canonical_events_for_batch(batch_id)
         existing_raw_ids = (
             {event.raw_object_id for event in self.store.list_canonical_events(batch_id)}
             if keep_cross_margin_ids else set()
         )
         events: list[CanonicalEvent] = []
-        event_payloads: list[CanonicalEventCreate] = []
         raw_objects = self.store.list_raw_objects(batch_id, limit=None)
         if batch.source == "binance":
             batch_timezone = self._timezone_from_text(batch.filename)
@@ -227,12 +235,10 @@ class RawNormalizer:
                 event_rows, bitget_raw_rows, product_scope=batch.import_context.get("product_scope"),
                 margin_pair=batch.import_context.get("margin_pair"),
             )
-        event_payloads = [event for event, _row in event_rows]
         if batch.source == "helium":
-            fee_indices = self._apply_legacy_hnt_transfer_fees(event_rows, event_payloads)
-            events = self.store.add_canonical_events(event_payloads, derived_fee_indices=fee_indices)
+            events = self._replace_helium_batch(batch_id, event_rows)
         else:
-            events = self.store.add_canonical_events(event_payloads)
+            events = self.store.add_canonical_events([event for event, _row in event_rows])
         if keep_cross_margin_ids:
             refresh_cross_margin_account(self.store, str(batch.connection_id))
             events = self.store.list_canonical_events(batch_id)
@@ -2135,52 +2141,54 @@ class RawNormalizer:
             return None
         return fee
 
-    @staticmethod
-    def _helium_fee_scope(account: str | None, tx_id: str | None) -> tuple[str | None, str | None]:
-        # Native exports may use standard or URL-safe Base64, including a dot
-        # for the hyphen. Only apply that equivalence to a full legacy hash.
-        if tx_id and re.fullmatch(r"[A-Za-z0-9_./+\-]{43}=?", tx_id):
-            tx_id = tx_id.translate(str.maketrans("./+", "-_-")).removesuffix("=")
-        return account, tx_id
-
-    def _apply_legacy_hnt_transfer_fees(
+    def _replace_helium_batch(
         self,
+        batch_id: str,
         event_rows: list[tuple[CanonicalEventCreate, dict[str, str | None]]],
-        event_payloads: list[CanonicalEventCreate],
-    ) -> frozenset[int]:
-        claims = defaultdict(list)
-        covered = set()
-        for index, (event, row) in enumerate(event_rows):
-            key = self._helium_fee_scope(event.account, event.tx_id)
-            if (
-                (event.fee_asset == "HNT" and event.fee_quantity)
-                or (event.event_type == "fee" and event.asset == "HNT" and event.quantity < 0)
-            ):
-                covered.add(key)
-            elif (fee := self.legacy_hnt_transfer_fee(row, event)) is not None:
-                claims[key].append((index, fee))
-        if not claims:
-            return frozenset()
+    ) -> list[CanonicalEvent]:
+        from steuerreport_v2.importers.helium_transfer_fees import fee_candidate, fee_scope, reconcile
+
+        payloads = [event for event, _row in event_rows]
+        replay_indices = frozenset(
+            index for index, (event, row) in enumerate(event_rows)
+            if self.legacy_hnt_transfer_fee(row, event) is not None
+        )
         with self.store.connect() as con:
-            existing = con.execute(
-                """
-                select account, tx_id from canonical_events
-                where source='helium' and tx_id is not null
-                  and ((fee_asset='HNT' and fee_quantity<>0)
-                    or (event_type='fee' and asset='HNT' and quantity<0))
-                """
-            ).fetchall()
-        covered.update(self._helium_fee_scope(account, tx_id) for account, tx_id in existing)
-        attached = set()
-        for key in claims.keys() - covered:
-            candidates = claims[key]
-            if len({fee for _, fee in candidates}) != 1:
-                continue
-            # A payment transaction can have several output rows and one fee.
-            index, fee = candidates[0]
-            event_payloads[index] = event_payloads[index].model_copy(update={"fee_asset": "HNT", "fee_quantity": fee})
-            attached.add(index)
-        return frozenset(attached)
+            con.execute("begin transaction")
+            try:
+                # Reserve the batch row in this transaction. A concurrent delete
+                # cannot leave canonical rows for originals removed after parsing.
+                if con.execute(
+                    "update raw_import_batches set status='loaded' where batch_id=? returning batch_id",
+                    [batch_id],
+                ).fetchone() is None:
+                    raise ValueError(f"unknown import batch: {batch_id}")
+                previous = con.execute(
+                    """select distinct e.account, e.tx_id from canonical_events e
+                       join raw_objects r using (raw_object_id) where r.batch_id=? and e.source='helium'
+                         and (e.fee_asset='HNT' or (e.asset='HNT' and e.event_type in ('fee','transfer')))""",
+                    [batch_id],
+                ).fetchall()
+                self.store._delete_canonical_events_for_batch(con, batch_id)
+                events = self.store._insert_canonical_events(con, payloads, helium_fee_replay_indices=replay_indices)
+                scopes = {
+                    key for account, tx_id in previous if (key := fee_scope(account, tx_id)) is not None
+                }
+                scopes.update(
+                    key for event in events if fee_candidate(event) and (key := fee_scope(event.account, event.tx_id)) is not None
+                )
+                changed = reconcile(con, scopes, self)
+                con.execute("commit")
+            except Exception:
+                con.execute("rollback")
+                raise
+        return [
+            event.model_copy(update={
+                "fee_asset": "HNT" if changed[event.event_id] is not None else None,
+                "fee_quantity": changed[event.event_id],
+            }) if event.event_id in changed else event
+            for event in events
+        ]
 
     def _event_account(
         self,

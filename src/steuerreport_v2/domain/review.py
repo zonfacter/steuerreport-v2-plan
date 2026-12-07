@@ -20,6 +20,7 @@ from steuerreport_v2.contracts.review import (
     ReviewTask,
     ReviewTaskSummary,
 )
+from steuerreport_v2.contracts.events import CanonicalEvent
 from steuerreport_v2.contracts.valuation import PriceCoverageReport
 from steuerreport_v2.contracts.ledger import BalancePosition
 from steuerreport_v2.db.duckdb_store import DuckDbStore
@@ -43,6 +44,7 @@ from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.domain.valuation import PriceCoverageService, PriceQualityService
 from steuerreport_v2.importers.bitget_cross_margin import CROSS_MARGIN_TRADE_PREFIX
 from steuerreport_v2.importers.bitget_trade_evidence import review_bitget_trade_evidence
+from steuerreport_v2.importers.helium_transfer_fees import CONFLICT_PREFIX as HELIUM_TRANSFER_FEE_CONFLICT_PREFIX
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
 
@@ -98,6 +100,7 @@ class ReviewService:
 
         from steuerreport_v2.domain.lot_origin import LotOriginIndex
         origin_events = self.store.list_canonical_events()
+        issues.extend(self._helium_transfer_fee_issues(origin_events))
         derivative_rows = derivative_raw_rows(self.store)
         issues.extend(review_bitget_trade_evidence(origin_events, derivative_rows))
         stored_cash = defaultdict(dict)
@@ -436,6 +439,34 @@ class ReviewService:
             blocking_issues_open=blocking_count,
             issues=issues,
         )
+
+    def _helium_transfer_fee_issues(self, events: list[CanonicalEvent]) -> list[ReviewIssue]:
+        event_years = {event.event_id: reporting_tax_year(event.event_time) for event in events if event.source == "helium"}
+        with self.store.connect() as con:
+            rows = con.execute(
+                "select value_json from admin_settings where starts_with(key, ?) order by key",
+                [HELIUM_TRANSFER_FEE_CONFLICT_PREFIX],
+            ).fetchall()
+        messages = {
+            "native": "Helium-Originalbelege nennen unterschiedliche HNT-Gebühren. Der automatische Gebührenabzug ist ausgesetzt.",
+            "explicit": "Der explizite HNT-Gebührenbeleg oder dessen Abgrenzung zu weiteren Gebührenansprüchen muss geprüft werden.",
+            "authoritative": "Explizite oder bestätigte HNT-Gebührenzuordnungen widersprechen sich. Die bestätigten Buchungen wurden beibehalten.",
+            "protected": "Eine HNT-Gebühr lässt sich keinem Ausgang zuordnen, ohne eine bestehende Zuordnung zu ändern.",
+        }
+        issues = []
+        for (value_json,) in rows:
+            marker = json.loads(value_json)
+            active = [event_id for event_id in marker["event_ids"] if event_id in event_years]
+            if not active:
+                continue
+            years = {event_years[event_id] for event_id in active}
+            issues.append(ReviewIssue(
+                code="helium_transfer_fee_conflict", severity="high",
+                scope=f"source:helium:asset:HNT:event:{active[0]}",
+                message=messages[marker["reason"]], blocks_export=False,
+                tax_year=next(iter(years)) if len(years) == 1 else None,
+            ))
+        return issues
 
     def decision_suggestions(
         self,
@@ -1180,6 +1211,8 @@ class ReviewService:
 
     @staticmethod
     def _issue_category(issue: ReviewIssue) -> str:
+        if issue.code == "helium_transfer_fee_conflict":
+            return "reconciliation"
         if issue.code == "mexc_snapshot_reconciliation_required":
             return "reconciliation"
         if issue.code.startswith("mexc_") and issue.code != "mexc_classification_required":
@@ -1215,6 +1248,7 @@ class ReviewService:
             "derivative_normalization_required": "Bitget-Funding und Sicherheitenzuordnung pruefen",
             "solana_history_classification_required": "Solana-Bewegung fachlich einordnen",
             "api_history_classification_required": "API-Beleg fachlich einordnen",
+            "helium_transfer_fee_conflict": "HNT-Transfergebühr abgleichen",
             "mexc_classification_required": "MEXC-Bewegung fachlich einordnen",
             "mexc_link_target_missing": "Fehlenden MEXC-Originalbeleg klaeren",
             "mexc_link_target_conflict": "MEXC-Beleg und korrigierte Buchung abgleichen",

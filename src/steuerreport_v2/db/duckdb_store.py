@@ -1224,56 +1224,61 @@ class DuckDbStore:
     def delete_import_batch(self, batch_id: str) -> bool:
         with self.connect() as con:
             existing = con.execute(
-                "select 1 from raw_import_batches where batch_id = ?",
+                "select source from raw_import_batches where batch_id = ?",
                 [batch_id],
             ).fetchone()
             if existing is None:
                 return False
-            protected = con.execute("""select 1 from ai_correction_overrides o
-                join canonical_events e on o.kind='event' and o.target_id=e.event_id
-                join raw_objects r on r.raw_object_id=e.raw_object_id
-                where r.batch_id=? and o.original_json <> o.corrected_json limit 1""", [batch_id]).fetchone()
-            if protected:
-                from steuerreport_v2.db.ai_corrections import CorrectionConflict
-                raise CorrectionConflict("ai_correction_target_protected")
+            if existing[0] != "helium":
+                self._delete_import_batch(con, batch_id)
+                return True
+            from steuerreport_v2.importers.helium_transfer_fees import NORMALIZATION_LOCK
+
+            with NORMALIZATION_LOCK:
+                con.execute("begin transaction")
+                try:
+                    # The normalizer reserves this same immutable batch identity.
+                    reserved = con.execute(
+                        "update raw_import_batches set status=status where batch_id=? returning batch_id", [batch_id],
+                    ).fetchone()
+                    if reserved:
+                        self._delete_import_batch(con, batch_id, protect_helium_fee_decisions=True)
+                    con.execute("commit")
+                except Exception:
+                    con.execute("rollback")
+                    raise
+                return reserved is not None
+
+    def _delete_import_batch(self, con, batch_id: str, *, protect_helium_fee_decisions: bool = False) -> None:
+        protected = con.execute("""select 1 from ai_correction_overrides o
+            join canonical_events e on o.kind='event' and o.target_id=e.event_id
+            join raw_objects r on r.raw_object_id=e.raw_object_id
+            where r.batch_id=? and o.original_json <> o.corrected_json limit 1""", [batch_id]).fetchone()
+        if not protected and protect_helium_fee_decisions:
+            from steuerreport_v2.importers.helium_transfer_fees import confirmed_fee_decision_ids
+
+            candidates = con.execute(
+                """select o.target_id from ai_correction_overrides o
+                   join canonical_events e on o.kind='event' and o.target_id=e.event_id
+                   join raw_objects r using (raw_object_id) where r.batch_id=?""", [batch_id],
+            ).fetchall()
+            protected = confirmed_fee_decision_ids(con, {event_id for (event_id,) in candidates})
+        if protected:
+            from steuerreport_v2.db.ai_corrections import CorrectionConflict
+
+            raise CorrectionConflict("ai_correction_target_protected")
+        for ledger in ("balance_ledger", "flow_ledger"):
             con.execute(
-                """
-                delete from balance_ledger
-                where event_id in (
-                    select event_id
-                    from canonical_events
-                    where raw_object_id in (
-                        select raw_object_id from raw_objects where batch_id = ?
-                    )
-                )
+                f"""
+                delete from {ledger}
+                where event_id in (select event_id from canonical_events
+                    where raw_object_id in (select raw_object_id from raw_objects where batch_id = ?))
                 """,
                 [batch_id],
             )
-            con.execute(
-                """
-                delete from flow_ledger
-                where event_id in (
-                    select event_id
-                    from canonical_events
-                    where raw_object_id in (
-                        select raw_object_id from raw_objects where batch_id = ?
-                    )
-                )
-                """,
-                [batch_id],
-            )
-            con.execute(
-                """
-                delete from canonical_events
-                where raw_object_id in (
-                    select raw_object_id from raw_objects where batch_id = ?
-                )
-                """,
-                [batch_id],
-            )
-            con.execute("delete from raw_objects where batch_id = ?", [batch_id])
-            con.execute("delete from raw_import_batches where batch_id = ?", [batch_id])
-        return True
+        self._delete_canonical_events_for_batch(con, batch_id)
+        con.execute("delete from raw_objects where batch_id = ?", [batch_id])
+        con.execute("delete from raw_import_batches where batch_id = ?", [batch_id])
 
     def delete_price_points_by_source(self, source: str) -> int:
         with self.connect() as con:
@@ -1878,15 +1883,17 @@ class DuckDbStore:
 
     def delete_canonical_events_for_batch(self, batch_id: str) -> None:
         with self.connect() as con:
-            con.execute(
-                """
-                delete from canonical_events
-                where raw_object_id in (
-                    select raw_object_id from raw_objects where batch_id = ?
-                )
-                """,
-                [batch_id],
-            )
+            self._delete_canonical_events_for_batch(con, batch_id)
+
+    @staticmethod
+    def _delete_canonical_events_for_batch(con, batch_id: str) -> None:
+        con.execute(
+            """
+            delete from canonical_events
+            where raw_object_id in (select raw_object_id from raw_objects where batch_id = ?)
+            """,
+            [batch_id],
+        )
 
     def add_canonical_event(self, payload: CanonicalEventCreate) -> CanonicalEvent:
         return self.add_canonical_events([payload])[0]
@@ -1894,21 +1901,28 @@ class DuckDbStore:
     def add_canonical_events(
         self,
         payloads: list[CanonicalEventCreate],
+    ) -> list[CanonicalEvent]:
+        if not payloads:
+            return []
+        with self.connect() as con:
+            return self._insert_canonical_events(con, payloads)
+
+    def _insert_canonical_events(
+        self,
+        con,
+        payloads: list[CanonicalEventCreate],
         *,
-        derived_fee_indices: frozenset[int] = frozenset(),
+        helium_fee_replay_indices: frozenset[int] = frozenset(),
     ) -> list[CanonicalEvent]:
         if not payloads:
             return []
         identity_occurrences: dict[str, int] = {}
-        derived_fee_event_ids = []
+        helium_fee_replay_ids = []
         rows = []
         for index, payload in enumerate(payloads):
             event_id = str(uuid4())
             if payload.raw_object_id:
-                base = payload
-                if index in derived_fee_indices:
-                    base = payload.model_copy(update={"fee_asset": None, "fee_quantity": None})
-                identity = self._canonical_event_identity(base)
+                identity = self._canonical_event_identity(payload)
                 occurrence = identity_occurrences.get(identity, 0)
                 identity_occurrences[identity] = occurrence + 1
                 event_id = str(
@@ -1917,8 +1931,8 @@ class DuckDbStore:
                         f"steuerreport-v2:canonical-event:v1:{identity}:{occurrence}",
                     )
                 )
-                if index in derived_fee_indices:
-                    derived_fee_event_ids.append(event_id)
+                if index in helium_fee_replay_indices:
+                    helium_fee_replay_ids.append(event_id)
             rows.append(
                 (
                 event_id,
@@ -1939,45 +1953,45 @@ class DuckDbStore:
                 payload.raw_object_id,
                 )
             )
-        with self.connect() as con:
-            if derived_fee_event_ids:
-                # Preserve the approved replay baseline for a correction that
-                # already existed when a source-derived fee was introduced.
-                prior_fees = {
-                    event_id: (fee_asset, fee_quantity)
-                    for event_id, fee_asset, fee_quantity in con.execute(
-                        """select target_id, json_extract_string(original_json, '$.fee_asset'),
-                                  json_extract_string(original_json, '$.fee_quantity')
-                           from ai_correction_overrides where kind='event' and original_json<>corrected_json
-                             and target_id in (select unnest(?))""", [derived_fee_event_ids],
-                    ).fetchall()
-                }
-                rows = [
-                    (*row[:9], *prior_fees[row[0]], *row[11:]) if row[0] in prior_fees else row
-                    for row in rows
-                ]
-            frame = pd.DataFrame(
-                rows,
-                columns=[
-                    "event_id",
-                    "source",
-                    "source_ref",
-                    "event_time",
-                    "event_type",
-                    "asset",
-                    "quantity",
-                    "quote_asset",
-                    "quote_quantity",
-                    "fee_asset",
-                    "fee_quantity",
-                    "tx_id",
-                    "wallet",
-                    "account",
-                    "confidence",
-                    "raw_object_id",
-                ],
-            )
-            con.register("canonical_events_to_insert", frame)
+        if helium_fee_replay_ids:
+            # Approved overrides retain their original comparison row even
+            # when a later source conflict prevents automatic fee assignment.
+            prior_fees = {
+                event_id: (fee_asset, fee_quantity)
+                for event_id, fee_asset, fee_quantity in con.execute(
+                    """select target_id, json_extract_string(original_json, '$.fee_asset'),
+                              json_extract_string(original_json, '$.fee_quantity')
+                       from ai_correction_overrides where kind='event' and original_json<>corrected_json
+                         and target_id in (select unnest(?))""", [helium_fee_replay_ids],
+                ).fetchall()
+            }
+            rows = [
+                (*row[:9], *prior_fees[row[0]], *row[11:]) if row[0] in prior_fees else row
+                for row in rows
+            ]
+        frame = pd.DataFrame(
+            rows,
+            columns=[
+                "event_id",
+                "source",
+                "source_ref",
+                "event_time",
+                "event_type",
+                "asset",
+                "quantity",
+                "quote_asset",
+                "quote_quantity",
+                "fee_asset",
+                "fee_quantity",
+                "tx_id",
+                "wallet",
+                "account",
+                "confidence",
+                "raw_object_id",
+            ],
+        )
+        con.register("canonical_events_to_insert", frame)
+        try:
             con.execute(
                 """
                 insert into canonical_events (
@@ -2000,9 +2014,10 @@ class DuckDbStore:
                 from canonical_events_to_insert
                 """
             )
+        finally:
             con.unregister("canonical_events_to_insert")
-            from steuerreport_v2.db.ai_corrections import replay
-            corrected_records = replay(con, event_ids=[row[0] for row in rows])
+        from steuerreport_v2.db.ai_corrections import replay
+        corrected_records = replay(con, event_ids=[row[0] for row in rows])
         return [
             CanonicalEvent.model_validate(corrected_records[row[0]]) if row[0] in corrected_records else CanonicalEvent(
                 event_id=row[0],
