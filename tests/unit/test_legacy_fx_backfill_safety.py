@@ -43,6 +43,52 @@ def mock_client(monkeypatch):
         transport=httpx.MockTransport(lambda _: pytest.fail("unexpected provider request"))))
 
 
+@pytest.mark.parametrize("provider, observed_at, accepted", [
+    ("defillama", datetime(2024, 6, 2, 9, 15, 21, tzinfo=timezone.utc), True),
+    ("auto", datetime(2024, 6, 2, 12, tzinfo=timezone.utc), True),
+    ("defillama", datetime(2024, 6, 1, 23, 59, 58, tzinfo=timezone.utc), False),
+    ("auto", datetime(2024, 6, 2, 12, 0, 1, tzinfo=timezone.utc), False),
+    ("defillama", None, False),
+])
+def test_historical_defillama_uses_same_day_observation_before_first_event(
+    tmp_path, monkeypatch, provider, observed_at, accepted,
+):
+    store, config = synthetic_store(tmp_path)
+    store.add_canonical_event(CanonicalEventCreate(
+        source="another-source", source_ref="later-event", asset="TEST", quantity=Decimal("2"),
+        event_time=datetime(2024, 6, 2, 15, tzinfo=timezone.utc), event_type="income", account="test",
+    ))
+    path = cache(tmp_path / "legacy.sqlite")
+
+    def handle(request):
+        if request.url.host == "api.coingecko.com":
+            assert provider == "auto"
+            return httpx.Response(200, json={"id": "synthetic-test", "market_data": {"current_price": {"usd": "0"}}})
+        assert request.url.host == "coins.llama.fi"
+        quote = {"price": "2"}
+        if observed_at is not None:
+            quote["timestamp"] = int(observed_at.timestamp())
+        return httpx.Response(200, json={"coins": {"synthetic:token": quote}})
+
+    monkeypatch.setattr(module, "managed_client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle)))
+    result = ExternalPriceBackfillService(store).run(
+        config_path=str(config), v1_fx_db_path=str(path), provider=provider,
+        assets_filter=["TEST"], max_requests=1, timeout_seconds=5, confidence=Decimal("1"), dry_run=False,
+    )
+
+    job, = result.jobs
+    if accepted:
+        point, = store.list_price_points()
+        assert result.imported_prices == 1 and result.failed == 0
+        assert point.priced_at.replace(tzinfo=timezone.utc) == observed_at
+        assert point.price_eur == Decimal("1.8")
+        assert job.status == "imported"
+    else:
+        assert result.imported_prices == 0 and result.failed == 1
+        assert job.reason == "historical_price_timestamp_mismatch"
+        assert not store.list_price_points()
+
+
 @pytest.mark.parametrize("price", ["1e100", "1e1000000", "1e-50"])
 def test_historical_extreme_price_is_rejected_without_write(tmp_path, monkeypatch, price):
     store, config = synthetic_store(tmp_path)

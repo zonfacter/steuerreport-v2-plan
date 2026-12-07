@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Der externe historische DefiLlama-Abruf speichert die tatsächliche UTC-Beobachtungszeit.
+  Kurse ohne gültigen Zeitstempel, von anderen UTC-Tagen oder nach dem ersten
+  betroffenen Ereignis werden abgewiesen.
+
 - Geprüfte Bitget-Spot-Saldenketten verwenden kontobezogene Kauflose und die
   originale Buchungsreihenfolge bei identischen Zeitstempeln. Beim Verbrauch
   eines unbelegten Anfangsbestands bleibt dessen Anschaffungsbasis offen.
