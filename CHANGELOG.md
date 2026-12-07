@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Geprüfte Bitget-Spot-Saldenketten verwenden kontobezogene Kauflose und die
+  originale Buchungsreihenfolge bei identischen Zeitstempeln. Beim Verbrauch
+  eines unbelegten Anfangsbestands bleibt dessen Anschaffungsbasis offen.
+
 - Der Alt-Docker-Buchungsabgleich prüft die gespeicherte Zuordnung jeder
   FIFO-Steuerzeile zu ihrem Los. Fehlende und widersprüchliche Bezüge bleiben
   auch bei identischen Summen sichtbar.
