@@ -2417,6 +2417,9 @@ es keine Positionsaenderungen fuer diesen Bereich. Einzeldelta und Rest stehen
 auf `null` und die Ueberleitung ist `not_available`. Das Aggregatdelta bleibt
 bei vorhandener Referenzsumme berechenbar. Nicht lesbare Detaildateien werden
 als Fehler gemeldet.
+Aktuelle Reward-Positionen im Audit verwenden wie die Jahressumme und der
+Nachweisexport die gespeicherten Kostenwerte der FIFO-Lots. Ein nachtraeglich
+erfasster historischer Kurs wirkt sich erst mit einer neuen Steuerberechnung aus.
 `reproducibility.delta_list_identical` kann nur bei Vorliegen aller drei
 Exporte und ohne ermittelte Deltas wahr sein. Bei fehlenden Exporten nennt
 `reproducibility.differences` die Luecke `reference_detail_coverage`. Die

@@ -10,11 +10,13 @@ import pytest
 
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.events import CanonicalEventCreate
+from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.contracts.tax_filing_snapshots import TaxFilingSnapshotCaptureRequest
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.derivatives import DerivativesManager
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_filing_audit import TaxFilingAuditError, TaxFilingAuditService
+from steuerreport_v2.domain.tax_years import TaxYearService
 from test_tax_filing_audit import _package
 
 
@@ -82,6 +84,50 @@ def comparison(tmp_path):
     assert len(TaxService(store).rebuild_fifo().tax_lines) == 1
     assert len(DerivativesManager(store).rebuild().lines) == 1
     return store, TaxFilingAuditService(store)
+
+
+def test_filing_reward_detail_uses_the_saved_lot_value_after_new_price_arrives(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic-reward-price.duckdb")
+    event_time = datetime(YEAR, 3, 2, 12, tzinfo=timezone.utc)
+    store.add_canonical_events([
+        CanonicalEventCreate(
+            source="helium", source_ref="reward", account="synthetic-mining",
+            event_type="mining", event_time=event_time, asset="HNT", quantity=Decimal("1"),
+        ),
+        CanonicalEventCreate(
+            source="binance", source_ref="exchange-earn", account="synthetic-earn",
+            event_type="staking", event_time=event_time, asset="SYNTH", quantity=Decimal("1"),
+            quote_asset="EUR", quote_quantity=Decimal("5"),
+        ),
+    ])
+    original_value = Decimal("10.0001")
+    fresh_value = Decimal("10.0002")
+    store.add_price_point(PricePointCreate(
+        asset="HNT", price_eur=original_value, source="synthetic-archive",
+        priced_at=event_time.replace(hour=9),
+    ))
+    TaxService(store).rebuild_fifo()
+    service = TaxFilingAuditService(store)
+    package = _reference_package({"tax-income-guide.csv": DETAILS["tax-income-guide.csv"]})
+    snapshot = _capture(service, package)
+    store.add_price_point(PricePointCreate(
+        asset="HNT", price_eur=fresh_value, source="synthetic-fresh",
+        priced_at=event_time.replace(hour=11),
+    ))
+    income = TaxYearService(store).income_report(YEAR)
+    assert next(item for item in income.assets if item.asset == "HNT").income_eur == fresh_value
+    before = store.path.read_bytes()
+
+    report = service.build(YEAR, query_time=QUERY_TIME, materialize=False)
+
+    delta, = report.deltas
+    assert (delta.position_kind, delta.asset) == ("reward_income_position", "HNT")
+    assert delta.new_value_eur == original_value
+    reward = next(row for row in report.reconciliation if row.key == "rewards_mining_staking")
+    assert reward.current_value_eur == reward.individual_delta_eur == original_value
+    assert reward.status == "reconciled" and reward.residual_eur == 0
+    assert store.path.read_bytes() == before
+    assert service.snapshots.read_package(snapshot.snapshot_id) == package
 
 
 @pytest.mark.parametrize("mode", ["aggregate_only", "none", "partial", "authenticated_empty"])

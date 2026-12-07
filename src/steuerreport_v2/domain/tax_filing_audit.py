@@ -431,7 +431,8 @@ class TaxFilingAuditService:
                 "V2-Auswertung. Referenzpaket, Manifest, Laufzeitfingerprint, Quellen- und "
                 "Tax-Line-Daten werden gehasht; keine Tax-Line, kein Lot und keine Datenbankzeile "
                 "wird durch diesen Lauf veraendert. Einzelpositionsdeltas setzen den hashgebundenen "
-                "Detail-CSV des jeweiligen Bereichs voraus. Blockpit-/Aggregator-Ereignisse werden gegen "
+                "Detail-CSV des jeweiligen Bereichs voraus. Aktuelle Reward-Positionen verwenden die "
+                "gespeicherten Lotwerte des Steuerlaufs. Blockpit-/Aggregator-Ereignisse werden gegen "
                 "primaere Quellen gespiegelt und ohne Gegenbeleg als pending_review ausgewiesen. "
                 "Materiale Aenderungen benoetigen eine menschliche Freigabe."
             ),
@@ -900,7 +901,7 @@ class TaxFilingAuditService:
     def _compare_reward_positions(
         self, old: list[dict[str, Any]] | None, year: int
     ) -> tuple[list[TaxAuditDelta], dict[str, Any]]:
-        current_report = TaxYearService(self.store).income_report(year)
+        current_assets = TaxYearService(self.store).income_asset_breakdown_from_lots(year)
         current = [
             {
                 "asset": item.asset.upper(),
@@ -913,7 +914,7 @@ class TaxFilingAuditService:
                 "filename": None,
                 "file_hash": None,
             }
-            for item in current_report.assets
+            for item in current_assets
             if item.income_eur != 0 and self._is_declaration_reward(item.classification)
         ]
         if old is None:
