@@ -106,6 +106,11 @@ verbraucht. Der Lauf weist dessen nicht belegte Anschaffungsbasis für die
 offene Teilmenge aus. Die aus Kaufbelegen herleitbaren Teilmengen werden mit
 ihren tatsächlichen Kauf-Losen und anteiligen Erlösen ausgewertet.
 
+Der Neuabgleich ersetzt die Verkäufe der geprüften Kette und gibt die dafür
+zuvor verbrauchten Losmengen wieder frei. Die übrigen Verkäufe behalten
+ihre bisherigen Zuordnungen. Eine Doppelzuordnung eines geprüften
+Kaufloses führt zu einem erneuten Belegabgleich.
+
 Für den Vergleich mit V1 bleibt die Zuordnung an dieselben Originalbelege
 gebunden. Unterschiede zwischen Losen werden anhand der Importe,
 Kontobewegungen und gewählten Bewertungsmethoden geprüft.

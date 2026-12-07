@@ -106,3 +106,13 @@ def test_approved_spot_fifo_uses_provider_order_and_reports_unproved_opening(tmp
     with pytest.raises(ValueError, match="Belegkette hat sich"):
         TaxService(store).rebuild_fifo()
     assert TaxService(store).latest_summary() == saved
+
+    chain.evidence_sha256 = "a" * 64
+    store.add_canonical_events([CanonicalEventCreate(
+        source="solana_rpc", account="synthetic-other", source_ref="claims-spot-lot",
+        event_time=sell_time.replace(hour=4), event_type="trade", asset=asset,
+        quantity=Decimal("-18"), quote_asset="EUR", quote_quantity=Decimal("45"),
+    )])
+    with pytest.raises(ValueError, match="außerhalb der Saldenkette zugeordnet"):
+        TaxService(store).rebuild_fifo()
+    assert TaxService(store).latest_summary() == saved

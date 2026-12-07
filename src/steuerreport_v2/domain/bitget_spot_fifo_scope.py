@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -71,6 +71,43 @@ class BookedBitgetSpotSale:
     event: CanonicalEvent
     quantity: Decimal
     proceeds: Decimal
+
+
+def release_replaced_spot_allocations(
+    acquisitions: dict[str, TaxLot],
+    sales: dict[str, BookedBitgetSpotSale],
+    all_lots: list[TaxLot],
+    tax_lines: list[TaxLine],
+    unmatched: list[TaxUnmatchedDisposal],
+) -> tuple[list[TaxLine], list[TaxUnmatchedDisposal]]:
+    if not sales and not acquisitions:
+        return tax_lines, unmatched
+    bought_ids = {lot.lot_id for lot in acquisitions.values()}
+    lots = {lot.lot_id: lot for lot in all_lots}
+    released: dict[str, Decimal] = defaultdict(Decimal)
+    kept = []
+    for line in tax_lines:
+        sale = sales.get(line.source_event_id)
+        if sale and line.asset == sale.event.asset:
+            released[line.lot_id] += line.quantity
+        elif line.lot_id in bought_ids:
+            raise ValueError("Bitget-Spot-FIFO: Ein belegtes Kauflos ist außerhalb der Saldenkette zugeordnet.")
+        else:
+            kept.append(line)
+    if any(lot.origin_lot_id in bought_ids for lot in all_lots):
+        raise ValueError("Bitget-Spot-FIFO: Ein belegtes Kauflos wurde außerhalb der Saldenkette übertragen.")
+    for lot in acquisitions.values():
+        if lot.quantity_remaining + released[lot.lot_id] != lot.quantity_total:
+            raise ValueError("Bitget-Spot-FIFO: Der bisherige Losverbrauch ist nicht vollständig erklärt.")
+    for lot_id, quantity in released.items():
+        lot = lots[lot_id]
+        lot.quantity_remaining += quantity
+        if lot.quantity_remaining > lot.quantity_total:
+            raise ValueError("Bitget-Spot-FIFO: Die freigegebene Menge übersteigt den ursprünglichen Bestand.")
+    kept_unmatched = [row for row in unmatched if not (
+        row.source_event_id in sales and row.asset == sales[row.source_event_id].event.asset
+    )]
+    return kept, kept_unmatched
 
 
 def allocate_bitget_spot_fifo(

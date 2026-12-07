@@ -37,6 +37,7 @@ from steuerreport_v2.domain.bitget_spot_fifo_scope import (
     active_bitget_spot_fifo_chains,
     allocate_bitget_spot_fifo,
     bitget_spot_fifo_decisions,
+    release_replaced_spot_allocations,
 )
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.fifo_methods import (
@@ -240,17 +241,15 @@ class TaxService:
 
         def append_trade_lot(lot: TaxLot) -> None:
             all_lots.append(lot)
+            lots_by_asset[lot.asset].append(lot)
             if bitget_assets.get(lot.source_event_id) == lot.asset:
                 bitget_acquisitions[lot.source_event_id] = lot
-            else:
-                lots_by_asset[lot.asset].append(lot)
 
         def dispose_trade(
             event: CanonicalEvent, asset: str, quantity: Decimal, proceeds: Decimal,
         ) -> tuple[list[TaxLine], list[TaxUnmatchedDisposal]]:
             if bitget_assets.get(event.event_id) == asset:
                 bitget_sales[event.event_id] = BookedBitgetSpotSale(event, quantity, proceeds)
-                return [], []
             return self._consume_fifo_asset(
                 asset=asset, quantity=quantity, disposed_at=event.event_time,
                 proceeds_total=proceeds, event=event, lots=lots_by_asset[asset],
@@ -449,6 +448,9 @@ class TaxService:
 
         if helium_deposits or helium_withdrawals or locked_helium_lots:
             raise ValueError("Helium-FIFO: Verifizierte Sperre oder Rueckgabe fehlt im Berechnungslauf.")
+        tax_lines, unmatched = release_replaced_spot_allocations(
+            bitget_acquisitions, bitget_sales, all_lots, tax_lines, unmatched,
+        )
         scoped_lines, scoped_unmatched = allocate_bitget_spot_fifo(
             bitget_chains, bitget_acquisitions, bitget_sales, self._consume_fifo_asset,
         )
