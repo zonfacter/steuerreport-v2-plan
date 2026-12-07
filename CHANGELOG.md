@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Der Helium-Legacy-Import stimmt Gebühren je Zahler und Transaktion über
+  Import-Batches hinweg ab. Widersprüchliche Gebührenbelege werden zur Prüfung
+  ausgewiesen. Bestätigte Gebührenentscheidungen bleiben beim Replay erhalten.
+- Der V1/V2-Portfoliovergleich kennzeichnet einen EUR-Wert bei unvollständiger
+  Kursabdeckung als unvergleichbar. Mengen und vollständige Werte bleiben
+  vergleichbar.
+
 - Der Helium-Legacy-Import erfasst die im Original ausgewiesene HNT-Gebühr
   ausgehender Zahlungen getrennt vom Transferbetrag. Die Buchungskennung
   bleibt bei erneuter Verarbeitung erhalten.

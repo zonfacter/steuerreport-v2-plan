@@ -1,6 +1,7 @@
 """Human-approved financial corrections with isolated calculation and atomic apply."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import hashlib
@@ -28,6 +29,8 @@ from steuerreport_v2.domain.ai_provider import AiProviderError, AiProviderServic
 from steuerreport_v2.domain.ai_agents import AiAgentError, AiAgentService
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.tax_time import reporting_tax_year, reporting_year_sql, reporting_year_utc_bounds
+from steuerreport_v2.importers.helium_transfer_fees import NORMALIZATION_LOCK as HELIUM_NORMALIZATION_LOCK
+from steuerreport_v2.importers.helium_transfer_fees import reconcile_corrections as reconcile_helium_fee_corrections
 from steuerreport_v2.paths import PROJECT_ROOT
 from steuerreport_v2.private_settings import private_profile_path, private_state_root
 
@@ -399,10 +402,14 @@ class AiChangeService:
         try:
             clone = DuckDbStore(working)
             with clone.connect() as con:
+                event_changes = []
                 for change in draft.changes:
+                    previous = next(row.values for row in item.before if row.kind == change.kind and row.target_id == change.target_id)
                     update(con, change.kind, change.target_id, change.patch)
-                    self._override(con, change.kind, change.target_id, identifier,
-                                   next(row.values for row in item.before if row.kind == change.kind and row.target_id == change.target_id))
+                    self._override(con, change.kind, change.target_id, identifier, previous)
+                    if change.kind == "event":
+                        event_changes.append((previous, change.patch))
+                reconcile_helium_fee_corrections(con, clone, event_changes)
             review = clone.add_review_decision(ReviewDecisionCreate(
                 decision_type="approved_data_correction", scope="ai_change:" + identifier,
                 title="Datenkorrektur mit gesondertem Freigabenachweis", rationale=item.draft.summary,
@@ -453,7 +460,7 @@ class AiChangeService:
                     [kind, target_id, previous[0] if previous else json_text(original), json_text(current), identifier])
 
     def apply(self, identifier, request: AiChangeApply):
-        with self.store.exclusive_access(), self.store.connect() as con:
+        with self.store.exclusive_access(), self.store.connect() as con, ExitStack() as locks:
             data = self._load(con, identifier)
             if data["status"] == "applied":
                 if data["preview"]["preview_sha256"] != request.preview_sha256:
@@ -462,6 +469,8 @@ class AiChangeService:
             if data["status"] != "previewed" or data["preview"]["preview_sha256"] != request.preview_sha256:
                 fail("ai_change_preview_required")
             preview = data["preview"]
+            if any(row["kind"] == "event" and row["values"]["source"] == "helium" for row in data["before"]):
+                locks.enter_context(HELIUM_NORMALIZATION_LOCK)
             if digest({key: value for key, value in preview.items() if key != "preview_sha256"}) != preview["preview_sha256"] or digest(data["draft"]) != preview["draft_sha256"]:
                 fail("ai_change_prepared_mismatch")
             if _fingerprint(con) != preview["database_revision"]:
@@ -476,6 +485,7 @@ class AiChangeService:
             con.execute(f"attach '{escaped}' as ai_prepared (read_only)")
             try:
                 con.execute("begin transaction")
+                event_changes = []
                 for index in preview["selected_indices"]:
                     change = data["draft"]["changes"][index]
                     before = self._row(con, change["kind"], change["target_id"])
@@ -483,6 +493,18 @@ class AiChangeService:
                         fail("ai_change_stale")
                     update(con, change["kind"], change["target_id"], change["patch"])
                     self._override(con, change["kind"], change["target_id"], identifier, before.values)
+                    if change["kind"] == "event":
+                        event_changes.append((before.values, change["patch"]))
+                reconciled_fees = reconcile_helium_fee_corrections(con, self.store, event_changes)
+                if reconciled_fees and con.execute(
+                    """select 1 from canonical_events live
+                       left join ai_prepared.canonical_events expected using(event_id)
+                       where live.event_id in (select unnest(?::VARCHAR[])) and (
+                           expected.event_id is null or live.fee_asset is distinct from expected.fee_asset
+                           or live.fee_quantity is distinct from expected.fee_quantity) limit 1""",
+                    [list(reconciled_fees)],
+                ).fetchone():
+                    fail("ai_change_prepared_mismatch")
                 for table in DERIVED_TABLES:
                     con.execute(f"delete from {table}")
                     con.execute(f"insert into {table} select * from ai_prepared.{table}")
