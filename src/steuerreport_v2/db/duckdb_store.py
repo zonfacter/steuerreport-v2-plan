@@ -1232,7 +1232,8 @@ class DuckDbStore:
             if existing[0] != "helium":
                 self._delete_import_batch(con, batch_id)
                 return True
-            from steuerreport_v2.importers.helium_transfer_fees import NORMALIZATION_LOCK
+            from steuerreport_v2.importers.helium_transfer_fees import NORMALIZATION_LOCK, batch_scopes, reconcile
+            from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 
             with NORMALIZATION_LOCK:
                 con.execute("begin transaction")
@@ -1242,7 +1243,10 @@ class DuckDbStore:
                         "update raw_import_batches set status=status where batch_id=? returning batch_id", [batch_id],
                     ).fetchone()
                     if reserved:
+                        scopes = batch_scopes(con, batch_id)
                         self._delete_import_batch(con, batch_id, protect_helium_fee_decisions=True)
+                        if scopes:
+                            reconcile(con, scopes, RawNormalizer(self))
                     con.execute("commit")
                 except Exception:
                     con.execute("rollback")

@@ -2145,7 +2145,7 @@ class RawNormalizer:
         batch_id: str,
         event_rows: list[tuple[CanonicalEventCreate, dict[str, str | None]]],
     ) -> list[CanonicalEvent]:
-        from steuerreport_v2.importers.helium_transfer_fees import fee_candidate, fee_scope, reconcile
+        from steuerreport_v2.importers.helium_transfer_fees import batch_scopes, fee_candidate, fee_scope, reconcile
 
         payloads = [event for event, _row in event_rows]
         replay_indices = frozenset(
@@ -2162,17 +2162,9 @@ class RawNormalizer:
                     [batch_id],
                 ).fetchone() is None:
                     raise ValueError(f"unknown import batch: {batch_id}")
-                previous = con.execute(
-                    """select distinct e.account, e.tx_id from canonical_events e
-                       join raw_objects r using (raw_object_id) where r.batch_id=? and e.source='helium'
-                         and (e.fee_asset='HNT' or (e.asset='HNT' and e.event_type in ('fee','transfer')))""",
-                    [batch_id],
-                ).fetchall()
+                scopes = batch_scopes(con, batch_id)
                 self.store._delete_canonical_events_for_batch(con, batch_id)
                 events = self.store._insert_canonical_events(con, payloads, helium_fee_replay_indices=replay_indices)
-                scopes = {
-                    key for account, tx_id in previous if (key := fee_scope(account, tx_id)) is not None
-                }
                 scopes.update(
                     key for event in events if fee_candidate(event) and (key := fee_scope(event.account, event.tx_id)) is not None
                 )

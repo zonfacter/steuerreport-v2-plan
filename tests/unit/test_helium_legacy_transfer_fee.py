@@ -220,6 +220,34 @@ def test_prior_unbooked_conflict_cannot_be_hidden_by_new_agreeing_claim(tmp_path
     assert len(_markers(store)) == 1
 
 
+def test_deleting_explicit_batch_reconciles_surviving_native_fee_immediately(tmp_path):
+    store = DuckDbStore(tmp_path / "test.duckdb")
+    normalizer = RawNormalizer(store)
+    transfer = _import_batch(store, _native_payment("transfer", 2, "0,03"))
+    explicit = _import_native_fee_only(store, "transfer", fee="0,04")
+    original, = normalizer.normalize_batch(transfer.batch_id)
+    normalizer.normalize_batch(explicit.batch_id)
+    assert _total_hnt(store) == Decimal("-2.04")
+    assert len(_markers(store)) == 1
+    assert store.delete_import_batch(explicit.batch_id)
+    assert _markers(store) == []
+    current, = store.list_canonical_events()
+    assert current.event_id == original.event_id
+    assert current.fee_quantity == Decimal("0.03")
+    assert _total_hnt(store) == Decimal("-2.03")
+
+
+def test_deleting_last_batch_removes_obsolete_fee_conflict(tmp_path):
+    store = DuckDbStore(tmp_path / "test.duckdb")
+    batch = _import_batch(store, _native_payment("transfer", 1, "0,02"),
+                          _native_payment("transfer", 2, "0,03", recipient="second-recipient"))
+    RawNormalizer(store).normalize_batch(batch.batch_id)
+    assert len(_markers(store)) == 1
+    assert store.delete_import_batch(batch.batch_id)
+    assert _markers(store) == []
+    assert store.list_canonical_events() == []
+
+
 @pytest.mark.parametrize("explicit_first", [False, True])
 @pytest.mark.parametrize("fee", ["0,03", "0,04"])
 def test_explicit_fee_takes_priority_in_both_orders_without_double_debit(tmp_path, explicit_first, fee):

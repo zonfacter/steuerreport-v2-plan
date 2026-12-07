@@ -33,6 +33,16 @@ def fee_candidate(event: CanonicalEventCreate) -> bool:
     )
 
 
+def batch_scopes(con, batch_id: str) -> set[FeeScope]:
+    rows = con.execute(
+        """select distinct e.account, e.tx_id from canonical_events e
+           join raw_objects r using (raw_object_id) where r.batch_id=? and e.source='helium'
+             and (e.fee_asset='HNT' or (e.asset='HNT' and e.event_type in ('fee','transfer')))""",
+        [batch_id],
+    ).fetchall()
+    return {key for account, tx in rows if (key := fee_scope(account, tx)) is not None}
+
+
 @dataclass(frozen=True)
 class FeeEvidence:
     event_id: str
