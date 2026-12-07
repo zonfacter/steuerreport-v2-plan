@@ -6,6 +6,7 @@ import re
 
 from steuerreport_v2.contracts.historical_prices import HistoricalPriceQuery
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
 from steuerreport_v2.domain.price_lookup import fiat_price_point
 from steuerreport_v2.domain.tax_time import as_utc, event_reporting_year_sql
 
@@ -120,6 +121,8 @@ def observed_requirements(
     query: HistoricalPriceQuery,
     mappings: dict,
     risks: dict,
+    *,
+    identity_index: AssetIdentityIndex | None = None,
 ) -> list[dict]:
     """Eine Zeile je beobachtetem Asset/UTC-Tag, einschliesslich Transfers.
 
@@ -161,6 +164,11 @@ def observed_requirements(
             continue
 
         mints = list(raw_mints or [])
+        if not mints and not invalid_type and solana_observed and asset not in {"SOL", "EUR"} and identity_index is not None:
+            verified = identity_index.identities.get(asset)
+            if (verified is not None and verified.network == "solana"
+                    and asset in identity_index.verified_legacy_solscan_assets and asset not in identity_index.problems):
+                mints = [verified.contract]
         mint, identifier, reason = _identity_and_provider(
             asset, mints, invalid_type, solana_observed, query.provider, mappings
         ) if asset != "EUR" else (None, None, None)

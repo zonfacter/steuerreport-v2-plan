@@ -31,6 +31,7 @@ from steuerreport_v2.contracts.prices import PricePoint, PricePointCreate
 from steuerreport_v2.contracts.review import ReviewDecision
 from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.domain.ai_changes import DERIVED_TABLES, _fingerprint, _summary, _tax_delta, _tax_groups, encoded
+from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
 from steuerreport_v2.domain.connections import ConnectionService
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.external_price_backfill import ExternalPriceBackfillService
@@ -135,8 +136,9 @@ class HistoricalPriceService:
         risks = ExternalPriceBackfillService(self.store)._token_risk_statuses()
         if query.scope == "all_observed":
             from steuerreport_v2.domain.observed_price_requirements import observed_requirements
-            rows = observed_requirements(self.store, query, mappings, risks)
-            return self._finish_plan(query, rows)
+            identity_index = AssetIdentityIndex(self.store)
+            rows = observed_requirements(self.store, query, mappings, risks, identity_index=identity_index)
+            return self._finish_plan(query, rows, identity_index=identity_index)
         year_context, helium_monthly_hnt_days = self._required_year_context()
         combined = {}
         for item in PriceCoverageService(self.store).requirements().requirements:
@@ -220,10 +222,11 @@ class HistoricalPriceService:
                                + ("where " + " and ".join(predicate) if predicate else "") + " group by 1,2 order by 1,2", params).fetchall()
         return rows
 
-    def _finish_plan(self, query, rows, *, helium_monthly_hnt_days=frozenset()):
-        from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
+    def _finish_plan(self, query, rows, *, helium_monthly_hnt_days=frozenset(), identity_index=None):
         mappings = self.mappings()
-        AssetIdentityIndex(self.store).apply_to_plan(rows, mappings, provider=query.provider)
+        (identity_index if identity_index is not None else AssetIdentityIndex(self.store)).apply_to_plan(
+            rows, mappings, provider=query.provider,
+        )
         hnt = mappings.get("HNT", {})
         if hnt.get("origin") == "bundled" and hnt.get("defillama_id") == f"solana:{HELIUM_HNT_MINT}":
             for row in rows:

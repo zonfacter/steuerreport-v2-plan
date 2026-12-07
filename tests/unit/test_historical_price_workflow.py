@@ -1352,6 +1352,53 @@ def test_manual_preview_requires_same_open_need_and_unambiguous_identity(workflo
     assert not workflow.store.list_price_points() and not workflow.calls
 
 
+@pytest.mark.parametrize("evidence", ["verified", "wrong_delta", "target_conflict"])
+def test_legacy_solscan_balance_original_binds_only_unambiguous_solana_identity(workflow, evidence):
+    asset = "TOKEN000"
+    account = "synthetic-account"
+    signature = "synthetic-transfer-id"
+    prior = AT - timedelta(days=1)
+    batch = workflow.store.create_import_batch(ImportBatchCreate(source="solana_rpc"))
+    workflow.mappings[asset] = {"asset": asset, "defillama_id": f"solana:{MINT}"}
+    native = {
+        "token_address": MINT, "address": account, "trans_id": signature, "block_time": int(prior.timestamp()),
+        "change_type": "inc", "token_decimals": 6, "pre_balance": 0, "amount": 1_000_000,
+        "post_balance": 999_999 if evidence == "wrong_delta" else 1_000_000,
+    }
+    original = {
+        "source": "solscan_balance_change", "event_type": "token_transfer",
+        "timestamp_utc": prior.isoformat(), "tx_id": signature, "wallet_address": account,
+        "asset": asset, "asset_address": MINT, "quantity": "1", "side": "in", "raw_row": repr(native),
+    }
+    payload = {"mint": "Cd" + "1" * 30} if evidence == "target_conflict" else {}
+    for when, receipt, tx in ((prior, original, signature), (AT, payload, "synthetic-later-transfer")):
+        raw = workflow.store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(receipt)))
+        workflow.store.add_canonical_events([CanonicalEventCreate(
+            source="solana_rpc", source_ref=tx, tx_id=tx, asset=asset, quantity=Decimal("1"),
+            event_time=when, event_type="transfer", account=account, raw_object_id=raw.raw_object_id,
+        )])
+    workflow.store.add_price_point(PricePointCreate(
+        asset=asset, priced_at=AT.replace(hour=0), price_eur=Decimal("100"),
+        source="synthetic-covered", confidence=Decimal("0.95"),
+    ))
+    _, planned = plan(workflow, assets=[asset])
+    target, = [row for row in planned["rows"] if row["price_date"] == AT.date().isoformat()]
+    if evidence == "verified":
+        assert target["status"] == "covered"
+        assert target["covered_price_id"] == workflow.store.list_price_points()[0].price_id
+        assert target["provider_id"] == f"solana:{MINT}"
+        assert target["asset_identity"] == {
+            "network": "solana", "contract_address": MINT, "decimals": 6, "basis": "original_raw_object",
+        }
+    else:
+        assert target["status"] == "blocked"
+        assert target["reason"] == (
+            "solana_mint_missing" if evidence == "wrong_delta" else "price_mapping_mint_mismatch"
+        )
+        assert target.get("covered_price_id") is None
+    assert not workflow.calls
+
+
 def test_manual_evidence_can_supersede_the_explicit_bound_covered_point(workflow):
     seed(workflow, kind="income")
     workflow.store.add_price_point(PricePointCreate(
