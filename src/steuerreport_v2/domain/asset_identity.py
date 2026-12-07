@@ -1,8 +1,10 @@
 """Originale Tokenidentitaet vor Preisplanung und Freigabe pruefen, nie raten."""
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import json
 import re
@@ -101,19 +103,62 @@ def identity_from_payload(payload: dict, *, role: str, source: str,
     return TokenIdentity(network, contracts.pop(), decimals)
 
 
+def _legacy_solscan_identity(payload: dict, *, asset: str, quantity: Decimal, event_time: datetime,
+                             tx_id: str | None, account: str | None) -> TokenIdentity:
+    """Verify the original Solscan balance change carried by a legacy RPC import."""
+    invalid = "solscan_asset_identity_evidence_mismatch"
+    original = payload.get("raw_row")
+    if isinstance(original, str) and len(original) <= 32 * 1024:
+        try:
+            original = ast.literal_eval(original)
+        except (ValueError, SyntaxError, RecursionError, OverflowError):
+            raise ValueError(invalid) from None
+    if not isinstance(original, dict):
+        raise ValueError(invalid)
+    if (payload.get("asset") != asset or not isinstance(tx_id, str)
+            or payload.get("tx_id") != tx_id or original.get("trans_id") != tx_id
+            or not isinstance(account, str) or payload.get("wallet_address") != account
+            or original.get("address") != account or payload.get("asset_address") != original.get("token_address")):
+        raise ValueError(invalid)
+    fields = ("token_decimals", "amount", "pre_balance", "post_balance", "block_time")
+    if any(type(original.get(field)) is not int for field in fields):
+        raise ValueError(invalid)
+    decimals, amount, before, after, block_time = (original[field] for field in fields)
+    utc = event_time.replace(tzinfo=timezone.utc) if event_time.tzinfo is None else event_time.astimezone(timezone.utc)
+    delta = after - before
+    if (not 0 <= decimals <= 255 or min(before, after) < 0 or delta == 0
+            or abs(amount) != abs(delta) or block_time != int(utc.timestamp())
+            or original.get("change_type") != ("inc" if delta > 0 else "dec")
+            or payload.get("side") != ("in" if delta > 0 else "out")):
+        raise ValueError(invalid)
+    try:
+        raw_time = datetime.fromisoformat(payload["timestamp_utc"])
+        if raw_time.tzinfo is None or raw_time != utc:
+            raise ValueError(invalid)
+        with localcontext() as context:
+            context.prec = 80
+            if Decimal(delta).scaleb(-decimals) != quantity or Decimal(str(payload["quantity"])) != quantity:
+                raise ValueError(invalid)
+    except (InvalidOperation, KeyError, TypeError):
+        raise ValueError(invalid) from None
+    return TokenIdentity("solana", _normalize_contract(original.get("token_address"), "solana"), decimals)
+
+
 class AssetIdentityIndex:
     def __init__(self, store: DuckDbStore, *, connection=None, asset: str | None = None) -> None:
         self.identities: dict[str, TokenIdentity] = {}
         self.problems: dict[str, str] = {}
+        self.verified_legacy_solscan_assets: set[str] = set()
         candidates: dict[str, list[TokenIdentity]] = {}
         with (nullcontext(connection) if connection is not None else store.connect()) as con:
             predicate = " where upper(e.asset)=? or upper(e.quote_asset)=? or upper(e.fee_asset)=?" if asset else ""
             query = """select e.asset,e.quantity,e.quote_asset,e.quote_quantity,
-                e.fee_asset,e.fee_quantity,e.source,r.payload_json from canonical_events e
-                join raw_objects r on r.raw_object_id=e.raw_object_id""" + predicate + " order by e.event_id"
+                e.fee_asset,e.fee_quantity,e.source,r.payload_json,e.event_time,e.tx_id,e.account,b.source
+                from canonical_events e join raw_objects r on r.raw_object_id=e.raw_object_id
+                left join raw_import_batches b on b.batch_id=r.batch_id""" + predicate + " order by e.event_id"
             cursor = con.execute(query, [asset.upper()] * 3) if asset else con.execute(query)
             rows = cursor.fetchall()
-        for asset, quantity, quote, quote_quantity, fee, fee_quantity, source, raw in rows:
+        for asset, quantity, quote, quote_quantity, fee, fee_quantity, source, raw, event_time, tx_id, account, batch_source in rows:
             try:
                 payload = json.loads(raw)
             except (ValueError, TypeError):
@@ -127,6 +172,17 @@ class AssetIdentityIndex:
                 symbol = symbol.upper()
                 try:
                     identity = identity_from_payload(payload, role=role, source=source, quantity=amount)
+                    if (role == "asset" and source == batch_source == "solana_rpc"
+                            and payload.get("source") == "solscan_balance_change"
+                            and payload.get("event_type") == "token_transfer" and payload.get("asset_address") is not None):
+                        legacy = _legacy_solscan_identity(payload, asset=symbol, quantity=amount,
+                                                          event_time=event_time, tx_id=tx_id, account=account)
+                        if identity is not None and (
+                            identity.key != legacy.key or identity.decimals is not None and identity.decimals != legacy.decimals
+                        ):
+                            raise ValueError("asset_identity_conflict")
+                        identity = legacy
+                        self.verified_legacy_solscan_assets.add(symbol)
                     if identity:
                         candidates.setdefault(symbol, []).append(identity)
                 except ValueError as exc:
@@ -179,5 +235,6 @@ class AssetIdentityIndex:
                         row.update(status="planned", reason=None)
             if reason:
                 existing_reason = row.get("reason") if row.get("status") == "blocked" else None
+                row.pop("covered_price_id", None)
                 row.update(status="blocked", reason=existing_reason if existing_reason and existing_reason != "asset_not_configured" else reason,
                            price_eur=None, priced_at=None, source=None)

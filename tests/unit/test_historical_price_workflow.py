@@ -20,6 +20,7 @@ from steuerreport_v2.api.historical_prices import build_historical_prices_router
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.historical_prices import HistoricalPriceQuery
 from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
+from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.contracts.request_limits import RequestLimitProfile, RequestLimitsConfig
 from steuerreport_v2.db import ai_corrections
 from steuerreport_v2.db.duckdb_store import DuckDbStore
@@ -27,6 +28,7 @@ from steuerreport_v2.domain import historical_prices as module
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.historical_prices import HistoricalPriceService
 from steuerreport_v2.domain.pipeline import PipelineService
+from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.request_limits import RequestLimiter
 from steuerreport_v2.domain.tax_valuation import read_tax_valuation
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
@@ -1348,3 +1350,112 @@ def test_manual_preview_requires_same_open_need_and_unambiguous_identity(workflo
     error(workflow.client.post(BASE + "/manual-previews", json=request),
           "historical_price_manual_identity_ambiguous")
     assert not workflow.store.list_price_points() and not workflow.calls
+
+
+@pytest.mark.parametrize("evidence", ["verified", "wrong_delta", "target_conflict"])
+def test_legacy_solscan_balance_original_binds_only_unambiguous_solana_identity(workflow, evidence):
+    asset = "TOKEN000"
+    account = "synthetic-account"
+    signature = "synthetic-transfer-id"
+    prior = AT - timedelta(days=1)
+    batch = workflow.store.create_import_batch(ImportBatchCreate(source="solana_rpc"))
+    workflow.mappings[asset] = {"asset": asset, "defillama_id": f"solana:{MINT}"}
+    native = {
+        "token_address": MINT, "address": account, "trans_id": signature, "block_time": int(prior.timestamp()),
+        "change_type": "inc", "token_decimals": 6, "pre_balance": 0, "amount": 1_000_000,
+        "post_balance": 999_999 if evidence == "wrong_delta" else 1_000_000,
+    }
+    original = {
+        "source": "solscan_balance_change", "event_type": "token_transfer",
+        "timestamp_utc": prior.isoformat(), "tx_id": signature, "wallet_address": account,
+        "asset": asset, "asset_address": MINT, "quantity": "1", "side": "in", "raw_row": repr(native),
+    }
+    payload = {"mint": "Cd" + "1" * 30} if evidence == "target_conflict" else {}
+    for when, receipt, tx in ((prior, original, signature), (AT, payload, "synthetic-later-transfer")):
+        raw = workflow.store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(receipt)))
+        workflow.store.add_canonical_events([CanonicalEventCreate(
+            source="solana_rpc", source_ref=tx, tx_id=tx, asset=asset, quantity=Decimal("1"),
+            event_time=when, event_type="transfer", account=account, raw_object_id=raw.raw_object_id,
+        )])
+    workflow.store.add_price_point(PricePointCreate(
+        asset=asset, priced_at=AT.replace(hour=0), price_eur=Decimal("100"),
+        source="synthetic-covered", confidence=Decimal("0.95"),
+    ))
+    _, planned = plan(workflow, assets=[asset])
+    target, = [row for row in planned["rows"] if row["price_date"] == AT.date().isoformat()]
+    if evidence == "verified":
+        assert target["status"] == "covered"
+        assert target["covered_price_id"] == workflow.store.list_price_points()[0].price_id
+        assert target["provider_id"] == f"solana:{MINT}"
+        assert target["asset_identity"] == {
+            "network": "solana", "contract_address": MINT, "decimals": 6, "basis": "original_raw_object",
+        }
+    else:
+        assert target["status"] == "blocked"
+        assert target["reason"] == (
+            "solana_mint_missing" if evidence == "wrong_delta" else "price_mapping_mint_mismatch"
+        )
+        assert target.get("covered_price_id") is None
+    assert not workflow.calls
+
+
+def test_manual_evidence_can_supersede_the_explicit_bound_covered_point(workflow):
+    seed(workflow, kind="income")
+    workflow.store.add_price_point(PricePointCreate(
+        asset="TOKEN000", priced_at=AT.replace(hour=0), price_eur=Decimal("100"),
+        source="synthetic-covered", confidence=Decimal("0.95"),
+    ))
+    original, = workflow.store.list_price_points()
+    before_sources = source_snapshot(workflow)
+    request = manual_price_request(workflow)
+    _, planned = plan(workflow, assets=["TOKEN000"])
+    covered, = planned["rows"]
+    assert covered["status"] == "covered"
+    assert covered["covered_price_id"] == original.price_id
+    error(workflow.client.post(BASE + "/manual-previews", json=request), "historical_price_manual_need_not_open")
+    assert workflow.store.list_price_points() == [original]
+
+    request["expected_covered_price_id"] = original.price_id
+    preview = data(workflow.client.post(BASE + "/manual-previews", json=request))
+    assert preview["status"] == "ready" and preview["prices_count"] == 1
+    assert preview["manual_submission"]["supersedes"] == {
+        "covered_price_id": original.price_id,
+        "price_eur": covered["price_eur"], "priced_at": covered["priced_at"], "source": original.source,
+    }
+    assert workflow.store.list_price_points() == [original]
+    assert not workflow.calls
+
+    result = data(workflow.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)))
+    assert result["applied"] and result["prices_count"] == 1
+    assert source_snapshot(workflow) == before_sources
+    assert workflow.applied_callbacks == [True]
+    selected = HistoricalPriceLookup(workflow.store).at_or_before("TOKEN000", AT)
+    assert selected.price_id != original.price_id and selected.price_eur == Decimal("125.50")
+    assert original in workflow.store.list_price_points()
+    evidence = data(workflow.client.get(BASE + f"/previews/{preview['id']}/prices/{selected.price_id}/evidence"))
+    assert len(evidence["originals"]) == 1
+    original_response = workflow.client.get(evidence["originals"][0]["download_url"])
+    assert original_response.content == b"synthetic original price evidence"
+    repeated = data(workflow.client.post(BASE + "/manual-previews", json=request))
+    assert repeated["id"] == preview["id"] and repeated["applied"] is True
+    assert not workflow.calls
+
+
+@pytest.mark.parametrize(("timestamp", "wrong_id", "reason"), [
+    ("2024-06-02T09:00:00+00:00", False, "covered_price_not_newer"),
+    ("2024-06-02T10:00:00+00:00", False, "covered_price_not_newer"),
+    ("2024-06-02T12:01:00+00:00", False, "timestamp_after_event"),
+    ("2024-06-02T11:00:00+00:00", True, "covered_price_changed"),
+])
+def test_manual_evidence_cover_correction_rejects_wrong_point_or_cutoff(workflow, timestamp, wrong_id, reason):
+    seed(workflow)
+    workflow.store.add_price_point(PricePointCreate(
+        asset="TOKEN000", priced_at=AT.replace(hour=10), price_eur=Decimal("100"),
+        source="synthetic-covered", confidence=Decimal("0.95"),
+    ))
+    original, = workflow.store.list_price_points()
+    request = manual_price_request(workflow)
+    request.update(priced_at=timestamp, expected_covered_price_id=str(uuid4()) if wrong_id else original.price_id)
+    error(workflow.client.post(BASE + "/manual-previews", json=request), f"historical_price_manual_{reason}")
+    assert workflow.store.list_price_points() == [original]
+    assert not workflow.calls and not workflow.applied_callbacks

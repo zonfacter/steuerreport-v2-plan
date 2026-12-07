@@ -40995,6 +40995,19 @@
             "title": "Asset",
             "type": "string"
           },
+          "expected_covered_price_id": {
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Covered Price Id"
+          },
           "fx_evidence": {
             "anyOf": [
               {
