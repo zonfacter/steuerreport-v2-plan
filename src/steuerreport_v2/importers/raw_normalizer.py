@@ -3,7 +3,6 @@ from __future__ import annotations
 from steuerreport_v2.private_settings import private_config_path, private_value
 
 import ast
-from collections import defaultdict
 import json
 import calendar
 import re
