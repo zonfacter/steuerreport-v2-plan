@@ -251,6 +251,23 @@ def main():
             assert len(provider_calls) == 4
             # Echter preis-ID-gebundener Originalreader nach synthetischem Apply.
             applied_preview = service.get(next(item["id"] for item in service.recent() if item["applied"]))
+            history = region.locator("summary").filter(has_text="Gespeicherte Preisvorschauen")
+            history.click()
+            stale = next(item for item in service.recent() if item["applicability"] == "stale")
+            history_region = region.get_by_role("region", name="Gespeicherte Preisvorschauen", exact=True)
+            stale_row = history_region.get_by_role("listitem", name="Preisvorschau " + stale["id"], exact=True)
+            requests_before_archive = len(calls)
+            stale_row.get_by_role("button", name=re.compile("Archiv · früherer Datenstand")).click()
+            expect(region.get_by_role("heading", name="Kursvorschau im Archiv", exact=True)).to_be_visible()
+            expect(region.get_by_role("button", name="Aktuellen Preisbedarf planen", exact=True)).to_be_enabled()
+            expect(region.get_by_role("button", name="Preise und Neuberechnung übernehmen", exact=True)).to_have_count(0)
+            expect(region.get_by_role("button", name="Offene Abrufe erneut versuchen", exact=True)).to_have_count(0)
+            expect(region.get_by_role("link", name="Jahres-CSV und Belege als ZIP", exact=True)).to_be_visible()
+            assert all(call["method"] == "GET" for call in calls[requests_before_archive:])
+            applied_row = history_region.get_by_role("listitem", name="Preisvorschau " + applied_preview["id"], exact=True)
+            applied_row.get_by_role("button", name=re.compile("übernommen")).click()
+            expect(region.get_by_role("heading", name="Preisübernahme abgeschlossen", exact=True)).to_be_visible()
+            history.click()
             bound = applied_preview["price_bindings"][0]
             import_start, import_provider_start = len(calls), len(provider_calls)
             import_prices = store.list_price_points()

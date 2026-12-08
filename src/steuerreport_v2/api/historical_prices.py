@@ -78,7 +78,7 @@ def build_historical_prices_router(store, on_apply):
 
     @router.get("/previews/{request_id}")
     def get(request_id: UUID) -> ApiResponse[dict]:
-        return ApiResponse(data=service.get(request_id))
+        return ApiResponse(data=service.details(request_id))
 
     @router.get("/previews/{request_id}/status")
     def status(request_id: UUID) -> ApiResponse[dict]:

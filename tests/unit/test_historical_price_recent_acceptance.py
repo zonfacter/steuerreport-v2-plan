@@ -151,6 +151,7 @@ def _verified(row, preview, *, applied=False):
 def _unavailable(row, request_id, *, code=None):
     assert row["id"] == request_id
     assert row["status"] == row["integrity_status"] == "unavailable"
+    assert row["applicability"] == "not_applicable"
     assert row["error_code"] in SAFE_CODES
     if code is not None:
         assert row["error_code"] == code
@@ -458,9 +459,54 @@ def test_domain_recent_remains_list_of_dicts_for_existing_callers(env):
     assert type(rows[0]) is dict and rows[0]["id"] == preview.id
 
 
+def test_applicability_tracks_current_database_without_changing_originals(env, monkeypatch):
+    applied = _preview(env, 1, applied=True)
+    empty = _preview(env, 2, count=0)
+    _rewrite(empty, status="no_prices")
+    current = _preview(env, 3)
+    other_current = _preview(env, 4)
+    old_version = _preview(env, 5)
+    revision = env.service._revision()
+    for preview in (current, other_current, old_version):
+        version = "previous-release" if preview is old_version else module.__version__
+        _rewrite(preview, software_version=version, database_revision=revision)
+    original = current.path.read_bytes()
+    calculate_revision = HistoricalPriceService._revision
+    checks = []
+
+    def checked_revision(service):
+        checks.append(True)
+        return calculate_revision(service)
+
+    monkeypatch.setattr(HistoricalPriceService, "_revision", checked_revision)
+    rows = {row["id"]: row for row in _list(env)["data"]}
+    assert len(checks) == 1
+    assert {key: value["applicability"] for key, value in rows.items()} == {
+        applied.id: "not_applicable", empty.id: "not_applicable", current.id: "current",
+        other_current.id: "current", old_version.id: "stale",
+    }
+    detail_url = URL + "/" + current.id
+    detail = env.client.get(detail_url)
+    assert detail.status_code == 200 and detail.json()["data"]["applicability"] == "current"
+
+    env.store.add_price_point(PricePointCreate(
+        asset="SECOND", price_eur=Decimal("20.00"), priced_at=AT, source="synthetic-recent",
+    ))
+    before_read = _snapshot(env)
+    rows = {row["id"]: row for row in _list(env)["data"]}
+    assert rows[current.id]["applicability"] == "stale"
+    _verified(rows[current.id], current)
+    detail = env.client.get(detail_url)
+    assert detail.status_code == 200 and detail.json()["data"]["applicability"] == "stale"
+    assert detail.json()["data"]["preview_sha256"] == current.document["preview_sha256"]
+    assert current.path.read_bytes() == original
+    assert _snapshot(env) == before_read
+
+
 def test_real_router_adds_partial_warning_even_for_clients_ignoring_row_markers(env, monkeypatch):
     row = {"id": _uuid(1), "status": "unavailable", "integrity_status": "unavailable",
-           "error_code": "historical_price_preview_unavailable", **{key: None for key in UNKNOWN_FIELDS}}
+           "applicability": "not_applicable", "error_code": "historical_price_preview_unavailable",
+           **{key: None for key in UNKNOWN_FIELDS}}
     monkeypatch.setattr(HistoricalPriceService, "recent", lambda self: [row])
     body = _list(env)
     assert body["data"] == [row]
@@ -471,7 +517,8 @@ def test_typed_list_contract_is_present_strict_and_null_consistent():
     model = getattr(contracts, "HistoricalPricePreviewListItem", None)
     assert model is not None, "Missing additive contract HistoricalPricePreviewListItem"
     bad = {"id": _uuid(1), "status": "unavailable", "integrity_status": "unavailable",
-           "error_code": "historical_price_preview_unavailable", **{key: None for key in UNKNOWN_FIELDS}}
+           "applicability": "not_applicable", "error_code": "historical_price_preview_unavailable",
+           **{key: None for key in UNKNOWN_FIELDS}}
     assert model.model_validate(bad).model_dump(mode="json") == bad
     good = {**bad, "status": "ready", "integrity_status": "verified", "error_code": None,
             "created_at": AT.isoformat(), "prices_count": 0, "applied": False, "preview_sha256": "a" * 64,
@@ -483,6 +530,8 @@ def test_typed_list_contract_is_present_strict_and_null_consistent():
         {**good, "prices_count": True}, {**good, "prices_count": "0"},
         {**good, "pending_count": -1}, {**good, "open_count": 0.0},
         {**good, "applied": 0}, {**good, "manual": "false"},
+        {**bad, "applicability": "current"}, {**good, "applicability": "stale", "applied": True},
+        {**good, "applicability": "unknown"},
         {**bad, "error_code": PRIVATE}, {**good, "extra_private": PRIVATE},
     ]
     for payload in invalid:

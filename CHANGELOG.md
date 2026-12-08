@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Historische Kursvorschauen aus einem früheren Datenstand werden als Archiv
+  angezeigt. Ihre Belege bleiben abrufbar. Die Oberfläche zeigt den aktuellen
+  Preisbedarf über eine neue Planung und kennzeichnet gespeicherte Prüfzahlen
+  mit dem Stand der Vorschau.
+
 - Der externe historische DefiLlama-Abruf speichert die tatsächliche UTC-Beobachtungszeit.
   Kurse ohne gültigen Zeitstempel, von anderen UTC-Tagen oder nach dem ersten
   betroffenen Ereignis werden abgewiesen.
