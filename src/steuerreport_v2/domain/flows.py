@@ -15,6 +15,7 @@ from steuerreport_v2.domain.account_aliases import (
 )
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.tax_time import reporting_tax_year, source_period_event_years
+from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfers
 
 FLOW_EVENT_TYPES = {"transfer", "income", "reward", "staking", "mining"}
 
@@ -28,14 +29,21 @@ class FlowService:
         price_lookup = HistoricalPriceLookup(self.store)
         events = self.store.list_canonical_events()
         account_aliases = build_account_alias_map_for_store(self.store)
+        verified_transfers = verified_cex_transfers(self.store, events)
 
         for event in events:
+            transfer = verified_transfers.get(event.event_id)
+            if transfer and transfer.source.event_id == event.event_id:
+                continue
             if event.event_type not in FLOW_EVENT_TYPES:
                 continue
 
             account = canonical_account_label(event.account, account_aliases)
             quantity_abs = abs(event.quantity)
-            if event.quantity >= 0:
+            if transfer:
+                source_node = canonical_account_label(transfer.source.account, account_aliases)
+                target_node = account
+            elif event.quantity >= 0:
                 source_node = "external"
                 target_node = account
             else:

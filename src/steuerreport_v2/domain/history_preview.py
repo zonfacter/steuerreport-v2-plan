@@ -14,6 +14,7 @@ from steuerreport_v2.domain.ai_changes import DERIVED_TABLES, _fingerprint, _sum
 from steuerreport_v2.domain.history_storage import PREFIX, HistoryStorage
 from steuerreport_v2.domain.history_types import HistoryFetchError, HistoryTarget
 from steuerreport_v2.domain.pipeline import PipelineService
+from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfer_digest
 from steuerreport_v2.importers.binance_spot_lock import BINANCE_SPOT_IMPORT_LOCK
 from steuerreport_v2.importers.source_history_importer import canonical_json, import_records, prepare_records
 
@@ -92,6 +93,12 @@ class HistoryPreview:
             accepted, duplicates = prepare_records(clone, target, records)
             duplicates += matched_records
             batches = import_records(clone, target, accepted, job["id"])
+            if batches and target.provider in {"binance", "bitget"}:
+                # Bind only the batches created by this private calculation. On
+                # apply the live job instead points to the approved preview.
+                HistoryStorage(clone).save({
+                    **job, "_transfer_preview_batches": [batch.batch_id for batch in batches],
+                })
             pipeline = None
             for batch in batches:
                 pipeline = PipelineService(clone).rebuild_after_import(batch.batch_id).pipeline
@@ -138,6 +145,9 @@ class HistoryPreview:
                 "review_issues_open": pipeline.review_issues_open if pipeline else None,
                 "sample_rows": sample_rows,
             }
+            if batches:
+                with clone.read_existing_snapshot() as snapshot:
+                    prepared["verified_cex_transfer_sha256"] = verified_cex_transfer_digest(snapshot, self.storage)
             prepared["preview_sha256"] = hashlib.sha256(canonical_json(prepared).encode()).hexdigest()
             return prepared
         except Exception:
@@ -167,6 +177,10 @@ class HistoryPreview:
         with self.store.exclusive_access(), self.store.connect() as con:
             if fingerprint(con) != preview["database_revision"]:
                 raise HistoryFetchError("history_preview_stale")
+            if preview["batch_ids"]:
+                with DuckDbStore(working).read_existing_snapshot() as snapshot:
+                    if verified_cex_transfer_digest(snapshot, self.storage) != preview.get("verified_cex_transfer_sha256"):
+                        raise HistoryFetchError("history_transfer_evidence_changed", resumable=False)
             escaped = str(working).replace("'", "''")
             con.execute(f"attach '{escaped}' as history_prepared (read_only)")
             try:

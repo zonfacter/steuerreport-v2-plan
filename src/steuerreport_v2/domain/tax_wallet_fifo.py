@@ -108,6 +108,7 @@ from steuerreport_v2.contracts.tax_wallet_fifo import (
     WalletFifoPreviewYearSummary,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfer_digest, verified_cex_transfers
 from steuerreport_v2.domain.binance_earn_fifo import (
     locked_redemption_clawback_reward_event_ids,
 )
@@ -242,7 +243,7 @@ class WalletFifoReplayState:
 
 
 class WalletFifoPreviewService:
-    METHOD_VERSION = "wallet_asset_preview_v49_separate_swap_valuation"
+    METHOD_VERSION = "wallet_asset_preview_v50_verified_cex_transfer"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
         {
             "binance_internal_earn_transfer",
@@ -684,6 +685,7 @@ class WalletFifoPreviewService:
         return tuple(fingerprint) + (
             ("token_conversion_inputs", config_binding()),
             ("helium_fifo_inputs", helium_fifo_input_binding()),
+            ("verified_cex_transfer_inputs", verified_cex_transfer_digest(self.store)),
         )
 
     def _preview_disk_cache_path(
@@ -911,6 +913,7 @@ class WalletFifoPreviewService:
         if helium_positions is None:
             helium_positions = load_helium_fifo_positions(self.store, canonical_events)
         events = self._events_with_source_timezone_utc(canonical_events)
+        verified_transfers = verified_cex_transfers(self.store, events)
         if normalized_as_of is not None:
             events = [
                 event
@@ -937,7 +940,9 @@ class WalletFifoPreviewService:
             events=events,
             mappings=service_swap_mappings,
         )
-        grouped_transfer_ids = self._grouped_transfer_ids(events)
+        grouped_transfer_ids = self._grouped_transfer_ids(
+            [event for event in events if event.event_id not in verified_transfers]
+        )
         hnt_daily_reward_ids = frozenset(
             event.event_id for event in events
             if event.source == "helium"
@@ -995,13 +1000,18 @@ class WalletFifoPreviewService:
             | program_escrow_fee_mirror_event_ids
             | set(defi_position_by_event_id)
         )
-        cross_cex_anchors = self._cross_cex_transfer_anchors(events)
+        verified_transfers = {
+            event_id: transfer for event_id, transfer in verified_transfers.items()
+            if not {transfer.source.event_id, transfer.target.event_id} & mapped_service_swap_event_ids
+        }
+        unpaired_events = [event for event in events if event.event_id not in verified_transfers]
+        cross_cex_anchors = self._cross_cex_transfer_anchors(unpaired_events)
         cross_cex_by_event_id = {
             event_id: anchor
             for anchor in cross_cex_anchors.values()
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
-        external_transfer_anchors = self._external_transfer_anchors(events)
+        external_transfer_anchors = self._external_transfer_anchors(unpaired_events)
         external_transfer_anchors_by_target_event = {
             anchor.target_event_id: anchor
             for anchor in external_transfer_anchors.values()
@@ -1025,11 +1035,12 @@ class WalletFifoPreviewService:
         transfers: list[WalletFifoTransferTrace] = []
 
         processed_transfer_event_ids: set[str] = set()
-        events_by_tx = self._events_by_tx(events)
+        reserved_cex_lots: dict[str, tuple[list[WalletFifoPreviewLot], bool]] = {}
+        events_by_tx = self._events_by_tx(unpaired_events)
         positive_events_by_asset: defaultdict[str, list[CanonicalEvent]] = defaultdict(
             list
         )
-        for candidate in events:
+        for candidate in unpaired_events:
             if (
                 candidate.event_id not in mapped_service_swap_event_ids
                 and candidate.quantity > 0
@@ -1052,6 +1063,37 @@ class WalletFifoPreviewService:
             if event.asset.upper() in FIAT_TAX_EXCLUDED_ASSETS:
                 continue
             if event.event_id in processed_transfer_event_ids:
+                continue
+            verified_transfer = verified_transfers.get(event.event_id)
+            if verified_transfer:
+                source = verified_transfer.source
+                target = verified_transfer.target
+                source_pool, target_pool = self._pool_id(source), self._pool_id(target)
+                asset = target.asset
+                if event.event_id == source.event_id:
+                    moved, missing = self._move_lots(
+                        source_event=source, target_event=target, asset=asset, quantity=target.quantity,
+                        source_lots=lots_by_pool_asset[(source_pool, asset)], target_lots=deque(),
+                    )
+                    reserved_cex_lots[target.event_id] = (moved, bool(missing))
+                    unmatched.extend(missing)
+                else:
+                    moved, incomplete = reserved_cex_lots.pop(target.event_id)
+                    target_lots = lots_by_pool_asset[(target_pool, asset)]
+                    target_lots.extend(moved)
+                    lots_by_pool_asset[(target_pool, asset)] = deque(
+                        sorted(target_lots, key=lambda lot: self._as_utc(lot.acquired_at))
+                    )
+                    transfers.append(WalletFifoTransferTrace(
+                        tx_id=verified_transfer.tx_id, asset=asset, event_time=target.event_time,
+                        source_pool_id=source_pool, target_pool_id=target_pool, quantity=target.quantity,
+                        fee_quantity=Decimal("0"), lots_moved=len(moved),
+                        carried_cost_basis_eur=sum((lot.cost_basis_eur_total for lot in moved), Decimal("0")),
+                        status=("cross_cex_transfer_evidence_partial_with_lot_gap" if incomplete
+                                else "cross_cex_transfer_evidence_complete"),
+                        source_event_id=source.event_id, target_event_id=target.event_id,
+                    ))
+                processed_transfer_event_ids.add(event.event_id)
                 continue
             if event.event_id in program_escrow_fee_mirror_event_ids:
                 processed_transfer_event_ids.add(event.event_id)
@@ -1417,8 +1459,9 @@ class WalletFifoPreviewService:
             for lot in lots
             if lot.quantity_remaining > 0
         ]
+        in_transit_ids = {lot.lot_id for moved, _ in reserved_cex_lots.values() for lot in moved}
         all_lots = [
-            lot.model_copy(deep=True) for lot in self._active_lot_collector
+            lot.model_copy(deep=True) for lot in self._active_lot_collector if lot.lot_id not in in_transit_ids
         ]
         self._active_lot_collector = None
         return WalletFifoReplayState(

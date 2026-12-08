@@ -621,6 +621,8 @@ class WalletFifoParallelRunService:
             helium_fifo_input_binding,
         )
 
+        from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfer_digest
+
         cutoff = as_of.replace(tzinfo=None)
         with self.store.connect() as con:
             schema_version = str(
@@ -744,6 +746,9 @@ class WalletFifoParallelRunService:
         helium_binding = helium_fifo_input_binding()
         if helium_binding is not None:
             component_sha256["helium_fifo_proofs"] = helium_binding
+        transfer_digest = verified_cex_transfer_digest(self.store)
+        if transfer_digest:
+            component_sha256["verified_cex_transfers"] = transfer_digest
         payload = {
             "as_of": as_of.isoformat(),
             "schema_version": schema_version,

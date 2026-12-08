@@ -14,6 +14,7 @@ from steuerreport_v2.domain.account_aliases import (
     canonical_account_label,
 )
 from steuerreport_v2.domain.derivative_cash import derivative_cash, derivative_raw_rows
+from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfers
 
 MIN_DECIMAL_DUST = Decimal("0.000000000001")
 STABLE_BALANCE_DUST = Decimal("0.00001")
@@ -26,6 +27,7 @@ class BalanceLedgerBuilder:
 
     def rebuild(self) -> list[BalanceLedgerEntry]:
         events = self.store.list_canonical_events()
+        verified_transfers = verified_cex_transfers(self.store, events)
         derivative_rows = derivative_raw_rows(self.store)
         account_aliases = build_account_alias_map_for_store(self.store)
         bitget_quote_mirrors = {
@@ -44,6 +46,9 @@ class BalanceLedgerBuilder:
         entries: list[BalanceLedgerEntry] = []
 
         for event in events:
+            transfer = verified_transfers.get(event.event_id)
+            if transfer and transfer.source.event_id == event.event_id:
+                event = transfer.source
             account = canonical_account_label(event.account, account_aliases)
             movements: list[tuple[str, Decimal]] = [(event.asset, event.quantity)]
             if event.event_type == "derivative":
