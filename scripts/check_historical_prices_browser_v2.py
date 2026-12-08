@@ -100,7 +100,7 @@ def main():
                 # lesenden Preisrouter auch am lokalen Testserver bereitstellen.
                 path = urlparse(self.path).path
                 if path.startswith("/api/v1/prices/historical/"):
-                    response = client.get(path)
+                    response = client.get(self.path)
                     self.send_response(response.status_code)
                     for key in ("content-type", "content-disposition"):
                         if key in response.headers:
@@ -133,7 +133,8 @@ def main():
                     return
                 body = json.loads(request.post_data) if request.post_data else None
                 calls.append({"method": request.method, "path": parsed.path, "body": body})
-                response = client.request(request.method, parsed.path, content=request.post_data, headers={"Content-Type": "application/json"})
+                request_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                response = client.request(request.method, request_path, content=request.post_data, headers={"Content-Type": "application/json"})
                 if request.method == "POST" and (parsed.path.endswith("/previews") or parsed.path.endswith("/continue")):
                     assert response.status_code == 200, response.text
                     collected.append(response.json()["data"])
