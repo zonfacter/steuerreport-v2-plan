@@ -30,8 +30,9 @@ def identifier(value: str) -> str:
 
 
 class HistoryStorage:
-    def __init__(self, store: DuckDbStore):
+    def __init__(self, store: DuckDbStore, *, workspace_dir: Path | None = None):
         self.store = store
+        self.workspace_dir = workspace_dir if workspace_dir is not None else store.path.parent
 
     def jobs(self) -> list[dict]:
         with self.store.connect() as con:
@@ -55,7 +56,7 @@ class HistoryStorage:
         ], [])
 
     def directory(self, job_id: str, *, create=False) -> Path:
-        root = self.store.path.parent / "source_history_previews"
+        root = self.workspace_dir / "source_history_previews"
         path = root / identifier(job_id)
         if root.is_symlink() or path.is_symlink():
             raise HistoryFetchError("history_storage_invalid", resumable=False)

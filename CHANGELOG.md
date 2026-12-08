@@ -33,6 +33,13 @@
 - Die V1-FX-Cache-Vorschau bindet die angezeigten Kandidaten an eine einheitliche
   SQLite-Lesekopie mit WAL-Stand, den V2-Preisbedarf und die Anbieterzuordnungen.
 
+## 0.2.0rc44 - 2026-12-08 (Releasekandidat)
+
+- Kontogebundene Binance- und Bitget-Spot-API-Originale verknüpfen eindeutig
+  belegte USDT-Eigentransfers über BSC ohne Transfergebühr. Anschaffungsdatum,
+  EUR-Kosten und Ursprungslos werden im Wallet-FIFO weitergeführt.
+  Mehrdeutige Zuordnungen und fehlende Lose bleiben als Prüffälle sichtbar.
+
 ## 0.2.0rc43 - 2026-12-06 (Releasekandidat)
 
 - Ein Offline-Vergleich ordnet Alt- und Docker-Buchungen über belegte Quellen zu.

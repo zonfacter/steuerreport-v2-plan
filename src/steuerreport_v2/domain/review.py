@@ -262,6 +262,10 @@ class ReviewService:
                   and json_extract_string(r.payload_json, '$.history_classification_required')='1'
                 """
             ).fetchall()
+        if pending_api_evidence:
+            from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfers
+            verified_api_ids = verified_cex_transfers(self.store, origin_events)
+            pending_api_evidence = [row for row in pending_api_evidence if row[0] not in verified_api_ids]
         for (event_id,) in pending_api_evidence:
             issues.append(ReviewIssue(
                 code="api_history_classification_required", severity="high", scope="event:" + event_id,
