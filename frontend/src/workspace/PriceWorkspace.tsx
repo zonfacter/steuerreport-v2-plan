@@ -10,6 +10,7 @@ import { ExactQuantity } from "./Ui";
 import { listenView, useViewState } from "./view-state";
 
 const base = "/api/v1/prices/historical";
+const applicabilityQuery = "?include_applicability=true";
 type HistoricalPriceQuery = { year: number | null; assets: string[]; provider: "defillama" | "coingecko"; max_requests: number; max_total_requests: number | null; strategy: "standard" | "automatic"; scope: "tax_required" | "all_observed" };
 type LookupAttempt = { provider_id?: string; search?: string | number | null; status?: string; reason?: string | null; evidence_sha256?: string | string[] | null };
 type Row = { asset: string; price_date: string; event_count: number; event_types?: string[]; event_year_counts?: Record<string, number>; identity_basis?: string; asset_identity?: { network?: string; contract_address?: string }; years?: number[]; mint?: string | null; mints?: string[]; provider_id?: string; resolved_provider_id?: string | null; lookup_attempts?: LookupAttempt[]; lookup_stage?: string; status: string; fetch_state?: string; reason?: string; price_eur?: string; priced_at?: string; fx_date?: string; source?: string; evidence_sha256?: string[] };
@@ -187,7 +188,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
     const current = () => mounted.current && !controller.signal.aborted && version === recentVersion.current;
     setRecent((previous) => ({ ...previous, status: "loading" }));
     try {
-      const items = readRecent(await readApi<unknown>(base + "/previews", controller.signal));
+      const items = readRecent(await readApi<unknown>(base + "/previews" + applicabilityQuery, controller.signal));
       if (!current()) return;
       setRecent({ status: "ready", items });
       const selected = items.find((item) => item.id === selectedPreview.current?.id);
@@ -265,7 +266,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
   };
   const loadPreview = (id: string) => command("Vorschau laden", async () => {
     const version = serial.current;
-    const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id));
+    const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id) + applicabilityQuery);
     if (!mounted.current || version !== serial.current) return;
     acceptPreview(result);
     setPlan(undefined);
@@ -276,7 +277,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
     const version = serial.current;
     const current = () => mounted.current && version === serial.current;
     try {
-      const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id));
+      const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id) + applicabilityQuery);
       if (!current()) return;
       const items = await refreshRecent();
       if (current() && selectedPreview.current?.id === id && items?.some((item) => item.id === id && item.integrity_status === "verified")) {
@@ -347,7 +348,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
     if (!mounted.current || version !== serial.current) return;
     setProgress(result); setExternal(false);
     if (result.status === "ready") {
-      const saved = await readApi<Preview>(base + "/previews/" + recoveryId);
+      const saved = await readApi<Preview>(base + "/previews/" + recoveryId + applicabilityQuery);
       if (mounted.current && version === serial.current) acceptPreview(saved);
     }
   });

@@ -261,9 +261,7 @@ def test_fetch_uses_entire_plan_not_visible_page_or_200_row_prefix(workflow):
     assert all(Decimal(row["price_eur"]) == Decimal("138") for row in preview["rows"])
     assert all(row["priced_at"] == "2024-06-02T11:30:00+00:00" for row in preview["rows"])
     assert source_snapshot(workflow) == before and not workflow.store.list_price_points()
-    assert data(workflow.client.get(BASE + f"/previews/{request['request_id']}")) == {
-        **preview, "applicability": "current",
-    }
+    assert data(workflow.client.get(BASE + f"/previews/{request['request_id']}")) == preview
 
 
 def test_batch_historical_covers_all_observed_years_with_one_fx_range_per_year(workflow):

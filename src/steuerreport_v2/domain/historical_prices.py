@@ -1165,7 +1165,7 @@ class HistoricalPriceService:
             fail("historical_price_not_found")
         return self._path("evidence", sha + ".body").read_bytes()
 
-    def recent(self):
+    def recent(self, *, include_applicability=False):
         root = self._path()
         try:
             root.stat()
@@ -1197,7 +1197,7 @@ class HistoricalPriceService:
                 candidates.append((stamp, entry.name, unavailable))
 
         results = []
-        fields = set(HistoricalPricePreviewListItem.model_fields) - {"integrity_status", "error_code", "applicability"}
+        fields = set(HistoricalPricePreviewListItem.model_fields) - {"integrity_status", "error_code"}
         revision = cache(self._revision)
         allowed_codes = {
             "historical_price_evidence_changed", "historical_price_apply_decision_invalid",
@@ -1241,7 +1241,6 @@ class HistoricalPriceService:
                 item = HistoricalPricePreviewListItem.model_validate({
                     **{key: preview.get(key) for key in fields},
                     "integrity_status": "verified", "error_code": None,
-                    "applicability": self._applicability(preview, revision),
                 })
             except HistoricalPriceError as exc:
                 if str(exc) in allowed_codes:
@@ -1254,11 +1253,17 @@ class HistoricalPriceService:
                 if exc.filename is None or not os.path.abspath(exc.filename).startswith(str(root.absolute()) + os.sep):
                     raise
             else:
-                results.append(item.model_dump())
+                result = item.model_dump()
+                if include_applicability:
+                    result["applicability"] = self._applicability(preview, revision)
+                results.append(result)
                 continue
-            results.append(HistoricalPricePreviewListItem(
+            result = HistoricalPricePreviewListItem(
                 id=request_id, status="unavailable", integrity_status="unavailable", error_code=error_code,
-            ).model_dump())
+            ).model_dump()
+            if include_applicability:
+                result["applicability"] = "not_applicable"
+            results.append(result)
         return results
 
     def apply(self, request_id, request):

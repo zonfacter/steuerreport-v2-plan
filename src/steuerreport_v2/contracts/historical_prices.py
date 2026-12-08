@@ -260,7 +260,7 @@ class HistoricalPriceRow(BaseModel):
 
 
 class HistoricalPricePreviewListItem(BaseModel):
-    """Integritaet und Aktualitaet einer Vorschau bezogen auf den Datenstand."""
+    """Integritaetszustand einer Vorschau, keine Inhalts- oder Methodenfreigabe."""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -276,7 +276,6 @@ class HistoricalPricePreviewListItem(BaseModel):
     collection_complete: bool | None = Field(default=None, strict=True)
     manual: bool | None = Field(default=None, strict=True)
     integrity_status: Literal["verified", "unavailable"]
-    applicability: Literal["current", "stale", "not_applicable"] = "not_applicable"
     error_code: Literal[
         "historical_price_evidence_changed",
         "historical_price_apply_decision_invalid",
@@ -312,6 +311,14 @@ class HistoricalPricePreviewListItem(BaseModel):
         elif (self.status == "unavailable" or self.error_code is not None
               or any(value is None for value in metadata[:4])):
             raise ValueError("historical_price_preview_verified_metadata")
+        return self
+
+
+class HistoricalPricePreviewApplicabilityItem(HistoricalPricePreviewListItem):
+    applicability: Literal["current", "stale", "not_applicable"]
+
+    @model_validator(mode="after")
+    def validate_applicability(self):
         if self.applicability != "not_applicable" and (self.status != "ready" or self.applied is not False):
             raise ValueError("historical_price_preview_applicability_invalid")
         return self
