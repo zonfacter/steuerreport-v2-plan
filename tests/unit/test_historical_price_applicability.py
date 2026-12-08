@@ -3,17 +3,19 @@ from decimal import Decimal
 from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.domain import historical_prices as module
 from steuerreport_v2.domain.historical_prices import HistoricalPriceService
-from test_historical_price_recent_acceptance import AT, URL, _preview, _rewrite, _snapshot, _verified, env  # noqa: F401
+from test_historical_price_recent_acceptance import AT, URL, _preview, _rewrite, _snapshot, _verified
+from test_historical_price_recent_acceptance import env  # noqa: F401
 
 
-def test_applicability_tracks_current_database_without_changing_originals(env, monkeypatch):
-    applied = _preview(env, 1, applied=True)
-    empty = _preview(env, 2, count=0)
+def test_applicability_tracks_current_database_without_changing_originals(request, monkeypatch):
+    case = request.getfixturevalue("env")
+    applied = _preview(case, 1, applied=True)
+    empty = _preview(case, 2, count=0)
     _rewrite(empty, status="no_prices")
-    current = _preview(env, 3)
-    other_current = _preview(env, 4)
-    old_version = _preview(env, 5)
-    revision = env.service._revision()
+    current = _preview(case, 3)
+    other_current = _preview(case, 4)
+    old_version = _preview(case, 5)
+    revision = case.service._revision()
     for preview in (current, other_current, old_version):
         version = "previous-release" if preview is old_version else module.__version__
         _rewrite(preview, software_version=version, database_revision=revision)
@@ -26,25 +28,25 @@ def test_applicability_tracks_current_database_without_changing_originals(env, m
         return calculate_revision(service)
 
     monkeypatch.setattr(HistoricalPriceService, "_revision", checked_revision)
-    rows = {row["id"]: row for row in env.client.get(URL, params={"include_applicability": "true"}).json()["data"]}
+    rows = {row["id"]: row for row in case.client.get(URL, params={"include_applicability": "true"}).json()["data"]}
     assert len(checks) == 1
     assert {key: value["applicability"] for key, value in rows.items()} == {
         applied.id: "not_applicable", empty.id: "not_applicable", current.id: "current",
         other_current.id: "current", old_version.id: "stale",
     }
     detail_url = URL + "/" + current.id + "?include_applicability=true"
-    detail = env.client.get(detail_url)
+    detail = case.client.get(detail_url)
     assert detail.status_code == 200 and detail.json()["data"]["applicability"] == "current"
 
-    env.store.add_price_point(PricePointCreate(
+    case.store.add_price_point(PricePointCreate(
         asset="SECOND", price_eur=Decimal("20.00"), priced_at=AT, source="synthetic-recent",
     ))
-    before_read = _snapshot(env)
-    rows = {row["id"]: row for row in env.client.get(URL, params={"include_applicability": "true"}).json()["data"]}
+    before_read = _snapshot(case)
+    rows = {row["id"]: row for row in case.client.get(URL, params={"include_applicability": "true"}).json()["data"]}
     assert rows[current.id]["applicability"] == "stale"
     _verified(rows[current.id], current)
-    detail = env.client.get(detail_url)
+    detail = case.client.get(detail_url)
     assert detail.status_code == 200 and detail.json()["data"]["applicability"] == "stale"
     assert detail.json()["data"]["preview_sha256"] == current.document["preview_sha256"]
     assert current.path.read_bytes() == original
-    assert _snapshot(env) == before_read
+    assert _snapshot(case) == before_read
