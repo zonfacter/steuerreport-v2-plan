@@ -6,9 +6,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+
+from steuerreport_v2.contracts.admin import AdminSettingWrite
 from steuerreport_v2.contracts.events import CanonicalEvent, CanonicalEventCreate
 from steuerreport_v2.contracts.history import HistoryApprove
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.admin import AdminService
 from steuerreport_v2.domain.history_cex import CexHistoryCollector
 from steuerreport_v2.domain.history_preview import HistoryPreview
 from steuerreport_v2.domain.history_storage import HistoryStorage
@@ -242,3 +246,16 @@ def test_missing_original_of_previously_approved_counterpart_aborts_apply(tmp_pa
         raise AssertionError("Der Import muss bei fehlendem Original abbrechen.")
     assert store.list_canonical_events() == before
     assert HistoryStorage(store).load(candidate["id"])["status"] == "ready"
+
+
+def test_internal_history_job_cannot_be_edited_through_general_settings(tmp_path):
+    store = DuckDbStore(tmp_path / "internal_history_job.duckdb")
+    storage = HistoryStorage(store)
+    job = {"id": str(uuid4()), "status": "succeeded"}
+    storage.save(job)
+    key = f"history.job.{job['id']}"
+    settings = AdminService(store)
+    with pytest.raises(ValueError, match="history_settings_use_history_api"):
+        settings.upsert_setting(AdminSettingWrite(key=key, value_json="{}"))
+    assert not settings.delete_setting(key)
+    assert storage.load(job["id"]) == job

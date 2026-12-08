@@ -16,6 +16,7 @@ from steuerreport_v2.contracts.admin import (
     V1CexCredentialTakeoverResult,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.history_storage import PREFIX as HISTORY_JOB_PREFIX
 from steuerreport_v2.domain.secrets import (
     is_secret_key,
     redact_setting,
@@ -35,6 +36,8 @@ class AdminService:
 
     def upsert_setting(self, setting: AdminSettingWrite) -> AdminSetting:
         normalized_key = setting.key.strip().lower()
+        if normalized_key.startswith(HISTORY_JOB_PREFIX):
+            raise ValueError("history_settings_use_history_api")
         if normalized_key.startswith(("connection.", "secret.cex.connection.")):
             raise ValueError("connection_settings_use_connections_api")
         parsed_value = json.loads(setting.value_json)
@@ -49,6 +52,8 @@ class AdminService:
         return [redact_setting(setting) for setting in self.store.list_admin_settings()]
 
     def delete_setting(self, key: str) -> bool:
+        if key.strip().lower().startswith(HISTORY_JOB_PREFIX):
+            return False
         if key.strip().lower().startswith(("connection.", "secret.cex.connection.")):
             raise ValueError("connection_settings_use_connections_api")
         return self.store.delete_admin_setting(key)
