@@ -69,6 +69,11 @@ Dezimalzahlen abgeglichen. Fehlende Kostenwerte, fehlende Lotbezüge und
 widersprüchliche Bezüge bleiben auch bei gleichen Jahresbeträgen erkennbar.
 Die Summenprüfung umfasst auch Zeilen mit einseitig fehlender Zuordnung.
 
+Bei zwei V2-Datenbanken vergleicht der Bericht zusätzlich die gespeicherte
+Haltedauer jeder Steuerzeile. Gleiche EUR-Werte können mit unterschiedlichen
+Haltetagen einhergehen. Der Bericht weist diese Abweichung im Positionsvergleich
+aus. Die V1-Schnittstelle behält ihren auf Originalbelege gebundenen Umfang.
+
 Der Bericht vergleicht gespeicherte Buchungen und FIFO-Ergebnisse. Er
 bestätigt weder dieselben Methoden noch eine vollständige Datenmigration.
 Externe Abgabepakete, Anbieterkursoriginale, Einkunftsgruppen und Derivate

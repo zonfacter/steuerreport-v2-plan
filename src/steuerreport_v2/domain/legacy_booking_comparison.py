@@ -227,7 +227,8 @@ def _read_snapshot(path, year):
             lot["origin_source_event_id"], lot["origin_reference_missing"] = _lot_origin(lot, lot_index, events)
         tax_lines = []
         lines_count = 0
-        for line in _rows(con, "select * from tax_lines", ("source_event_id", "lot_id", "asset", "disposed_at", *_TAX_FIELDS)):
+        required_tax_fields = ("source_event_id", "lot_id", "asset", "disposed_at", "holding_days", *_TAX_FIELDS)
+        for line in _rows(con, "select * from tax_lines", required_tax_fields):
             lines_count += 1
             if not isinstance(line["disposed_at"], datetime):
                 raise BookingComparisonError("tax_disposal_time_unavailable")
@@ -479,6 +480,7 @@ def _comparison_groups(left, right, matches, *, tax, native_lots=True):
                 value["basis_conflicts"] = row.get("basis_conflicts", {})
                 if native_lots:
                     value["linked_lot"] = row["linked_lot"]
+                    value["holding_days"] = row["holding_days"]
                 if "v1_classification" in row:
                     value["v1_classification"] = row["v1_classification"]
             if native_lots:

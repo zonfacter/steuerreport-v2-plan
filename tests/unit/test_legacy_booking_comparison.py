@@ -146,6 +146,23 @@ def test_offline_booking_comparison_explains_cross_year_fifo_and_separate_eur_de
     assert [_sha(legacy.path), _sha(docker.path)] == original
 
 
+def test_offline_booking_comparison_detects_different_stored_holding_days(tmp_path):
+    legacy = _store(tmp_path / "legacy.duckdb")
+    docker = _store(tmp_path / "docker.duckdb")
+    with docker.connect() as con:
+        con.execute("update tax_lines set holding_days = holding_days + 1")
+    original = [_sha(legacy.path), _sha(docker.path)]
+
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+
+    group, = report["tax_line_comparisons"]
+    assert group["same"] is False
+    assert group["docker"][0]["holding_days"] == group["legacy"][0]["holding_days"] + 1
+    assert group["metrics"]["gain_loss_eur"]["delta"] == Decimal("0")
+    assert report["summary"]["tax_groups_with_deltas"] == 1
+    assert [_sha(legacy.path), _sha(docker.path)] == original
+
+
 def test_copied_ids_require_bound_lineage_and_unchanged_raw_links(tmp_path):
     legacy = _store(tmp_path / "legacy.duckdb", file_hash=None)
     docker = tmp_path / "docker.duckdb"

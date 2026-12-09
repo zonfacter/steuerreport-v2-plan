@@ -47,3 +47,18 @@ Python-Modulversion noch die gerade benutzte finanzielle Datenbasis.
 `ops_inventory.py` wurde nicht blind erneut ausgefuehrt: es enthaelt aktive
 Host-/HTTP-Aufrufe und historische Zielpfade. Keine Finanz-DB wurde fuer diese
 Nachinventur geoeffnet oder kopiert. Keine Produkt-/Migrationsfreigabe.
+
+## Nachprüfung am 9. Dezember 2026
+
+Ein historisches Prozessprotokoll vom 29. November verbindet den nativen
+V2-Dienst auf Port 8010 während einer tatsächlichen Abfrage mit der
+geöffneten DuckDB. Die archivierte Kopie stimmt mit dem protokollierten
+Dateihash überein. Die Nachprüfung fand den nativen V2-Dienst deaktiviert
+und ohne laufenden Prozess.
+
+Der gespeicherte Altlauf nennt die FIFO-Methode. Für seine konkreten
+Kurs- und FX-Eingaben und die zum Laufzeitpunkt geladenen Module fehlen
+weiterhin vollständige Fingerabdrücke. Der getrennte Buchungs- und
+Losvergleich belegt erhaltene Originalzeilen und gespeicherte Ergebnisse.
+Für die vollständige Abnahme fehlen außerdem noch die Klassifikation
+einzelner früherer Sonderabläufe und deren Bediennachweise.
