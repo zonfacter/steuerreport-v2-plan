@@ -8849,6 +8849,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
 
         input_binding, calculation_run_id = current_filing_binding(db)
         project_root = SOFTWARE_ROOT
+        valuation_run_service = DivorceValuationRunService(db)
         cache_inputs = [
             db.path,
             Path(__file__),
@@ -8886,7 +8887,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             project_root
             / "var/solana_staking_position_reconciliation/latest_solana_staking_position_reconciliation.json",
             project_root / "var/source_registry/latest_source_registry.json",
-            project_root / "var/valuation_runs/latest_valuation_gate.json",
+            valuation_run_service.latest_artifact_path,
             project_root
             / "var/bmf_filing_readiness/latest_bmf_filing_readiness_2021_2025.json",
             project_root
@@ -8987,7 +8988,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             as_of=reporting_year_end_utc
         )
         source_registry_run = SourceRegistryService(db).latest()
-        valuation_gate_run = DivorceValuationRunService(db).latest()
+        valuation_gate_run = valuation_run_service.latest()
         cex_exchange_outflow_evidence = (
             wallet_fifo_service.cex_exchange_outflow_evidence(
                 year,
