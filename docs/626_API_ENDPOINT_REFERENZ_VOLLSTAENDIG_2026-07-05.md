@@ -263,9 +263,9 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/tax-filing-snapshots` | Liefert das append-only Register hashgebundener Abgabe- und Referenzpakete | read-only | `app.py:9902` `tax_filing_snapshots` |
-| `GET` | `/api/v1/tax-filing-snapshots/{snapshot_id}/package.zip` | Liefert ein erneut SHA-256-geprueftes unveraenderliches Abgabepaket | read-only | `app.py:10227` `download_tax_filing_snapshot_package` |
-| `POST` | `/api/v1/tax-filing-snapshots/{snapshot_id}/usage-confirmation` | Confirm tax filing snapshot usage | kann Daten oder Artefakte schreiben | `app.py:9950` `confirm_tax_filing_snapshot_usage` |
+| `GET` | `/api/v1/tax-filing-snapshots` | Liefert das append-only Register hashgebundener Abgabe- und Referenzpakete | read-only | `app.py:9903` `tax_filing_snapshots` |
+| `GET` | `/api/v1/tax-filing-snapshots/{snapshot_id}/package.zip` | Liefert ein erneut SHA-256-geprueftes unveraenderliches Abgabepaket | read-only | `app.py:10228` `download_tax_filing_snapshot_package` |
+| `POST` | `/api/v1/tax-filing-snapshots/{snapshot_id}/usage-confirmation` | Confirm tax filing snapshot usage | kann Daten oder Artefakte schreiben | `app.py:9951` `confirm_tax_filing_snapshot_usage` |
 | `GET` | `/api/v1/tax-methodology/bmf-action-plan` | Tax methodology bmf action plan | read-only | `app.py:5125` `tax_methodology_bmf_action_plan` |
 | `GET` | `/api/v1/tax-methodology/bmf-amendment-worklist` | Tax methodology bmf amendment worklist | read-only | `app.py:5320` `tax_methodology_bmf_amendment_worklist` |
 | `GET` | `/api/v1/tax-methodology/bmf-closure-backlog` | Tax methodology bmf closure backlog | read-only | `app.py:5142` `tax_methodology_bmf_closure_backlog` |
@@ -319,13 +319,13 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 | `GET` | `/api/v1/tax-years/{year}/evidence` | Tax year evidence | read-only | `app.py:6874` `tax_year_evidence` |
 | `GET` | `/api/v1/tax-years/{year}/evidence.html` | Tax year evidence html | read-only | `app.py:6894` `tax_year_evidence_html` |
 | `GET` | `/api/v1/tax-years/{year}/external-inflows` | Tax year external inflows | read-only | `app.py:6912` `tax_year_external_inflows` |
-| `GET` | `/api/v1/tax-years/{year}/filing-audit-report` | Erzeugt bzw. liefert den read-only Einzelpositions-, Ursachen- und Summenabgleich | read-only | `app.py:9973` `tax_filing_audit_report` |
-| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.json` | Liefert das unveraenderliche JSON-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:9987` `tax_filing_audit_report_json` |
-| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.md` | Liefert das unveraenderliche Markdown-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:10019` `tax_filing_audit_report_markdown` |
-| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison` | Vergleicht den eingereichten bzw. archivierten Stand je Einkunftsart mit der aktuellen Berechnung | read-only | `app.py:9967` `tax_filing_snapshot_comparison` |
-| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison.html` | Liefert die druckbare Korrekturpruefungsakte statt einer rohen JSON-Ansicht | read-only | `app.py:10159` `tax_filing_snapshot_comparison_html` |
-| `GET` | `/api/v1/tax-years/{year}/filing-snapshots` | Liefert das hashgebundene Snapshot-Register fuer ein konkretes Steuerjahr | read-only | `app.py:9908` `tax_year_filing_snapshots` |
-| `POST` | `/api/v1/tax-years/{year}/filing-snapshots` | Archiviert den aktuellen Paketstand oder bestaetigt eine konkrete Revision als tatsaechlich eingereicht | kann Daten oder Artefakte schreiben | `app.py:9912` `capture_tax_filing_snapshot` |
+| `GET` | `/api/v1/tax-years/{year}/filing-audit-report` | Erzeugt bzw. liefert den read-only Einzelpositions-, Ursachen- und Summenabgleich | read-only | `app.py:9974` `tax_filing_audit_report` |
+| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.json` | Liefert das unveraenderliche JSON-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:9988` `tax_filing_audit_report_json` |
+| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.md` | Liefert das unveraenderliche Markdown-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:10020` `tax_filing_audit_report_markdown` |
+| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison` | Vergleicht den eingereichten bzw. archivierten Stand je Einkunftsart mit der aktuellen Berechnung | read-only | `app.py:9968` `tax_filing_snapshot_comparison` |
+| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison.html` | Liefert die druckbare Korrekturpruefungsakte statt einer rohen JSON-Ansicht | read-only | `app.py:10160` `tax_filing_snapshot_comparison_html` |
+| `GET` | `/api/v1/tax-years/{year}/filing-snapshots` | Liefert das hashgebundene Snapshot-Register fuer ein konkretes Steuerjahr | read-only | `app.py:9909` `tax_year_filing_snapshots` |
+| `POST` | `/api/v1/tax-years/{year}/filing-snapshots` | Archiviert den aktuellen Paketstand oder bestaetigt eine konkrete Revision als tatsaechlich eingereicht | kann Daten oder Artefakte schreiben | `app.py:9913` `capture_tax_filing_snapshot` |
 | `GET` | `/api/v1/tax-years/{year}/filing-summary` | Tax year filing summary | read-only | `app.py:5488` `tax_year_filing_summary` |
 | `GET` | `/api/v1/tax-years/{year}/filing-summary.html` | Tax year filing summary html | read-only | `app.py:5498` `tax_year_filing_summary_html` |
 | `GET` | `/api/v1/tax-years/{year}/gain-evidence-acquisition-event-deltas` | Tax year gain evidence acquisition event deltas | read-only | `app.py:6813` `tax_year_gain_evidence_acquisition_event_deltas` |
@@ -469,7 +469,7 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 | `GET` | `/api/v1/export/tax-years/{year}/correction-map.csv` | Download tax year correction map csv | read-only | `app.py:5936` `download_tax_year_correction_map_csv` |
 | `GET` | `/api/v1/export/tax-years/{year}/evidence-package.zip` | Download tax year evidence package zip | read-only | `app.py:8846` `download_tax_year_evidence_package_zip` |
 | `GET` | `/api/v1/export/tax-years/{year}/filing-checklist.csv` | Download tax year filing checklist csv | read-only | `app.py:5986` `download_tax_year_filing_checklist_csv` |
-| `GET` | `/api/v1/export/tax-years/{year}/filing-snapshot-comparison.csv` | Liefert den Abgabestand-Delta je Einkunftsart als CSV | read-only | `app.py:10172` `tax_filing_snapshot_comparison_csv` |
+| `GET` | `/api/v1/export/tax-years/{year}/filing-snapshot-comparison.csv` | Liefert den Abgabestand-Delta je Einkunftsart als CSV | read-only | `app.py:10173` `tax_filing_snapshot_comparison_csv` |
 | `GET` | `/api/v1/export/token-risk-documentation.csv` | Download token risk documentation csv | read-only | `app.py:7147` `download_token_risk_documentation_csv` |
 | `GET` | `/api/v1/reports/center` | Report center | read-only | `app.py:6975` `report_center` |
 
@@ -516,35 +516,35 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/ai/agents` | Ai agents | read-only | `app.py:10288` `ai_agents` |
-| `PUT` | `/api/v1/ai/agents` | Save ai agents | schreibt | `app.py:10292` `save_ai_agents` |
-| `GET` | `/api/v1/ai/changes` | Ai change sets | read-only | `app.py:10304` `ai_change_sets` |
-| `POST` | `/api/v1/ai/changes` | Create ai change set | kann Daten oder Artefakte schreiben | `app.py:10308` `create_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/generate` | Generate ai change set | kann Daten oder Artefakte schreiben | `app.py:10312` `generate_ai_change_set` |
-| `GET` | `/api/v1/ai/changes/{identifier}` | Ai change set | read-only | `app.py:10316` `ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/apply` | Apply ai change set | kann Daten oder Artefakte schreiben | `app.py:10332` `apply_ai_change_set` |
-| `GET` | `/api/v1/ai/changes/{identifier}/audit.json` | Ai change audit | read-only | `app.py:10346` `ai_change_audit` |
-| `POST` | `/api/v1/ai/changes/{identifier}/preview` | Preview ai change set | kann Daten oder Artefakte schreiben | `app.py:10328` `preview_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/rebase` | Rebase ai change set | kann Daten oder Artefakte schreiben | `app.py:10324` `rebase_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/reject` | Reject ai change set | kann Daten oder Artefakte schreiben | `app.py:10338` `reject_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/revert` | Revert ai change set | kann Daten oder Artefakte schreiben | `app.py:10342` `revert_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/revise` | Revise ai change set | kann Daten oder Artefakte schreiben | `app.py:10320` `revise_ai_change_set` |
-| `POST` | `/api/v1/ai/data-context` | Ai data context | kann Daten oder Artefakte schreiben | `app.py:10296` `ai_data_context` |
-| `POST` | `/api/v1/ai/data-context/targets` | Ai data target context | kann Daten oder Artefakte schreiben | `app.py:10300` `ai_data_target_context` |
-| `GET` | `/api/v1/ai/local-asset-fifo-correction-review` | Local ai asset fifo correction review | read-only | `app.py:10407` `local_ai_asset_fifo_correction_review` |
-| `GET` | `/api/v1/ai/local-asset-fifo-correction-review/artifacts/{artifact}` | Download local ai asset fifo correction artifact | read-only | `app.py:10413` `download_local_ai_asset_fifo_correction_artifact` |
-| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review` | Local ai wallet fifo provenance review | read-only | `app.py:10440` `local_ai_wallet_fifo_provenance_review` |
-| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review/artifacts/{artifact}` | Download local ai wallet fifo provenance artifact | read-only | `app.py:10446` `download_local_ai_wallet_fifo_provenance_artifact` |
-| `GET` | `/api/v1/ai/local-year-package-qa` | Local ai year package qa | read-only | `app.py:10376` `local_ai_year_package_qa` |
-| `GET` | `/api/v1/ai/local-year-package-qa/artifacts/{artifact}` | Download local ai year package qa artifact | read-only | `app.py:10380` `download_local_ai_year_package_qa_artifact` |
-| `GET` | `/api/v1/ai/provider` | Ai provider status | read-only | `app.py:10267` `ai_provider_status` |
-| `PUT` | `/api/v1/ai/provider` | Save ai provider | schreibt | `app.py:10352` `save_ai_provider` |
-| `POST` | `/api/v1/ai/provider/models` | Ai provider models | kann Daten oder Artefakte schreiben | `app.py:10356` `ai_provider_models` |
-| `POST` | `/api/v1/ai/provider/test` | Test ai provider | kann Daten oder Artefakte schreiben | `app.py:10360` `test_ai_provider` |
-| `GET` | `/api/v1/ai/tasks` | List ai tasks | read-only | `app.py:10372` `list_ai_tasks` |
-| `POST` | `/api/v1/ai/tasks` | Create ai task | kann Daten oder Artefakte schreiben | `app.py:10368` `create_ai_task` |
-| `DELETE` | `/api/v1/ai/tasks/{task_id}` | Delete ai task | loescht | `app.py:10473` `delete_ai_task` |
-| `POST` | `/api/v1/ai/tasks/{task_id}/execute` | Execute ai task | kann Daten oder Artefakte schreiben | `app.py:10364` `execute_ai_task` |
+| `GET` | `/api/v1/ai/agents` | Ai agents | read-only | `app.py:10289` `ai_agents` |
+| `PUT` | `/api/v1/ai/agents` | Save ai agents | schreibt | `app.py:10293` `save_ai_agents` |
+| `GET` | `/api/v1/ai/changes` | Ai change sets | read-only | `app.py:10305` `ai_change_sets` |
+| `POST` | `/api/v1/ai/changes` | Create ai change set | kann Daten oder Artefakte schreiben | `app.py:10309` `create_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/generate` | Generate ai change set | kann Daten oder Artefakte schreiben | `app.py:10313` `generate_ai_change_set` |
+| `GET` | `/api/v1/ai/changes/{identifier}` | Ai change set | read-only | `app.py:10317` `ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/apply` | Apply ai change set | kann Daten oder Artefakte schreiben | `app.py:10333` `apply_ai_change_set` |
+| `GET` | `/api/v1/ai/changes/{identifier}/audit.json` | Ai change audit | read-only | `app.py:10347` `ai_change_audit` |
+| `POST` | `/api/v1/ai/changes/{identifier}/preview` | Preview ai change set | kann Daten oder Artefakte schreiben | `app.py:10329` `preview_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/rebase` | Rebase ai change set | kann Daten oder Artefakte schreiben | `app.py:10325` `rebase_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/reject` | Reject ai change set | kann Daten oder Artefakte schreiben | `app.py:10339` `reject_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/revert` | Revert ai change set | kann Daten oder Artefakte schreiben | `app.py:10343` `revert_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/revise` | Revise ai change set | kann Daten oder Artefakte schreiben | `app.py:10321` `revise_ai_change_set` |
+| `POST` | `/api/v1/ai/data-context` | Ai data context | kann Daten oder Artefakte schreiben | `app.py:10297` `ai_data_context` |
+| `POST` | `/api/v1/ai/data-context/targets` | Ai data target context | kann Daten oder Artefakte schreiben | `app.py:10301` `ai_data_target_context` |
+| `GET` | `/api/v1/ai/local-asset-fifo-correction-review` | Local ai asset fifo correction review | read-only | `app.py:10408` `local_ai_asset_fifo_correction_review` |
+| `GET` | `/api/v1/ai/local-asset-fifo-correction-review/artifacts/{artifact}` | Download local ai asset fifo correction artifact | read-only | `app.py:10414` `download_local_ai_asset_fifo_correction_artifact` |
+| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review` | Local ai wallet fifo provenance review | read-only | `app.py:10441` `local_ai_wallet_fifo_provenance_review` |
+| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review/artifacts/{artifact}` | Download local ai wallet fifo provenance artifact | read-only | `app.py:10447` `download_local_ai_wallet_fifo_provenance_artifact` |
+| `GET` | `/api/v1/ai/local-year-package-qa` | Local ai year package qa | read-only | `app.py:10377` `local_ai_year_package_qa` |
+| `GET` | `/api/v1/ai/local-year-package-qa/artifacts/{artifact}` | Download local ai year package qa artifact | read-only | `app.py:10381` `download_local_ai_year_package_qa_artifact` |
+| `GET` | `/api/v1/ai/provider` | Ai provider status | read-only | `app.py:10268` `ai_provider_status` |
+| `PUT` | `/api/v1/ai/provider` | Save ai provider | schreibt | `app.py:10353` `save_ai_provider` |
+| `POST` | `/api/v1/ai/provider/models` | Ai provider models | kann Daten oder Artefakte schreiben | `app.py:10357` `ai_provider_models` |
+| `POST` | `/api/v1/ai/provider/test` | Test ai provider | kann Daten oder Artefakte schreiben | `app.py:10361` `test_ai_provider` |
+| `GET` | `/api/v1/ai/tasks` | List ai tasks | read-only | `app.py:10373` `list_ai_tasks` |
+| `POST` | `/api/v1/ai/tasks` | Create ai task | kann Daten oder Artefakte schreiben | `app.py:10369` `create_ai_task` |
+| `DELETE` | `/api/v1/ai/tasks/{task_id}` | Delete ai task | loescht | `app.py:10474` `delete_ai_task` |
+| `POST` | `/api/v1/ai/tasks/{task_id}/execute` | Execute ai task | kann Daten oder Artefakte schreiben | `app.py:10365` `execute_ai_task` |
 
 ## V1-Paritaet
 
