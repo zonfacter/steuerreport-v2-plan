@@ -15889,54 +15889,6 @@
         "title": "ApiResponse[list[FlowEntry]]",
         "type": "object"
       },
-      "ApiResponse_list_HistoricalPricePreviewListItem__": {
-        "properties": {
-          "data": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/HistoricalPricePreviewListItem"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Data"
-          },
-          "errors": {
-            "items": {
-              "$ref": "#/components/schemas/ApiMessage"
-            },
-            "title": "Errors",
-            "type": "array"
-          },
-          "status": {
-            "default": "ok",
-            "enum": [
-              "ok",
-              "warning",
-              "error"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "trace_id": {
-            "title": "Trace Id",
-            "type": "string"
-          },
-          "warnings": {
-            "items": {
-              "$ref": "#/components/schemas/ApiMessage"
-            },
-            "title": "Warnings",
-            "type": "array"
-          }
-        },
-        "title": "ApiResponse[list[HistoricalPricePreviewListItem]]",
-        "type": "object"
-      },
       "ApiResponse_list_ImportBatch__": {
         "properties": {
           "data": {
@@ -16367,6 +16319,61 @@
           }
         },
         "title": "ApiResponse[list[TaxUnmatchedDisposal]]",
+        "type": "object"
+      },
+      "ApiResponse_list_Union_HistoricalPricePreviewApplicabilityItem__HistoricalPricePreviewListItem___": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HistoricalPricePreviewApplicabilityItem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HistoricalPricePreviewListItem"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[list[Union[HistoricalPricePreviewApplicabilityItem, HistoricalPricePreviewListItem]]]",
         "type": "object"
       },
       "ApiResponse_list_V1ReferenceMetric__": {
@@ -34900,6 +34907,169 @@
           "confirm_external_request"
         ],
         "title": "HistoricalPriceFetch",
+        "type": "object"
+      },
+      "HistoricalPricePreviewApplicabilityItem": {
+        "additionalProperties": false,
+        "properties": {
+          "applicability": {
+            "enum": [
+              "current",
+              "stale",
+              "not_applicable"
+            ],
+            "title": "Applicability",
+            "type": "string"
+          },
+          "applied": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied"
+          },
+          "collection_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Complete"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "historical_price_evidence_changed",
+                  "historical_price_apply_decision_invalid",
+                  "historical_price_preview_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "integrity_status": {
+            "enum": [
+              "verified",
+              "unavailable"
+            ],
+            "title": "Integrity Status",
+            "type": "string"
+          },
+          "manual": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual"
+          },
+          "open_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Count"
+          },
+          "parent_preview_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Preview Id"
+          },
+          "pending_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Count"
+          },
+          "preview_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Sha256"
+          },
+          "prices_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices Count"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "no_prices",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "integrity_status",
+          "applicability"
+        ],
+        "title": "HistoricalPricePreviewApplicabilityItem",
         "type": "object"
       },
       "HistoricalPricePreviewListItem": {
@@ -98003,16 +98173,38 @@
       "get": {
         "description": "Recent. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
         "operationId": "recent_api_v1_prices_historical_previews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_applicability",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Applicability",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_list_HistoricalPricePreviewListItem__"
+                  "$ref": "#/components/schemas/ApiResponse_list_Union_HistoricalPricePreviewApplicabilityItem__HistoricalPricePreviewListItem___"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Recent",
@@ -98080,6 +98272,16 @@
               "format": "uuid",
               "title": "Request Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_applicability",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Applicability",
+              "type": "boolean"
             }
           }
         ],

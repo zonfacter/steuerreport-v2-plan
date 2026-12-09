@@ -6,6 +6,7 @@ Token-, Quellen- oder Jahresfreigabe. Originalantworten bleiben privat erhalten.
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
+from functools import cache
 import base64
 import binascii
 import fcntl
@@ -1144,6 +1145,18 @@ class HistoricalPriceService:
                 fail("historical_price_evidence_changed")
         return {**preview, "applied": applied}
 
+    @staticmethod
+    def _applicability(preview, revision):
+        if preview["applied"] or preview["status"] != "ready":
+            return "not_applicable"
+        if preview.get("software_version") != __version__ or preview.get("database_revision") != revision():
+            return "stale"
+        return "current"
+
+    def details(self, request_id):
+        preview = self.get(request_id)
+        return {**preview, "applicability": self._applicability(preview, self._revision)}
+
     def evidence(self, request_id, sha):
         if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
             fail("historical_price_not_found")
@@ -1152,7 +1165,7 @@ class HistoricalPriceService:
             fail("historical_price_not_found")
         return self._path("evidence", sha + ".body").read_bytes()
 
-    def recent(self):
+    def recent(self, *, include_applicability=False):
         root = self._path()
         try:
             root.stat()
@@ -1185,6 +1198,7 @@ class HistoricalPriceService:
 
         results = []
         fields = set(HistoricalPricePreviewListItem.model_fields) - {"integrity_status", "error_code"}
+        revision = cache(self._revision)
         allowed_codes = {
             "historical_price_evidence_changed", "historical_price_apply_decision_invalid",
             "historical_price_preview_unavailable",
@@ -1239,11 +1253,17 @@ class HistoricalPriceService:
                 if exc.filename is None or not os.path.abspath(exc.filename).startswith(str(root.absolute()) + os.sep):
                     raise
             else:
-                results.append(item.model_dump())
+                result = item.model_dump()
+                if include_applicability:
+                    result["applicability"] = self._applicability(preview, revision)
+                results.append(result)
                 continue
-            results.append(HistoricalPricePreviewListItem(
+            result = HistoricalPricePreviewListItem(
                 id=request_id, status="unavailable", integrity_status="unavailable", error_code=error_code,
-            ).model_dump())
+            ).model_dump()
+            if include_applicability:
+                result["applicability"] = "not_applicable"
+            results.append(result)
         return results
 
     def apply(self, request_id, request):

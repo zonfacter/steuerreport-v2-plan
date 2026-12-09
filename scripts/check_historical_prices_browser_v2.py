@@ -100,7 +100,7 @@ def main():
                 # lesenden Preisrouter auch am lokalen Testserver bereitstellen.
                 path = urlparse(self.path).path
                 if path.startswith("/api/v1/prices/historical/"):
-                    response = client.get(path)
+                    response = client.get(self.path)
                     self.send_response(response.status_code)
                     for key in ("content-type", "content-disposition"):
                         if key in response.headers:
@@ -133,7 +133,8 @@ def main():
                     return
                 body = json.loads(request.post_data) if request.post_data else None
                 calls.append({"method": request.method, "path": parsed.path, "body": body})
-                response = client.request(request.method, parsed.path, content=request.post_data, headers={"Content-Type": "application/json"})
+                request_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                response = client.request(request.method, request_path, content=request.post_data, headers={"Content-Type": "application/json"})
                 if request.method == "POST" and (parsed.path.endswith("/previews") or parsed.path.endswith("/continue")):
                     assert response.status_code == 200, response.text
                     collected.append(response.json()["data"])
@@ -251,6 +252,23 @@ def main():
             assert len(provider_calls) == 4
             # Echter preis-ID-gebundener Originalreader nach synthetischem Apply.
             applied_preview = service.get(next(item["id"] for item in service.recent() if item["applied"]))
+            history = region.locator("summary").filter(has_text="Gespeicherte Preisvorschauen")
+            history.click()
+            stale = next(item for item in service.recent(include_applicability=True) if item["applicability"] == "stale")
+            history_region = region.get_by_role("region", name="Gespeicherte Preisvorschauen", exact=True)
+            stale_row = history_region.get_by_role("listitem", name="Preisvorschau " + stale["id"], exact=True)
+            requests_before_archive = len(calls)
+            stale_row.get_by_role("button", name=re.compile("Archiv · früherer Datenstand")).click()
+            expect(region.get_by_role("heading", name="Kursvorschau im Archiv", exact=True)).to_be_visible()
+            expect(region.get_by_role("button", name="Aktuellen Preisbedarf planen", exact=True)).to_be_enabled()
+            expect(region.get_by_role("button", name="Preise und Neuberechnung übernehmen", exact=True)).to_have_count(0)
+            expect(region.get_by_role("button", name="Offene Abrufe erneut versuchen", exact=True)).to_have_count(0)
+            expect(region.get_by_role("link", name="Jahres-CSV und Belege als ZIP", exact=True)).to_be_visible()
+            assert all(call["method"] == "GET" for call in calls[requests_before_archive:])
+            applied_row = history_region.get_by_role("listitem", name="Preisvorschau " + applied_preview["id"], exact=True)
+            applied_row.get_by_role("button", name=re.compile("übernommen")).click()
+            expect(region.get_by_role("heading", name="Preisübernahme abgeschlossen", exact=True)).to_be_visible()
+            history.click()
             bound = applied_preview["price_bindings"][0]
             import_start, import_provider_start = len(calls), len(provider_calls)
             import_prices = store.list_price_points()
@@ -525,14 +543,14 @@ def main():
                 calls.append({"method": route.request.method, "path": "/api/v1/prices/historical/previews", "body": None})
                 route.fulfill(status=503, content_type="application/json", body='{"status":"error","data":null,"errors":[]}')
 
-            page.route("**/api/v1/prices/historical/previews", fail_recent)
+            page.route("**/api/v1/prices/historical/previews?include_applicability=true", fail_recent)
             recent.get_by_role("button", name="Liste aktualisieren", exact=True).click()
             expect(recent.get_by_role("alert")).to_contain_text("konnten nicht gelesen werden")
             expect(recent.get_by_text("Vorheriger Listenstand", exact=False)).to_be_visible()
             expect(recent.get_by_role("listitem")).to_have_count(previous_count)
             expect(recent.get_by_text("Integrität und Importbindung geprüft.", exact=True)).to_have_count(0)
             expect(recent.get_by_text("Noch keine gespeicherte Preisvorschau.", exact=True)).to_have_count(0)
-            page.unroute("**/api/v1/prices/historical/previews", fail_recent)
+            page.unroute("**/api/v1/prices/historical/previews?include_applicability=true", fail_recent)
             recent.get_by_role("button", name="Liste aktualisieren", exact=True).click()
             expect(recent.get_by_role("alert")).to_have_count(0)
             expect(recent_row(first["id"]).get_by_role("button", name=re.compile(r" · 0 Preise · Vorschau$"))).to_be_visible()

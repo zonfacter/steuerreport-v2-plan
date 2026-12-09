@@ -18,6 +18,7 @@ from steuerreport_v2.contracts.historical_prices import (
     HistoricalPriceContinue,
     HistoricalPriceFetch,
     HistoricalPriceQuery,
+    HistoricalPricePreviewApplicabilityItem,
     HistoricalPricePreviewListItem,
     ManualHistoricalPricePreviewRequest,
     PriceMapping,
@@ -68,8 +69,8 @@ def build_historical_prices_router(store, on_apply):
         return ApiResponse(data=service.save_mapping(request))
 
     @router.get("/previews")
-    def recent() -> ApiResponse[list[HistoricalPricePreviewListItem]]:
-        items = service.recent()
+    def recent(include_applicability: bool = False) -> ApiResponse[list[HistoricalPricePreviewApplicabilityItem | HistoricalPricePreviewListItem]]:
+        items = service.recent(include_applicability=True) if include_applicability else service.recent()
         partial = any(item["integrity_status"] == "unavailable" for item in items)
         return ApiResponse(data=items, status="warning" if partial else "ok", warnings=[ApiMessage(
             code="historical_price_recent_partial",
@@ -77,8 +78,8 @@ def build_historical_prices_router(store, on_apply):
         )] if partial else [])
 
     @router.get("/previews/{request_id}")
-    def get(request_id: UUID) -> ApiResponse[dict]:
-        return ApiResponse(data=service.get(request_id))
+    def get(request_id: UUID, include_applicability: bool = False) -> ApiResponse[dict]:
+        return ApiResponse(data=service.details(request_id) if include_applicability else service.get(request_id))
 
     @router.get("/previews/{request_id}/status")
     def status(request_id: UUID) -> ApiResponse[dict]:

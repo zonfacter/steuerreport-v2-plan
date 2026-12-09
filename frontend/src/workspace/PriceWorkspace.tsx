@@ -10,13 +10,15 @@ import { ExactQuantity } from "./Ui";
 import { listenView, useViewState } from "./view-state";
 
 const base = "/api/v1/prices/historical";
+const applicabilityQuery = "?include_applicability=true";
 type HistoricalPriceQuery = { year: number | null; assets: string[]; provider: "defillama" | "coingecko"; max_requests: number; max_total_requests: number | null; strategy: "standard" | "automatic"; scope: "tax_required" | "all_observed" };
 type LookupAttempt = { provider_id?: string; search?: string | number | null; status?: string; reason?: string | null; evidence_sha256?: string | string[] | null };
 type Row = { asset: string; price_date: string; event_count: number; event_types?: string[]; event_year_counts?: Record<string, number>; identity_basis?: string; asset_identity?: { network?: string; contract_address?: string }; years?: number[]; mint?: string | null; mints?: string[]; provider_id?: string; resolved_provider_id?: string | null; lookup_attempts?: LookupAttempt[]; lookup_stage?: string; status: string; fetch_state?: string; reason?: string; price_eur?: string; priced_at?: string; fx_date?: string; source?: string; evidence_sha256?: string[] };
 type YearSummary = { year: number; events_count: number; tokens_count: number; requirements_count: number; covered_count: number; fetchable_count: number; blocked_count: number; open_count?: number };
 type Plan = { plan_sha256: string; requirements_count: number; fetchable_count: number; events_count: number; max_requests: number; rows: Row[]; rows_truncated?: boolean; time_basis: string; page: number; page_size: number; year_summary: YearSummary[]; source_event_types: Record<string, number>; source_events_count: number; rows_total: number; row_offset: number; rows_limit: number; next_offset: number | null; inventory_count: number };
-type Preview = { price_bindings_version?: number; price_bindings?: PreparedPriceBinding[]; id: string; preview_sha256: string; prices_count: number; requests_started: number; section_requests_started?: number; max_total_requests?: number | null; created_at: string; rows: Row[]; status: string; applied: boolean; manual?: boolean; block_reason?: string; pending_count?: number; open_count?: number; total_rows?: number; year_summary?: YearSummary[]; collection_complete?: boolean; parent_preview_id?: string; source_event_types?: Record<string, number>; query?: Partial<HistoricalPriceQuery>; remaining_requirements?: number; review_issues_open?: number; before_summary?: unknown; after_summary?: unknown; before_valuation_summary?: unknown; after_valuation_summary?: unknown; canonical_events_unchanged?: boolean; frozen_source_sha256?: string; tax_line_deltas?: unknown[] };
-type RecentItem = { id: string; integrity_status: "verified" | "unavailable" | "legacy"; error_code: string | null; created_at: string | null; prices_count: number | null; applied: boolean | null };
+type PreviewApplicability = "current" | "stale" | "not_applicable";
+type Preview = { applicability?: PreviewApplicability; price_bindings_version?: number; price_bindings?: PreparedPriceBinding[]; id: string; preview_sha256: string; prices_count: number; requests_started: number; section_requests_started?: number; max_total_requests?: number | null; created_at: string; rows: Row[]; status: string; applied: boolean; manual?: boolean; block_reason?: string; pending_count?: number; open_count?: number; total_rows?: number; year_summary?: YearSummary[]; collection_complete?: boolean; parent_preview_id?: string; source_event_types?: Record<string, number>; query?: Partial<HistoricalPriceQuery>; remaining_requirements?: number; review_issues_open?: number; before_summary?: unknown; after_summary?: unknown; before_valuation_summary?: unknown; after_valuation_summary?: unknown; canonical_events_unchanged?: boolean; frozen_source_sha256?: string; tax_line_deltas?: unknown[] };
+type RecentItem = { id: string; integrity_status: "verified" | "unavailable" | "legacy"; error_code: string | null; created_at: string | null; prices_count: number | null; applied: boolean | null; applicability?: PreviewApplicability };
 type RecentState = { status: "loading" | "ready" | "error"; items: RecentItem[] | null };
 const recentErrors = ["historical_price_evidence_changed", "historical_price_apply_decision_invalid", "historical_price_preview_unavailable"];
 function readRecent(value: unknown): RecentItem[] {
@@ -38,8 +40,10 @@ function readRecent(value: unknown): RecentItem[] {
       || requestCount(raw.prices_count) == null || typeof raw.applied !== "boolean"
       || [raw.pending_count, raw.open_count].some((count) => count != null && requestCount(count) == null)
       || [raw.manual, raw.collection_complete].some((flag) => flag != null && typeof flag !== "boolean")) return { ...unknown, integrity_status: "unavailable" };
+    const applicability = raw.applicability === "current" || raw.applicability === "stale" || raw.applicability === "not_applicable"
+      ? raw.applicability : undefined;
     return { id: raw.id, integrity_status: "verified", error_code: null, created_at: raw.created_at,
-      prices_count: raw.prices_count, applied: raw.applied };
+      prices_count: raw.prices_count, applied: raw.applied, applicability };
   });
 }
 type CollectionStatus = { status: "running" | "ready" | "interrupted" | "not_found"; rows_processed: number; total_rows: number; requests_started: number; section_requests_started?: number; phase: string; preview_id: string };
@@ -170,6 +174,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
   const validTotalLimit = requestBudget(Number(totalLimit)) != null;
   const validLimit = Number.isInteger(Number(limit)) && Number(limit) >= 1 && Number(limit) <= 50 && validTotalLimit && Number(limit) <= Number(totalLimit);
   const observedPreview = preview?.query?.scope === "all_observed" || preview?.query?.strategy === "automatic";
+  const archived = preview?.applicability === "stale" && !preview.applied;
   const pendingCount = preview?.pending_count ?? 0, openCount = preview?.open_count ?? 0;
   const savedBudget = previewBudget(preview);
   const budgetExhausted = savedBudget != null && preview != null && preview.requests_started >= savedBudget;
@@ -183,10 +188,15 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
     const current = () => mounted.current && !controller.signal.aborted && version === recentVersion.current;
     setRecent((previous) => ({ ...previous, status: "loading" }));
     try {
-      const items = readRecent(await readApi<unknown>(base + "/previews", controller.signal));
+      const items = readRecent(await readApi<unknown>(base + "/previews" + applicabilityQuery, controller.signal));
       if (!current()) return;
       setRecent({ status: "ready", items });
-      if (items.some((item) => item.id === selectedPreview.current?.id && item.integrity_status === "unavailable")) {
+      const selected = items.find((item) => item.id === selectedPreview.current?.id);
+      if (selected?.applicability === "stale") {
+        setPreview((previous) => previous?.id === selected.id && !previous.applied ? { ...previous, applicability: "stale" } : previous);
+        setExternal(false); setPrices(false); setRecalculate(false);
+      }
+      if (selected?.integrity_status === "unavailable") {
         setPreviewIntegrityFailed(true); setPrices(false); setRecalculate(false);
       }
       return items;
@@ -242,6 +252,10 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
         if (e instanceof ApiReadError && ["historical_price_apply_decision_invalid", "historical_price_evidence_changed"].includes(e.code || "")) {
           setPreviewIntegrityFailed(true); setPrices(false); setRecalculate(false);
         }
+        if (e instanceof ApiReadError && e.code === "historical_price_preview_stale") {
+          setPreview((previous) => previous && !previous.applied ? { ...previous, applicability: "stale" } : previous);
+          setExternal(false); setPrices(false); setRecalculate(false);
+        }
         setError(message(e));
       }
     } finally { active.current = false; if (mounted.current) setBusy(""); }
@@ -252,7 +266,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
   };
   const loadPreview = (id: string) => command("Vorschau laden", async () => {
     const version = serial.current;
-    const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id));
+    const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id) + applicabilityQuery);
     if (!mounted.current || version !== serial.current) return;
     acceptPreview(result);
     setPlan(undefined);
@@ -263,7 +277,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
     const version = serial.current;
     const current = () => mounted.current && version === serial.current;
     try {
-      const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id));
+      const result = await readApi<Preview>(base + "/previews/" + encodeURIComponent(id) + applicabilityQuery);
       if (!current()) return;
       const items = await refreshRecent();
       if (current() && selectedPreview.current?.id === id && items?.some((item) => item.id === id && item.integrity_status === "verified")) {
@@ -334,12 +348,12 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
     if (!mounted.current || version !== serial.current) return;
     setProgress(result); setExternal(false);
     if (result.status === "ready") {
-      const saved = await readApi<Preview>(base + "/previews/" + recoveryId);
+      const saved = await readApi<Preview>(base + "/previews/" + recoveryId + applicabilityQuery);
       if (mounted.current && version === serial.current) acceptPreview(saved);
     }
   });
   const continueCollection = (retryOpen: boolean) => {
-    if (!preview || !external || !observedPreview || budgetExhausted) return;
+    if (!preview || archived || !external || !observedPreview || budgetExhausted) return;
     const id = uuid();
     void collect({ id, path: base + "/previews/" + preview.id + "/continue", label: retryOpen ? "Offene Abrufe erneut versuchen" : "Nächsten Preisabschnitt abrufen", body: { request_id: id, preview_sha256: preview.preview_sha256, confirm_external_request: true, retry_open: retryOpen } });
   };
@@ -413,21 +427,27 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
       }}><Download size={16} /> Kurse abrufen und Vorschau berechnen</button>
     </>}
     {preview && <>
-      <h3>{previewIntegrityFailed ? "Prüfstand nicht mehr bestätigt" : preview.applied ? "Preisübernahme abgeschlossen" : preview.manual ? "Manuelle Preisvorschau" : "Gespeicherte Preisvorschau"}</h3>
+      <h3>{previewIntegrityFailed ? "Prüfstand nicht mehr bestätigt" : preview.applied ? "Preisübernahme abgeschlossen" : archived ? "Kursvorschau im Archiv" : preview.manual ? "Manuelle Preisvorschau" : "Gespeicherte Preisvorschau"}</h3>
       {previewIntegrityFailed && <p className="wsInlineWarning" role="status">Der zuvor geladene Stand bleibt zur Einordnung sichtbar, ist aber nicht erneut bestätigt. Übernahme und Berichtsdownloads bleiben bis zu einer erfolgreichen Belegprüfung gesperrt. Originale und Entscheidungen wurden nicht verändert.</p>}
-      {preview.manual && <p>Manueller Originalbeleg · kein externer Anbieterabruf. Die Übernahme bleibt separat und benötigt Akteur sowie zwei Bestätigungen.</p>}
+      {archived && !previewIntegrityFailed && <p role="status" className="wsInlineWarning">
+        Diese Vorschau gehört zu einem früheren Datenstand. Die Belege und Berichte bleiben abrufbar.{' '}
+        <button type="button" disabled={!!busy || !!recoveryId || !validLimit} onClick={() => void loadPlan()}>Aktuellen Preisbedarf planen</button>
+      </p>}
+      {preview.manual && !archived && <p>Manueller Originalbeleg · kein externer Anbieterabruf. Die Übernahme bleibt separat und benötigt Akteur sowie zwei Bestätigungen.</p>}
       {preview.block_reason && <p role="alert" className="wsInlineWarning">Vorschau blockiert: {reasons[preview.block_reason] || preview.block_reason}. Es wurde kein Preis berechnet oder übernommen.</p>}
       <p>Gespeicherter Umfang: {preview.query?.year == null ? "Alle Jahre" : preview.query.year} · {preview.query?.scope === "all_observed" ? "Alle erkannten Token" : "Steuerlicher Preisbedarf"} · {preview.query?.assets?.join(", ") || "Alle Assets"}</p>
       <p>{preview.prices_count} {preview.prices_count === 1 ? "belegter EUR-Preis" : "belegte EUR-Preise"} · Gesamt-HTTP: {preview.requests_started}{savedBudget != null && <> / {savedBudget}</>} gestartet{preview.section_requests_started != null && <> · Letzter Abschnitt: {preview.section_requests_started} HTTP-Anfragen</>} · {timestamp(preview.created_at)}</p>
-      <p>{preview.total_rows != null ? `${preview.total_rows} Zeilen insgesamt` : `${preview.rows.length} Zeilen in dieser gespeicherten Vorschau`} · {preview.pending_count != null ? `${pendingCount} noch nicht abgerufen` : "Ausstehende Abschnitte nicht ausgewiesen"} · {preview.open_count != null ? openCount : preview.rows.filter((row) => rowStatus(row) === "open").length} offene / fehlgeschlagene Abrufe. {preview.collection_complete === true ? "Sammlung abgeschlossen; offene und blockierte Zeilen bleiben gesondert zu prüfen." : preview.collection_complete === false ? "Sammlung noch nicht abgeschlossen." : "Sammlungsstand für diese ältere Vorschau nicht hinterlegt."} Keine steuerliche Jahresfreigabe.</p>
+      <p>{preview.total_rows != null ? `${preview.total_rows} Zeilen insgesamt` : `${preview.rows.length} Zeilen in dieser gespeicherten Vorschau`} · {preview.pending_count != null ? `${pendingCount} noch nicht abgerufen` : "Ausstehende Abschnitte nicht ausgewiesen"} · {preview.open_count != null ? openCount : preview.rows.filter((row) => rowStatus(row) === "open").length} offene / fehlgeschlagene Abrufe. {(archived || preview.applied) ? "Abrufstand bei Erstellung dieser Vorschau." : preview.collection_complete === true ? "Sammlung abgeschlossen; offene und blockierte Zeilen bleiben gesondert zu prüfen." : preview.collection_complete === false ? "Sammlung noch nicht abgeschlossen." : "Sammlungsstand für diese ältere Vorschau nicht hinterlegt."} Keine steuerliche Jahresfreigabe.</p>
       {preview.parent_preview_id && <p className="wsMuted">Zusammengeführte Vorschau einschließlich aller zuvor belegten Preise.</p>}
       <YearOverview summaries={preview.year_summary} selectedYear={preview.query?.year?.toString() || "all"} />
       <PreviewRows key={preview.id} preview={preview} />
       {preview.applied && !previewIntegrityFailed && <PriceImportEvidence previewId={preview.id}
         version={preview.price_bindings_version} bindings={preview.price_bindings} />}
       {!previewIntegrityFailed && <div className="wsActionFooter" aria-label="Preisberichte herunterladen">{([ ["zip", "Jahres-CSV und Belege als ZIP"], ["json", "Preisvorschau und Quellen als JSON"], ["md", "Preisbericht als Markdown"] ] as const).map(([extension, label]) => <a className="wsButton" key={extension} href={API_BASE + base + "/previews/" + encodeURIComponent(preview.id) + "/report." + extension} download><Download size={16} /> {label}</a>)}</div>}
-      {(preview.remaining_requirements != null || preview.review_issues_open != null) && <p>Noch {preview.remaining_requirements ?? "unbekannt viele"} benötigte Preispositionen; {preview.review_issues_open ?? "unbekannt viele"} fachliche Hinweise – nicht alles Preisfehler. <a href="#review">Fachliche Hinweise prüfen</a>. Auch 0 Preispositionen bedeuten keine Vollständigkeits- oder Jahresfreigabe.</p>}
       <details className="wsTechnical"><summary>Belege und Berechnungsänderungen</summary>
+        {(preview.remaining_requirements != null || preview.review_issues_open != null) && <p>
+          Zum Zeitpunkt dieser Vorschau, über alle Jahre: {preview.remaining_requirements ?? "unbekannt viele"} benötigte Preispositionen und {preview.review_issues_open ?? "unbekannt viele"} fachliche Hinweise.
+        </p>}
         <p>Vorschau-Fingerabdruck (SHA-256): <code>{preview.preview_sha256}</code></p>
         <h4>Bewertung vorher / nachher</h4>
         <pre>{JSON.stringify({ vorher: preview.before_valuation_summary ?? "Nicht hinterlegt", nachher: preview.after_valuation_summary ?? "Nicht hinterlegt" }, null, 2)}</pre>
@@ -437,24 +457,24 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
         <h4>Berechnung und Originalbelege</h4>
         <pre>{JSON.stringify({ before: preview.before_summary, after: preview.after_summary, changes: preview.tax_line_deltas, evidence: preview.rows.map((row) => ({ asset: row.asset, date: row.price_date, hashes: row.evidence_sha256, source: row.source })) }, null, 2)}</pre>
       </details>
-      {!preview.applied && observedPreview && (pendingCount > 0 || openCount > 0) && <fieldset disabled={!!busy || !!recoveryId || previewIntegrityFailed}><legend>Historische Preise abschnittsweise sammeln</legend>
+      {!preview.applied && !archived && observedPreview && (pendingCount > 0 || openCount > 0) && <fieldset disabled={!!busy || !!recoveryId || previewIntegrityFailed}><legend>Historische Preise abschnittsweise sammeln</legend>
         <p>Höchstens {preview.query?.max_requests ?? limit} HTTP-Anfragen je weiterem Abschnitt.{savedBudget != null ? <> Gesamtes HTTP-Budget: {savedBudget}; davon bereits {preview.requests_started} gestartet.</> : <> Für diese ältere Vorschau ist kein Gesamtbudget hinterlegt; keine automatische Fortsetzung.</>} Bereits belegte Preise bleiben in der gemeinsamen Vorschau erhalten.</p>
         {budgetExhausted && <p className="wsInlineWarning">Gesamtes HTTP-Budget erreicht. Keine weiteren Abschnitte oder Fehler-Retries in diesem Lauf.</p>}
         <label className="checkboxLabel"><input type="checkbox" checked={external} disabled={budgetExhausted} onChange={(e) => setExternal(e.target.checked)} /> Weitere externe Preis- und gegebenenfalls Wechselkursabfragen ausdrücklich erlauben.{savedBudget != null && <> Insgesamt höchstens {savedBudget} HTTP-Anfragen einschließlich bisheriger Abschnitte.</>} {autoContinue && preview.query?.strategy === "automatic" && savedBudget != null ? "Ausstehende Abschnitte werden unter dieser Einwilligung automatisch bis zum Gesamtbudget fortgesetzt, auch nach einem bewusst gestarteten Fehler-Retry." : "Nur diesen Abschnitt starten."} Nur „Offene Abrufe erneut versuchen“ wiederholt fehlgeschlagene Abrufe. Anbieterlimits und mögliche Tarifkosten beachten. Kein automatischer Import und keine automatische Übernahme von Preisen oder Neuberechnung.</label>
         {pendingCount > 0 && <button type="button" className="wsPrimary" disabled={!external || budgetExhausted} onClick={() => continueCollection(false)}><Download size={16} /> Nächsten Preisabschnitt abrufen</button>}
         {openCount > 0 && <button type="button" disabled={!external || budgetExhausted} onClick={() => continueCollection(true)}><RefreshCw size={16} /> Offene Abrufe erneut versuchen</button>}
       </fieldset>}
-      {!preview.applied && applyBlocked && <p className="wsWarning">Vor der gemeinsamen Übernahme müssen die ausstehenden Abschnitte gesammelt werden. Blockierte oder fehlgeschlagene Preise bleiben offen, nicht 0 €.</p>}
-      {!preview.applied && preview.status === "ready" && <fieldset disabled={!!busy || !!recoveryId || applyBlocked || previewIntegrityFailed}><legend>Diese Vorschau übernehmen</legend>
+      {!preview.applied && !archived && applyBlocked && <p className="wsWarning">Vor der gemeinsamen Übernahme müssen die ausstehenden Abschnitte gesammelt werden. Blockierte oder fehlgeschlagene Preise bleiben offen, nicht 0 €.</p>}
+      {!preview.applied && !archived && preview.status === "ready" && <fieldset disabled={!!busy || !!recoveryId || applyBlocked || previewIntegrityFailed}><legend>Diese Vorschau übernehmen</legend>
         <label>Freigebende Person<input value={actor} maxLength={100} onChange={(e) => setActor(e.target.value)} /></label>
         <label className="checkboxLabel"><input type="checkbox" checked={prices} onChange={(e) => setPrices(e.target.checked)} /> Die ausgewiesenen EUR-Preise mit ihren Belegen speichern.</label>
         <label className="checkboxLabel"><input type="checkbox" checked={recalculate} onChange={(e) => setRecalculate(e.target.checked)} /> Die gezeigte Neuberechnung ausdrücklich übernehmen. Bestehende Jahres- und Referenzsnapshots bleiben erhalten; dies ist keine fachliche Jahresfreigabe.</label>
         <button type="button" className="wsPrimary" disabled={!prices || !recalculate || !actor.trim()} onClick={() => void command("Preise übernehmen", async () => {
           await readApi(base + "/previews/" + preview.id + "/apply", undefined, { preview_sha256: preview.preview_sha256, actor: actor.trim(), confirm_prices: true, confirm_recalculation: true });
-          window.dispatchEvent(new Event("steuerreport:refresh")); setPreview({ ...preview, applied: true }); setNotice("Preisübernahme und Neuberechnung abgeschlossen. Offene Hinweise und Steuerjahr erneut prüfen."); await refreshRecent();
+          window.dispatchEvent(new Event("steuerreport:refresh")); setPreview({ ...preview, applied: true, applicability: "not_applicable" }); setNotice("Preisübernahme und Neuberechnung abgeschlossen."); await refreshRecent();
         })}><Check size={16} /> Preise und Neuberechnung übernehmen</button>
       </fieldset>}
-      <button type="button" disabled={!!busy || !!recoveryId} onClick={() => { setPreview(undefined); setPlan(undefined); setExternal(false); setPrices(false); setRecalculate(false); rememberRequest(""); }}>Weiteren Preisabschnitt planen</button>
+      {!archived && <button type="button" disabled={!!busy || !!recoveryId} onClick={() => { setPreview(undefined); setPlan(undefined); setExternal(false); setPrices(false); setRecalculate(false); rememberRequest(""); }}>Weiteren Preisabschnitt planen</button>}
     </>}
     <details className="wsTechnical"><summary>Gespeicherte Preisvorschauen</summary>
       <div role="region" aria-label="Gespeicherte Preisvorschauen" aria-busy={recent.status === "loading"} style={{ minWidth: 0, overflowWrap: "anywhere" }}>
@@ -482,7 +502,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
                 aria-label={verified ? undefined : `Erneut prüfen: Preisvorschau ${item.id}${failed ? " · Nachweis ungeklärt" : ""}`}
                 title="Nur gespeicherte Belege erneut lesen; kein Preisabruf, keine Übernahme und keine Neuberechnung"
                 style={{ maxWidth: "100%", whiteSpace: "normal", textAlign: "left", overflowWrap: "anywhere" }} onClick={() => verified ? void loadPreview(item.id) : void recheckRecent(item.id)}>
-                {!verified && <RefreshCw size={16} aria-hidden="true" />} {verified ? `${timestamp(item.created_at)} · ${item.prices_count} Preise · ${item.applied ? "übernommen" : "Vorschau"}` : failed ? "Erneut prüfen · Nachweis ungeklärt" : "Erneut prüfen"}
+                {!verified && <RefreshCw size={16} aria-hidden="true" />} {verified ? `${timestamp(item.created_at)} · ${item.prices_count} Preise · ${item.applied ? "übernommen" : item.applicability === "stale" ? "Archiv · früherer Datenstand" : "Vorschau"}` : failed ? "Erneut prüfen · Nachweis ungeklärt" : "Erneut prüfen"}
               </button>
             </li>;
           })}

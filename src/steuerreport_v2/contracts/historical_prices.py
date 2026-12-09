@@ -312,3 +312,13 @@ class HistoricalPricePreviewListItem(BaseModel):
               or any(value is None for value in metadata[:4])):
             raise ValueError("historical_price_preview_verified_metadata")
         return self
+
+
+class HistoricalPricePreviewApplicabilityItem(HistoricalPricePreviewListItem):
+    applicability: Literal["current", "stale", "not_applicable"]
+
+    @model_validator(mode="after")
+    def validate_applicability(self):
+        if self.applicability != "not_applicable" and (self.status != "ready" or self.applied is not False):
+            raise ValueError("historical_price_preview_applicability_invalid")
+        return self

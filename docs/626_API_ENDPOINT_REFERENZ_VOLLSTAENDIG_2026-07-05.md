@@ -1,6 +1,6 @@
 # Vollstaendige API Endpoint Referenz
 
-Stand: 2026-12-08
+Stand: 2026-12-09
 
 Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt aus `src/steuerreport_v2/api/app.py` und seinen statisch eingebundenen Routermodulen erzeugt. Sie inventarisiert deren statisch deklarierte FastAPI-Routen. Fachliche Request-/Response- und Sicherheitsdetails stehen in `docs/API_CONTRACTS_V2.md` und zur Laufzeit in `/docs` bzw. `/openapi.json`.
 
@@ -192,28 +192,28 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 | `POST` | `/api/v1/prices/backfill/external/status` | Liest Ergebnis oder Speicherbeleg eines historischen Direktabrufs ohne Anbieterabruf, Preisspeicherung oder Neuberechnung | read-only; kein Anbieterabruf oder Neuberechnung; kalter Store kann Schema initialisieren | `app.py:2351` `historical_price_request_status` |
 | `GET` | `/api/v1/prices/coverage` | Price coverage | read-only | `app.py:2502` `price_coverage` |
 | `POST` | `/api/v1/prices/coverage/decisions` | Add price gap decision | kann Daten oder Artefakte schreiben | `app.py:2697` `add_price_gap_decision` |
-| `POST` | `/api/v1/prices/historical/manual-previews` | Prueft einen einzelnen manuellen EUR- oder USD/FX-Originalbeleg in einer isolierten Vorschau ohne Anbieterabruf | speichert private Originalbelege und isolierte Vorschauartefakte; keine externe Anfrage oder produktive Preisuebernahme | `historical_prices.py:186` `manual_preview` |
-| `GET` | `/api/v1/prices/historical/mappings` | Mappings | read-only | `historical_prices.py:63` `mappings` |
-| `PUT` | `/api/v1/prices/historical/mappings` | Save mapping | schreibt | `historical_prices.py:67` `save_mapping` |
-| `POST` | `/api/v1/prices/historical/plan` | Plant historische Tagespreise lokal mit Jahresuebersicht und reiner Listenpagination | read-only; keine Anbieterabfrage | `historical_prices.py:59` `plan` |
-| `GET` | `/api/v1/prices/historical/previews` | Recent | read-only | `historical_prices.py:71` `recent` |
-| `POST` | `/api/v1/prices/historical/previews` | Sammelt bestaetigte Preisbelege und berechnet eine isolierte Vorschau | externer Abruf und private Vorschauartefakte; keine produktive Preisuebernahme | `historical_prices.py:182` `fetch` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}` | Get | read-only | `historical_prices.py:80` `get` |
-| `POST` | `/api/v1/prices/historical/previews/{request_id}/apply` | Uebernimmt bestaetigte Preise und Neuberechnung bei unveraenderten Quellen | bestaetigte Preis-/Ledger-Neuberechnung und Auditspur; keine Ereignisumklassifikation | `historical_prices.py:191` `apply` |
-| `POST` | `/api/v1/prices/historical/previews/{request_id}/continue` | Ergaenzt eine kumulative Preisvorschau nach erneuter externer Bestaetigung | externer Abruf und private Vorschauartefakte; keine produktive Preisuebernahme | `historical_prices.py:133` `continue_preview` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/evidence/{sha}` | Evidence | read-only | `historical_prices.py:166` `evidence` |
-| `POST` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews` | Prepare admission | kann Daten oder Artefakte schreiben | `historical_prices.py:99` `prepare_admission` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}` | Get admission preview | read-only | `historical_prices.py:103` `get_admission_preview` |
-| `POST` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}/apply` | Apply admission | kann Daten oder Artefakte schreiben | `historical_prices.py:107` `apply_admission` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}/method-original` | Admission method original | read-only | `historical_prices.py:126` `admission_method_original` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admissions` | Get admission | read-only | `historical_prices.py:114` `get_admission` |
-| `POST` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admissions/{draft_id}/revoke` | Revoke admission | kann Daten oder Artefakte schreiben | `historical_prices.py:119` `revoke_admission` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/evidence` | Price evidence | read-only | `historical_prices.py:88` `price_evidence` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/evidence/{sha}` | Price original | read-only | `historical_prices.py:92` `price_original` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/report.json` | Exportiert die vollstaendige Preisvorschau und Belegbindung als JSON | read-only | `historical_prices.py:137` `json_report` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/report.md` | Exportiert die vollstaendige Jahresauswertung als Markdown | read-only | `historical_prices.py:144` `markdown_report` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/report.zip` | Exportiert saemtliche Jahreszeilen und gepruefte Originalbelege als ZIP | read-only | `historical_prices.py:150` `zip_report` |
-| `GET` | `/api/v1/prices/historical/previews/{request_id}/status` | Liest laufenden oder gespeicherten Preisabrufstatus ohne Anbieterabfrage | read-only | `historical_prices.py:84` `status` |
+| `POST` | `/api/v1/prices/historical/manual-previews` | Prueft einen einzelnen manuellen EUR- oder USD/FX-Originalbeleg in einer isolierten Vorschau ohne Anbieterabruf | speichert private Originalbelege und isolierte Vorschauartefakte; keine externe Anfrage oder produktive Preisuebernahme | `historical_prices.py:187` `manual_preview` |
+| `GET` | `/api/v1/prices/historical/mappings` | Mappings | read-only | `historical_prices.py:64` `mappings` |
+| `PUT` | `/api/v1/prices/historical/mappings` | Save mapping | schreibt | `historical_prices.py:68` `save_mapping` |
+| `POST` | `/api/v1/prices/historical/plan` | Plant historische Tagespreise lokal mit Jahresuebersicht und reiner Listenpagination | read-only; keine Anbieterabfrage | `historical_prices.py:60` `plan` |
+| `GET` | `/api/v1/prices/historical/previews` | Recent | read-only | `historical_prices.py:72` `recent` |
+| `POST` | `/api/v1/prices/historical/previews` | Sammelt bestaetigte Preisbelege und berechnet eine isolierte Vorschau | externer Abruf und private Vorschauartefakte; keine produktive Preisuebernahme | `historical_prices.py:183` `fetch` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}` | Get | read-only | `historical_prices.py:81` `get` |
+| `POST` | `/api/v1/prices/historical/previews/{request_id}/apply` | Uebernimmt bestaetigte Preise und Neuberechnung bei unveraenderten Quellen | bestaetigte Preis-/Ledger-Neuberechnung und Auditspur; keine Ereignisumklassifikation | `historical_prices.py:192` `apply` |
+| `POST` | `/api/v1/prices/historical/previews/{request_id}/continue` | Ergaenzt eine kumulative Preisvorschau nach erneuter externer Bestaetigung | externer Abruf und private Vorschauartefakte; keine produktive Preisuebernahme | `historical_prices.py:134` `continue_preview` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/evidence/{sha}` | Evidence | read-only | `historical_prices.py:167` `evidence` |
+| `POST` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews` | Prepare admission | kann Daten oder Artefakte schreiben | `historical_prices.py:100` `prepare_admission` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}` | Get admission preview | read-only | `historical_prices.py:104` `get_admission_preview` |
+| `POST` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}/apply` | Apply admission | kann Daten oder Artefakte schreiben | `historical_prices.py:108` `apply_admission` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admission-previews/{draft_id}/method-original` | Admission method original | read-only | `historical_prices.py:127` `admission_method_original` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admissions` | Get admission | read-only | `historical_prices.py:115` `get_admission` |
+| `POST` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/admissions/{draft_id}/revoke` | Revoke admission | kann Daten oder Artefakte schreiben | `historical_prices.py:120` `revoke_admission` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/evidence` | Price evidence | read-only | `historical_prices.py:89` `price_evidence` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/prices/{price_id}/evidence/{sha}` | Price original | read-only | `historical_prices.py:93` `price_original` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/report.json` | Exportiert die vollstaendige Preisvorschau und Belegbindung als JSON | read-only | `historical_prices.py:138` `json_report` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/report.md` | Exportiert die vollstaendige Jahresauswertung als Markdown | read-only | `historical_prices.py:145` `markdown_report` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/report.zip` | Exportiert saemtliche Jahreszeilen und gepruefte Originalbelege als ZIP | read-only | `historical_prices.py:151` `zip_report` |
+| `GET` | `/api/v1/prices/historical/previews/{request_id}/status` | Liest laufenden oder gespeicherten Preisabrufstatus ohne Anbieterabfrage | read-only | `historical_prices.py:85` `status` |
 | `POST` | `/api/v1/prices/import/csv` | Import price csv | kann Daten oder Artefakte schreiben | `app.py:2223` `import_price_csv` |
 | `POST` | `/api/v1/prices/import/csv/preview` | Preview price csv | kann Daten oder Artefakte schreiben | `app.py:2214` `preview_price_csv` |
 | `POST` | `/api/v1/prices/import/v1-fx-cache` | Blockiert direkte V1-Cache-Uebernahme ohne geprueften Vertrag | HTTP 409; kein Preisimport und keine Pipeline-Neuberechnung | `app.py:2266` `import_v1_fx_cache` |
