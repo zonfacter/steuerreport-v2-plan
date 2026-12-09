@@ -33,6 +33,11 @@
 - Die V1-FX-Cache-Vorschau bindet die angezeigten Kandidaten an eine einheitliche
   SQLite-Lesekopie mit WAL-Stand, den V2-Preisbedarf und die Anbieterzuordnungen.
 
+## 0.2.0rc47 - 2026-12-09 (Releasekandidat)
+
+- Der Offline-Abgleich zweier V2-Datenbanken weist Unterschiede in der
+  gespeicherten Haltedauer auch bei gleichen EUR-Beträgen aus.
+
 ## 0.2.0rc46 - 2026-12-09 (Releasekandidat)
 
 - Das Jahres-ZIP berücksichtigt beim Zwischenspeichern die Stichtagsdatei
