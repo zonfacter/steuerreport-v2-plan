@@ -33,6 +33,12 @@
 - Die V1-FX-Cache-Vorschau bindet die angezeigten Kandidaten an eine einheitliche
   SQLite-Lesekopie mit WAL-Stand, den V2-Preisbedarf und die Anbieterzuordnungen.
 
+## 0.2.0rc46 - 2026-12-09 (Releasekandidat)
+
+- Das Jahres-ZIP berücksichtigt beim Zwischenspeichern die Stichtagsdatei
+  der verwendeten Datenbank. Wenn sich diese Datei ändert, wird das ZIP auch
+  bei einem benutzerdefinierten Datenbankpfad neu erstellt.
+
 ## 0.2.0rc45 - 2026-12-09 (Releasekandidat)
 
 - Historische Kursvorschauen aus einem früheren Datenstand werden als Archiv
