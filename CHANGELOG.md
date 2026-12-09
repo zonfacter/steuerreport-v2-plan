@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-- Historische Kursvorschauen aus einem früheren Datenstand werden als Archiv
-  angezeigt. Ihre Belege bleiben abrufbar. Die Oberfläche zeigt den aktuellen
-  Preisbedarf über eine neue Planung und kennzeichnet gespeicherte Prüfzahlen
-  mit dem Stand der Vorschau.
-
 - Der externe historische DefiLlama-Abruf speichert die tatsächliche UTC-Beobachtungszeit.
   Kurse ohne gültigen Zeitstempel, von anderen UTC-Tagen oder nach dem ersten
   betroffenen Ereignis werden abgewiesen.
@@ -37,6 +32,13 @@
 
 - Die V1-FX-Cache-Vorschau bindet die angezeigten Kandidaten an eine einheitliche
   SQLite-Lesekopie mit WAL-Stand, den V2-Preisbedarf und die Anbieterzuordnungen.
+
+## 0.2.0rc45 - 2026-12-09 (Releasekandidat)
+
+- Historische Kursvorschauen aus einem früheren Datenstand werden als Archiv
+  angezeigt. Ihre Belege bleiben abrufbar. Die Oberfläche zeigt den aktuellen
+  Preisbedarf über eine neue Planung und kennzeichnet gespeicherte Prüfzahlen
+  mit dem Stand der Vorschau.
 
 ## 0.2.0rc44 - 2026-12-08 (Releasekandidat)
 
