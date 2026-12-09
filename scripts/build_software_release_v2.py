@@ -49,6 +49,7 @@ DOCUMENTS = {
     "docs/STICHTAG_ZEITBELEGE.md",
     "docs/ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md",
     "docs/audit/BUCHUNGEN-ALT-DOCKER-OFFLINE.md",
+    "docs/RELEASE_0.2.0rc45.md",
     "docs/RELEASE_0.2.0rc44.md",
     "docs/RELEASE_0.2.0rc43.md",
     "docs/RELEASE_0.2.0rc42.md",

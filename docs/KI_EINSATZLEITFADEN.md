@@ -1,4 +1,4 @@
-# KI: Einsatz und Grenzen (0.2.0rc44)
+# KI: Einsatz und Grenzen (0.2.0rc45)
 
 ## Kurz Gesagt
 

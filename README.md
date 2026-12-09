@@ -1,10 +1,10 @@
 # Steuerreport V2
 
-Der Quellstand in `main` trägt Version 0.2.0rc44, den aktuellen Releasekandidaten.
+Der Quellstand in `main` trägt Version 0.2.0rc45, den aktuellen Releasekandidaten.
 Steuerreport erstellt nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und
 Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
-[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc44](docs/RELEASE_0.2.0rc44.md) ·
+[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc45](docs/RELEASE_0.2.0rc45.md) ·
 [Inbetriebnahme](docs/INBETRIEBNAHME.md) ·
 [Speicherdiagnose](docs/STORAGE_DIAGNOSE.md) ·
 [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) ·
@@ -14,7 +14,7 @@ Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
 | Bezug | Stand | Verwendung |
 | --- | --- | --- |
-| Quellstand und Release-Hinweise | `0.2.0rc44`, Releasekandidat | Aus `main` selbst bauen. Der GitHub-Release ist ein Entwurf. |
+| Quellstand und Release-Hinweise | `0.2.0rc45`, Releasekandidat | Aus `main` selbst bauen. Der GitHub-Release ist ein Entwurf. |
 | Öffentliches GitHub-Label **Latest** | [`v0.2.0rc40`](https://github.com/zonfacter/steuerreport-v2-plan/releases/tag/v0.2.0rc40) | Veröffentlichter Releasekandidat für bestehende Nutzer des Latest-Links. Die Versionskennung `rc` kennzeichnet seinen Reifegrad. |
 | Veröffentlichte Vorabversionen | [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) | Die Release-Liste zeigt die verfügbaren Vorabversionen und ihre Versionshinweise. |
 
@@ -41,7 +41,7 @@ Der Pull-Befehl setzt voraus, dass rc44 zuvor durch den separaten Releaseworkflo
 gebaut und veroeffentlicht wurde.
 
 ```bash
-docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc44
+docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc45
 docker compose -f compose.ghcr.yml up -d
 ```
 
