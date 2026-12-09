@@ -65,6 +65,10 @@ class DivorceValuationRunService:
             artifact_root=wallet_fifo_artifact_root,
         )
 
+    @property
+    def latest_artifact_path(self) -> Path:
+        return self.artifact_root / "latest_valuation_gate.json"
+
     def run(self, request: DivorceValuationRunRequest) -> DivorceValuationRunReport:
         generated_at = datetime.now(timezone.utc)
         divorce_service = DivorceEqualizationService(self.store)
@@ -235,7 +239,7 @@ class DivorceValuationRunService:
             moonpay_trade_history_content=moonpay_trade_history_content,
         )
         artifact_path = run_dir / "valuation_run.json"
-        latest_path = self.artifact_root / "latest_valuation_gate.json"
+        latest_path = self.latest_artifact_path
         findings = self._findings(summary, checkpoints)
         if not solana_staking_position.strict_ready:
             findings.append(
@@ -374,7 +378,7 @@ class DivorceValuationRunService:
         return True
 
     def latest(self, *, require_current_policy: bool = True) -> DivorceValuationRunReport | None:
-        path = self.artifact_root / "latest_valuation_gate.json"
+        path = self.latest_artifact_path
         try:
             report = DivorceValuationRunReport.model_validate_json(
                 path.read_text(encoding="utf-8")

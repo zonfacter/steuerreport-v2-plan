@@ -1129,6 +1129,44 @@ def test_tax_year_evidence_package_download_endpoint_contains_year_files(tmp_pat
     assert invalidated_response.headers["x-steuerreport-cache"] == "miss"
 
 
+def test_tax_year_evidence_package_refreshes_custom_db_valuation_artifact(tmp_path):
+    from steuerreport_v2.api.app import create_app
+    from steuerreport_v2.contracts.valuation_runs import DivorceValuationRunRequest
+    from steuerreport_v2.domain.valuation_runs import DivorceValuationRunService
+
+    store = DuckDbStore(tmp_path / "custom.duckdb")
+    valuation_service = DivorceValuationRunService(store)
+    report = valuation_service.run(DivorceValuationRunRequest())
+    artifact = valuation_service.artifact_root / "latest_valuation_gate.json"
+    assert artifact.is_relative_to(tmp_path)
+    staged_artifact = artifact.rename(tmp_path / "staged-valuation-gate.json")
+
+    route = next(
+        route
+        for route in create_app(store).routes
+        if getattr(route, "path", None)
+        == "/api/v1/export/tax-years/{year}/evidence-package.zip"
+    )
+    member = "07_Stichtag_Bewertung/tax-year-2025-latest-valuation-gate.json"
+    initial = route.endpoint(2025)
+    assert initial.headers["x-steuerreport-cache"] == "miss"
+    with ZipFile(BytesIO(initial.body)) as package:
+        assert json.loads(package.read(member))["available"] is False
+    assert route.endpoint(2025).headers["x-steuerreport-cache"] == "hit"
+
+    staged_artifact.rename(artifact)
+    updated = route.endpoint(2025)
+    assert updated.headers["x-steuerreport-cache"] == "miss"
+    with ZipFile(BytesIO(updated.body)) as package:
+        valuation = json.loads(package.read(member))
+    assert valuation["available"] is True
+    assert valuation["report"]["run_id"] == report.run_id
+
+    cached = route.endpoint(2025)
+    assert cached.headers["x-steuerreport-cache"] == "hit"
+    assert cached.body == updated.body
+
+
 def test_tax_year_evidence_package_uses_year_filtered_csv_names(tmp_path):
     from steuerreport_v2.api.app import create_app
 
