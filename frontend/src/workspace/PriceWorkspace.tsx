@@ -106,6 +106,7 @@ const reasons: Record<string, string> = {
   historical_price_preview_stale: "Vorschau ist veraltet. Eine neue Planung und Vorschau sind erforderlich.",
   historical_price_not_found: "Vorschau nicht gefunden oder noch nicht vollständig gespeichert.",
   historical_price_evidence_changed: "Belegprüfung fehlgeschlagen. Keine Übernahme möglich.",
+  historical_price_transfer_evidence_changed: "Ein Originalbeleg für einen internen Transfer fehlt oder wurde geändert. Beleg prüfen und neue Vorschau erstellen.",
   historical_price_operation_running: "Dieser Vorgang läuft bereits. Gespeicherte Vorschauen später aktualisieren.",
   historical_price_demo_read_only: "Testumgebung: externe Abrufe und Übernahmen sind gesperrt.",
   historical_price_plan_too_large: "Mehr als 50.000 Tagespositionen. Bitte Jahr oder Asset eingrenzen.",
@@ -252,7 +253,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
         if (e instanceof ApiReadError && ["historical_price_apply_decision_invalid", "historical_price_evidence_changed"].includes(e.code || "")) {
           setPreviewIntegrityFailed(true); setPrices(false); setRecalculate(false);
         }
-        if (e instanceof ApiReadError && e.code === "historical_price_preview_stale") {
+        if (e instanceof ApiReadError && ["historical_price_preview_stale", "historical_price_transfer_evidence_changed"].includes(e.code || "")) {
           setPreview((previous) => previous && !previous.applied ? { ...previous, applicability: "stale" } : previous);
           setExternal(false); setPrices(false); setRecalculate(false);
         }

@@ -29,6 +29,10 @@ from steuerreport_v2.domain.ai_provider import AiProviderError, AiProviderServic
 from steuerreport_v2.domain.ai_agents import AiAgentError, AiAgentService
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.tax_time import reporting_tax_year, reporting_year_sql, reporting_year_utc_bounds
+from steuerreport_v2.domain.verified_cex_transfers import (
+    TRANSFER_EVIDENCE_INVALID_MARKER, correction_calculation_store, correction_transfer_evidence,
+    has_current_correction_transfer_evidence,
+)
 from steuerreport_v2.importers.helium_transfer_fees import NORMALIZATION_LOCK as HELIUM_NORMALIZATION_LOCK
 from steuerreport_v2.importers.helium_transfer_fees import reconcile_corrections as reconcile_helium_fee_corrections
 from steuerreport_v2.paths import PROJECT_ROOT
@@ -400,7 +404,7 @@ class AiChangeService:
                     fail("ai_change_storage_insufficient")
                 working.chmod(0o600)
         try:
-            clone = DuckDbStore(working)
+            clone = correction_calculation_store(self.store, working)
             with clone.connect() as con:
                 event_changes = []
                 for change in draft.changes:
@@ -418,7 +422,12 @@ class AiChangeService:
                 affected_ids=[change.target_id for change in draft.changes],
                 payload={"change_set_id": identifier, "selected_indices": indices, "approval_required": True},
             ))
+            binding = correction_transfer_evidence(clone)
+            if binding is None:
+                fail("ai_change_transfer_evidence_changed")
             pipeline = PipelineService(clone).rebuild_ledgers()
+            if correction_transfer_evidence(clone) != binding:
+                fail("ai_change_transfer_evidence_changed")
             with clone.connect() as con:
                 after_summary = _summary(con)
                 delta = _tax_delta(before_tax, _tax_groups(con))
@@ -433,6 +442,7 @@ class AiChangeService:
                        "after": after, "software_version": __version__, "prepared_database_sha256": prepared_hash}
             preview["draft_sha256"] = digest(item.draft.model_dump())
             preview["review_decision_id"] = review.decision_id
+            preview["verified_cex_transfer_evidence"] = binding
             preview["preview_sha256"] = digest(preview)
             data.update(status="previewed", preview=preview, preview_directory=directory.name)
             old_directory = None
@@ -473,14 +483,24 @@ class AiChangeService:
                 locks.enter_context(HELIUM_NORMALIZATION_LOCK)
             if digest({key: value for key, value in preview.items() if key != "preview_sha256"}) != preview["preview_sha256"] or digest(data["draft"]) != preview["draft_sha256"]:
                 fail("ai_change_prepared_mismatch")
+            binding = preview.get("verified_cex_transfer_evidence")
+            if not has_current_correction_transfer_evidence(binding):
+                fail("ai_change_preview_required")
             if _fingerprint(con) != preview["database_revision"]:
                 fail("ai_change_stale")
             working = self._root() / data["preview_directory"] / "preview.duckdb"
+            invalid_marker = working.parent / TRANSFER_EVIDENCE_INVALID_MARKER
+            if invalid_marker.exists():
+                fail("ai_change_preview_required")
             if not working.is_file():
                 fail("ai_change_preview_missing")
             with working.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != preview["prepared_database_sha256"]:
                     fail("ai_change_prepared_mismatch")
+            with DuckDbStore(working).read_existing_snapshot() as snapshot:
+                if correction_transfer_evidence(snapshot, approved_store=self.store) != binding:
+                    invalid_marker.touch(mode=0o600, exist_ok=False)
+                    fail("ai_change_transfer_evidence_changed")
             escaped = str(working).replace("'", "''")
             con.execute(f"attach '{escaped}' as ai_prepared (read_only)")
             try:

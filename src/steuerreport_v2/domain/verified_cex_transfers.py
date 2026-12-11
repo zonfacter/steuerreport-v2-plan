@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
 import json
+from pathlib import Path
 from uuid import UUID
 
 from steuerreport_v2.contracts.events import CanonicalEvent
@@ -23,6 +24,12 @@ _ENDPOINTS = {
     "binance": "/sapi/v1/capital/withdraw/history",
     "bitget": "/api/v2/spot/wallet/deposit-records",
 }
+_CORRECTION_EVIDENCE_VERSION = 1
+TRANSFER_EVIDENCE_INVALID_MARKER = "transfer-evidence-invalid"
+
+
+class _InvalidApprovedOriginal(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,7 @@ class VerifiedCexTransfer:
     source: CanonicalEvent
     target: CanonicalEvent
     tx_id: str
+    evidence_sha256: tuple[str, str]
 
 
 def _bound_fact(
@@ -72,6 +80,7 @@ def _touches_usdt(event: CanonicalEvent) -> bool:
 
 def verified_cex_transfers(
     store: DuckDbStore, events: list[CanonicalEvent], *, approved_storage: HistoryStorage | None = None,
+    require_approved_originals: bool = False,
 ) -> dict[str, VerifiedCexTransfer]:
     """Return pairs indexed by both existing event IDs; ignore incomplete or competing evidence."""
     eligible: defaultdict[str, list[CanonicalEvent]] = defaultdict(list)
@@ -93,10 +102,11 @@ def verified_cex_transfers(
                  and starts_with(b.filename, 'automatic-history-')""",
             [list(eligible)],
         ).fetchall()
-    groups: defaultdict[tuple[str, str], list[tuple[CanonicalEvent, CexUsdtTransferFact]]] = defaultdict(list)
-    workspace = store.path.parent
+    groups: defaultdict[tuple[str, str], list[tuple[CanonicalEvent, CexUsdtTransferFact, str]]] = defaultdict(list)
+    workspace = store.cex_transfer_evidence_workspace or store.path.parent
     preview_job_id = None
-    if store.path.suffix == ".prepared" and workspace.parent.name == "source_history_previews":
+    if (store.cex_transfer_evidence_workspace is None and store.path.suffix == ".prepared"
+            and workspace.parent.name == "source_history_previews"):
         preview_job_id = workspace.name
         workspace = workspace.parent.parent
     storage = HistoryStorage(store, workspace_dir=workspace)
@@ -124,18 +134,28 @@ def verified_cex_transfers(
             if (not allowed or target.provider != provider or target.connection_id != connection
                     or target.account != f"connection:{connection}" or target.legacy_credentials):
                 continue
-            record, = job_storage.records({**job, "_records": {identity: job["_records"][identity]}})
+            try:
+                original_sha256 = job["_records"][identity]
+                record, = job_storage.records({**job, "_records": {identity: original_sha256}})
+            except (HistoryFetchError, ValueError, TypeError, KeyError) as exc:
+                if require_approved_originals:
+                    raise _InvalidApprovedOriginal from exc
+                continue
             if (record.identity != identity or record.source != provider or scope_identity(target, record) != scope
                     or record_digest(record) != digest or canonical_json(record.raw) != original):
+                if require_approved_originals:
+                    raise _InvalidApprovedOriginal
                 continue
         except (HistoryFetchError, ValueError, TypeError, KeyError, AttributeError):
             continue
-        groups[(fact.network, fact.tx_id)].append((event, fact))
+        groups[(fact.network, fact.tx_id)].append((event, fact, original_sha256))
     pairs = {}
     for group in groups.values():
         if len(group) != 2:
             continue
-        (outgoing, withdrawal), (incoming, deposit) = sorted(group, key=lambda match: match[0].source)
+        (outgoing, withdrawal, withdrawal_sha), (incoming, deposit, deposit_sha) = sorted(
+            group, key=lambda match: match[0].source,
+        )
         if (outgoing.source != "binance" or incoming.source != "bitget"
                 or withdrawal.quantity != deposit.quantity or withdrawal.recipient != deposit.recipient
                 or withdrawal.reported_at is None or deposit.reported_at is None
@@ -152,7 +172,7 @@ def verified_cex_transfers(
                and as_utc(event.event_time) == deposit.reported_at and _touches_usdt(event) for event in events):
             continue
         debit = outgoing.model_copy(update={"event_type": "transfer", "quantity": -withdrawal.quantity})
-        transfer = VerifiedCexTransfer(debit, incoming, withdrawal.tx_id)
+        transfer = VerifiedCexTransfer(debit, incoming, withdrawal.tx_id, (withdrawal_sha, deposit_sha))
         pairs[outgoing.event_id] = pairs[incoming.event_id] = transfer
     return pairs
 
@@ -161,10 +181,37 @@ def verified_cex_transfer_digest(
     store: DuckDbStore, approved_storage: HistoryStorage | None = None,
 ) -> str | None:
     pairs = verified_cex_transfers(store, store.list_canonical_events(), approved_storage=approved_storage)
+    return _pair_digest(pairs)
+
+
+def _pair_digest(pairs: dict[str, VerifiedCexTransfer], *, include_originals: bool = False) -> str | None:
     if not pairs:
         return None
     identities = sorted(
-        (pair.source.event_id, pair.target.event_id, pair.tx_id)
+        (pair.source.event_id, pair.target.event_id, pair.tx_id, *(pair.evidence_sha256 if include_originals else ()))
         for event_id, pair in pairs.items() if event_id == pair.source.event_id
     )
     return hashlib.sha256(canonical_json(identities).encode()).hexdigest()
+
+
+def correction_transfer_evidence(store: DuckDbStore, *, approved_store: DuckDbStore | None = None) -> dict | None:
+    """Bind the matching pairs to their validated originals for one correction."""
+    approved_storage = HistoryStorage(approved_store) if approved_store is not None else None
+    try:
+        pairs = verified_cex_transfers(
+            store, store.list_canonical_events(), approved_storage=approved_storage, require_approved_originals=True,
+        )
+    except _InvalidApprovedOriginal:
+        return None
+    return {"version": _CORRECTION_EVIDENCE_VERSION, "sha256": _pair_digest(pairs, include_originals=True)}
+
+
+def correction_calculation_store(source: DuckDbStore, path: Path) -> DuckDbStore:
+    clone = DuckDbStore(path)
+    clone.cex_transfer_evidence_workspace = source.path.parent
+    return clone
+
+
+def has_current_correction_transfer_evidence(binding: object) -> bool:
+    return (isinstance(binding, dict) and binding.get("version") == _CORRECTION_EVIDENCE_VERSION
+            and "sha256" in binding)

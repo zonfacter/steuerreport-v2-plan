@@ -31,6 +31,7 @@ from steuerreport_v2.contracts.historical_prices import (
 from steuerreport_v2.contracts.prices import PricePoint, PricePointCreate
 from steuerreport_v2.contracts.review import ReviewDecision
 from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
+from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.ai_changes import DERIVED_TABLES, _fingerprint, _summary, _tax_delta, _tax_groups, encoded
 from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
 from steuerreport_v2.domain.connections import ConnectionService
@@ -42,6 +43,10 @@ from steuerreport_v2.domain.price_policy import as_utc
 from steuerreport_v2.domain.request_limits import RequestLimitError
 from steuerreport_v2.domain.valuation import PriceCoverageService
 from steuerreport_v2.domain.tax_time import event_reporting_year_sql, reporting_tax_year
+from steuerreport_v2.domain.verified_cex_transfers import (
+    TRANSFER_EVIDENCE_INVALID_MARKER, correction_calculation_store, correction_transfer_evidence,
+    has_current_correction_transfer_evidence,
+)
 from steuerreport_v2.importers.source_history_importer import canonical_json
 
 MAPPING_PREFIX = "price.mapping."
@@ -497,7 +502,14 @@ class HistoricalPriceService:
                 continue
             if preview.get("manual_submission_sha256") != submission_sha256:
                 fail("historical_price_manual_evidence_conflict")
-            return self.get(preview["id"])
+            preview = self.get(preview["id"])
+            if preview["status"] == "ready" and not preview["applied"] and (
+                preview.get("software_version") != __version__
+                or not has_current_correction_transfer_evidence(preview.get("verified_cex_transfer_evidence"))
+                or (path.parent / TRANSFER_EVIDENCE_INVALID_MARKER).exists()
+            ):
+                continue
+            return preview
         return None
 
     def manual_preview(self, request: ManualHistoricalPricePreviewRequest):
@@ -961,8 +973,7 @@ class HistoricalPriceService:
                 fail("historical_price_storage_insufficient")
             shutil.copyfile(self.store.path, directory / "calculation.prepared")
             (directory / "calculation.prepared").chmod(0o600)
-        from steuerreport_v2.db.duckdb_store import DuckDbStore
-        clone = DuckDbStore(directory / "calculation.prepared")
+        clone = correction_calculation_store(self.store, directory / "calculation.prepared")
         created = clone.add_price_points([
             price.model_copy(update={"priced_at": as_utc(price.priced_at).replace(tzinfo=None)})
             for price in prices
@@ -1012,7 +1023,13 @@ class HistoricalPriceService:
                                           "stored_reference_at": points[point.price_id].priced_at.isoformat()}
                                          for point in created]
             preview["price_bindings_version"] = 1
+        binding = correction_transfer_evidence(clone)
+        if binding is None:
+            fail("historical_price_transfer_evidence_changed")
         pipeline = PipelineService(clone).rebuild_ledgers(replay_event_corrections=False)
+        if correction_transfer_evidence(clone) != binding:
+            fail("historical_price_transfer_evidence_changed")
+        preview["verified_cex_transfer_evidence"] = binding
         with clone.connect() as con:
             if self._source_digest(con) != preview["frozen_source_sha256"]:
                 fail("historical_price_source_changed")
@@ -1145,11 +1162,13 @@ class HistoricalPriceService:
                 fail("historical_price_evidence_changed")
         return {**preview, "applied": applied}
 
-    @staticmethod
-    def _applicability(preview, revision):
+    def _applicability(self, preview, revision):
         if preview["applied"] or preview["status"] != "ready":
             return "not_applicable"
-        if preview.get("software_version") != __version__ or preview.get("database_revision") != revision():
+        if (preview.get("software_version") != __version__
+                or not has_current_correction_transfer_evidence(preview.get("verified_cex_transfer_evidence"))
+                or (self._directory(preview["id"]) / TRANSFER_EVIDENCE_INVALID_MARKER).exists()
+                or preview.get("database_revision") != revision()):
             return "stale"
         return "current"
 
@@ -1278,7 +1297,10 @@ class HistoricalPriceService:
                 return result
             if preview.get("manual") and preview["status"] != "ready":
                 fail("historical_price_manual_evidence_blocked")
-            if preview["status"] != "ready" or preview["software_version"] != __version__:
+            binding = preview.get("verified_cex_transfer_evidence")
+            invalid_marker = directory / TRANSFER_EVIDENCE_INVALID_MARKER
+            if (preview["status"] != "ready" or preview["software_version"] != __version__
+                    or not has_current_correction_transfer_evidence(binding) or invalid_marker.exists()):
                 fail("historical_price_preview_stale")
             if self._uses_collection(preview["query"]) and preview.get("pending_count", 0):
                 fail("historical_price_collection_incomplete")
@@ -1298,6 +1320,10 @@ class HistoricalPriceService:
                     fail("historical_price_preview_stale")
                 if not preview.get("canonical_events_unchanged") or self._source_digest(con) != preview.get("frozen_source_sha256"):
                     fail("historical_price_source_changed")
+                with DuckDbStore(prepared).read_existing_snapshot() as snapshot:
+                    if correction_transfer_evidence(snapshot, approved_store=self.store) != binding:
+                        invalid_marker.touch(mode=0o600, exist_ok=False)
+                        fail("historical_price_transfer_evidence_changed")
                 safe = str(prepared).replace("'", "''")
                 con.execute(f"attach '{safe}' as historical_prices_prepared (read_only)")
                 try:

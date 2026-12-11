@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Historische Kurskorrekturen und KI-Korrekturen erhalten belegte interne
+  Binance-zu-Bitget-Transfers samt FIFO-Losen. Die Übernahme prüft die
+  gebundenen Originalbelege erneut. Ältere Vorschauen werden neu erstellt.
+
 - Der externe historische DefiLlama-Abruf speichert die tatsächliche UTC-Beobachtungszeit.
   Kurse ohne gültigen Zeitstempel, von anderen UTC-Tagen oder nach dem ersten
   betroffenen Ereignis werden abgewiesen.
