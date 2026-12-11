@@ -15,10 +15,13 @@ def test_applicability_tracks_current_database_without_changing_originals(reques
     current = _preview(case, 3)
     other_current = _preview(case, 4)
     old_version = _preview(case, 5)
+    legacy_calculation = _preview(case, 6)
     revision = case.service._revision()
     for preview in (current, other_current, old_version):
         version = "previous-release" if preview is old_version else module.__version__
-        _rewrite(preview, software_version=version, database_revision=revision)
+        _rewrite(preview, software_version=version, database_revision=revision,
+                 verified_cex_transfer_evidence={"version": 1, "sha256": None})
+    _rewrite(legacy_calculation, software_version=module.__version__, database_revision=revision)
     original = current.path.read_bytes()
     calculate_revision = HistoricalPriceService._revision
     checks = []
@@ -32,7 +35,7 @@ def test_applicability_tracks_current_database_without_changing_originals(reques
     assert len(checks) == 1
     assert {key: value["applicability"] for key, value in rows.items()} == {
         applied.id: "not_applicable", empty.id: "not_applicable", current.id: "current",
-        other_current.id: "current", old_version.id: "stale",
+        other_current.id: "current", old_version.id: "stale", legacy_calculation.id: "stale",
     }
     detail_url = URL + "/" + current.id + "?include_applicability=true"
     detail = case.client.get(detail_url)

@@ -10274,6 +10274,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         status = 404 if code in {"ai_change_not_found", "ai_change_target_missing"} else 409 if code in {
             "ai_change_stale", "ai_change_context_stale", "ai_change_state_conflict",
             "ai_change_preview_required", "ai_change_prepared_mismatch",
+            "ai_change_transfer_evidence_changed",
         } else 400
         return JSONResponse(status_code=status, content={"detail": code})
 

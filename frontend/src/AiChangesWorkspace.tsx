@@ -31,6 +31,7 @@ const ERRORS: Record<string, string> = {
   ai_change_preview_required: "Eine aktuelle, passende Vorschau ist erforderlich.",
   ai_change_prepared_mismatch: "Vorbereiteter Datenstand stimmt nicht mehr ueberein. Neue Vorschau erforderlich.",
   ai_change_preview_missing: "Vorbereiteter Datenstand fehlt. Neue Vorschau erforderlich.",
+  ai_change_transfer_evidence_changed: "Ein Originalbeleg für einen internen Transfer fehlt oder wurde geändert. Beleg prüfen und neue Vorschau erstellen.",
   ai_change_field_not_allowed: "Dieses Feld darf nicht ueber die KI geaendert werden.",
   ai_change_value_invalid: "Feldwert oder zusammengehoerige Felder ungueltig.",
   ai_change_decimal_invalid: "Zahl ungueltig oder ausserhalb der unterstuetzten Genauigkeit.",

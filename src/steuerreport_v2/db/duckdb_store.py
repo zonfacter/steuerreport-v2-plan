@@ -60,12 +60,15 @@ class _LockedDuckDbConnection:
 
 
 class DuckDbStore:
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(
+        self, path: str | Path | None = None, *, cex_transfer_evidence_workspace: Path | None = None,
+    ) -> None:
         configured_path = path or os.environ.get(
             "STEUERREPORT_V2_DB",
             PROJECT_ROOT / "data/steuerreport_v2.duckdb",
         )
         self.path = Path(configured_path).expanduser()
+        self.cex_transfer_evidence_workspace = cex_transfer_evidence_workspace
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._schema_lock = threading.Lock()
         self._connection_lock = threading.RLock()
@@ -2183,6 +2186,7 @@ class _ReadSnapshotConnection:
 class _ReadSnapshotStore(DuckDbStore):
     def __init__(self, source, connection):
         self.path = source.path
+        self.cex_transfer_evidence_workspace = source.cex_transfer_evidence_workspace
         self._schema_lock = source._schema_lock
         self._connection_lock = source._connection_lock
         self._schema_ready = True
