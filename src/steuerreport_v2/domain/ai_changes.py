@@ -30,7 +30,8 @@ from steuerreport_v2.domain.ai_agents import AiAgentError, AiAgentService
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.tax_time import reporting_tax_year, reporting_year_sql, reporting_year_utc_bounds
 from steuerreport_v2.domain.verified_cex_transfers import (
-    TRANSFER_EVIDENCE_INVALID_MARKER, correction_transfer_evidence, has_current_correction_transfer_evidence,
+    TRANSFER_EVIDENCE_INVALID_MARKER, correction_calculation_store, correction_transfer_evidence,
+    has_current_correction_transfer_evidence,
 )
 from steuerreport_v2.importers.helium_transfer_fees import NORMALIZATION_LOCK as HELIUM_NORMALIZATION_LOCK
 from steuerreport_v2.importers.helium_transfer_fees import reconcile_corrections as reconcile_helium_fee_corrections
@@ -403,7 +404,7 @@ class AiChangeService:
                     fail("ai_change_storage_insufficient")
                 working.chmod(0o600)
         try:
-            clone = DuckDbStore(working, cex_transfer_evidence_workspace=self.store.path.parent)
+            clone = correction_calculation_store(self.store, working)
             with clone.connect() as con:
                 event_changes = []
                 for change in draft.changes:

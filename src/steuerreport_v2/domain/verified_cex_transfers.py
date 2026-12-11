@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
 import json
+from pathlib import Path
 from uuid import UUID
 
 from steuerreport_v2.contracts.events import CanonicalEvent
@@ -203,6 +204,12 @@ def correction_transfer_evidence(store: DuckDbStore, *, approved_store: DuckDbSt
     except _InvalidApprovedOriginal:
         return None
     return {"version": _CORRECTION_EVIDENCE_VERSION, "sha256": _pair_digest(pairs, include_originals=True)}
+
+
+def correction_calculation_store(source: DuckDbStore, path: Path) -> DuckDbStore:
+    clone = DuckDbStore(path)
+    clone.cex_transfer_evidence_workspace = source.path.parent
+    return clone
 
 
 def has_current_correction_transfer_evidence(binding: object) -> bool:

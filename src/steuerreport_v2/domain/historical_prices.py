@@ -44,7 +44,8 @@ from steuerreport_v2.domain.request_limits import RequestLimitError
 from steuerreport_v2.domain.valuation import PriceCoverageService
 from steuerreport_v2.domain.tax_time import event_reporting_year_sql, reporting_tax_year
 from steuerreport_v2.domain.verified_cex_transfers import (
-    TRANSFER_EVIDENCE_INVALID_MARKER, correction_transfer_evidence, has_current_correction_transfer_evidence,
+    TRANSFER_EVIDENCE_INVALID_MARKER, correction_calculation_store, correction_transfer_evidence,
+    has_current_correction_transfer_evidence,
 )
 from steuerreport_v2.importers.source_history_importer import canonical_json
 
@@ -972,9 +973,7 @@ class HistoricalPriceService:
                 fail("historical_price_storage_insufficient")
             shutil.copyfile(self.store.path, directory / "calculation.prepared")
             (directory / "calculation.prepared").chmod(0o600)
-        clone = DuckDbStore(
-            directory / "calculation.prepared", cex_transfer_evidence_workspace=self.store.path.parent,
-        )
+        clone = correction_calculation_store(self.store, directory / "calculation.prepared")
         created = clone.add_price_points([
             price.model_copy(update={"priced_at": as_utc(price.priced_at).replace(tzinfo=None)})
             for price in prices
