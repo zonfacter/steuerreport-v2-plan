@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Belegte Binance-Auszahlungen können mit vorhandenen Bitget-Gutschriften aus
+  Altimporten verbunden werden. Der Abgleich bindet die Originalzeilen,
+  TXID, Netzwerk, Empfänger, Menge, Gebühr und die Auszahlungszeit. Die
+  bestehenden Buchungen werden in Salden, Geldfluss und Wallet-FIFO weiterverwendet.
+
 - Historische Kurskorrekturen und KI-Korrekturen erhalten belegte interne
   Binance-zu-Bitget-Transfers samt FIFO-Losen. Die Übernahme prüft die
   gebundenen Originalbelege erneut. Ältere Vorschauen werden neu erstellt.

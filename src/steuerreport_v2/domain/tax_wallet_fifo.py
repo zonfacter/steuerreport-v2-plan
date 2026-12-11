@@ -914,6 +914,16 @@ class WalletFifoPreviewService:
             helium_positions = load_helium_fifo_positions(self.store, canonical_events)
         events = self._events_with_source_timezone_utc(canonical_events)
         verified_transfers = verified_cex_transfers(self.store, events)
+        withdrawal_times = {
+            pair.source.event_id: pair.replay_source_at for pair in verified_transfers.values()
+            if pair.replay_source_at is not None
+        }
+        events = [
+            event.model_copy(update={"event_time": withdrawal_times[event.event_id]})
+            if event.event_id in withdrawal_times and event.event_time != withdrawal_times[event.event_id]
+            else event
+            for event in events
+        ]
         if normalized_as_of is not None:
             events = [
                 event
