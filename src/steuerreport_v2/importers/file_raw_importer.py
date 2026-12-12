@@ -14,7 +14,7 @@ from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reas
 from steuerreport_v2.importers.bitget_products import bitget_filename_scope_error
 from steuerreport_v2.importers.bitget_trade_evidence import apply_bitget_trade_evidence_columns
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
-from steuerreport_v2.importers.bitget_csv import BitgetCsvStructureError, validate_extra_values
+from steuerreport_v2.importers.bitget_csv import BitgetCsvStructureError, validate_booking_columns, validate_extra_values
 from steuerreport_v2.importers.source_profiles import (
     inspect_profile_columns,
     profile_for_source,
@@ -204,13 +204,16 @@ class FileRawImporter:
         if header_index is None:
             return None
         header = [value.strip() for value in raw_rows[header_index]]
+        is_bitget = source is not None and source.strip().lower() == "bitget"
+        if is_bitget:
+            validate_booking_columns(header)
         data_rows: list[list[str]] = []
         for row_number, row in enumerate(raw_rows[header_index + 1 :], start=header_index + 2):
             if not any(value.strip() for value in row):
                 continue
             if len(row) > len(header):
                 extra_values = row[len(header) :]
-                if source and source.strip().lower() == "bitget":
+                if is_bitget:
                     validate_extra_values(extra_values, row_number)
                 if any(value.strip() for value in extra_values):
                     raise ValueError(

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.0rc48 - 2026-12-12 (Releasekandidat)
+
+- Bitget-Dateiimporte weisen mehrdeutige Spaltenüberschriften vor der
+  Normalisierung zurück. Die Vorschau zeigt den Strukturfehler an.
+- Die V1-FX-Vorschau markiert widersprüchliche, unlesbare und nicht verbuchbare
+  Kurswerte zeilenweise. Ein technischer FX-Kandidat braucht ein Quelllabel.
+- Alte V1-Tageswerte mit fehlenden Originalbelegen bleiben unverbindliche
+  Kandidaten. Der direkte V1-FX-Import bleibt gesperrt.
+
 - Docker-Sicherungen erfassen auch bestehende Installationen mit Vault und ohne
   eingerichteten Connector-Setup-Token. Eine ausdrücklich konfigurierte Tokendatei
   muss vorhanden sein.

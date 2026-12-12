@@ -6,7 +6,7 @@ import shutil
 import sqlite3
 from contextlib import ExitStack, closing
 from datetime import date, datetime, timezone
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,8 +18,9 @@ from steuerreport_v2.contracts.prices import (
 )
 from steuerreport_v2.contracts.valuation import PriceRequirementItem
 from steuerreport_v2.db.duckdb_store import DuckDbStore
-from steuerreport_v2.domain.valuation import PriceCoverageService
+from steuerreport_v2.domain.external_price_backfill import checked_eur_price
 from steuerreport_v2.domain.historical_fx import cache_fx_reference
+from steuerreport_v2.domain.valuation import PriceCoverageService
 from steuerreport_v2.paths import PROJECT_ROOT
 
 
@@ -208,29 +209,42 @@ class V1FxCacheImporter:
         has_source_day = "source_rate_date" in columns
         for item in requirements:
             date_str = item.price_date.isoformat()
-            asset_row = self._fx_exact(con, date_str, item.asset, "USD", has_source_day=has_source_day)
-            if asset_row is None:
+            asset_rows = self._fx_exact_rows(con, date_str, item.asset, "USD", has_source_day=has_source_day)
+            if not asset_rows:
                 missing_asset_usd += 1
                 missing.append({"asset": item.asset, "price_date": date_str, "reason": "asset_usd_missing"})
                 continue
+            review_row = {"asset": item.asset, "price_date": date_str, "status": "review_only"}
+            if len(asset_rows) != 1:
+                missing.append({**review_row, "reason": "asset_usd_ambiguous"})
+                continue
+            asset_row = asset_rows[0]
             if configured_ids is not None:
                 review = _asset_evidence_review(item.asset, item.price_date, asset_row, configured_ids)
                 if review:
                     missing.append(review)
                     continue
-            fx = cache_fx_reference(con, item.price_date)
+            fx = cache_fx_reference(con, item.price_date, require_source=configured_ids is not None)
             if fx is None:
                 missing_usd_eur += 1
-                missing.append({"asset": item.asset, "price_date": date_str, "reason": "usd_eur_missing"})
+                missing.append({**review_row, "reason": "usd_eur_missing"})
                 continue
-            price_usd = Decimal(str(asset_row["rate"]))
+            try:
+                price_usd = Decimal(str(asset_row["rate"]))
+            except InvalidOperation:
+                missing.append({**review_row, "reason": "asset_usd_rate_invalid"})
+                continue
+            if not price_usd.is_finite():
+                missing.append({**review_row, "reason": "asset_usd_rate_invalid"})
+                continue
             usd_eur = fx.rate_eur_per_usd
-            if price_usd <= 0 or usd_eur <= 0:
-                missing.append({"asset": item.asset, "price_date": date_str, "reason": "non_positive_rate"})
+            if price_usd <= 0:
+                missing.append({**review_row, "reason": "non_positive_rate"})
                 continue
-            with localcontext() as arithmetic:
-                arithmetic.prec = 60
-                price_eur = (price_usd * usd_eur).quantize(Decimal("0.000000000000000001"))
+            price_eur = checked_eur_price(price_usd, usd_eur)
+            if price_eur is None:
+                missing.append({**review_row, "reason": "price_out_of_range"})
+                continue
             importable.append(
                 V1FxCacheImportRow(
                     asset=item.asset,
@@ -251,7 +265,7 @@ class V1FxCacheImporter:
             missing_usd_eur,
         )
 
-    def _fx_exact(
+    def _fx_exact_rows(
         self,
         con: sqlite3.Connection,
         rate_date: str,
@@ -259,13 +273,14 @@ class V1FxCacheImporter:
         quote_ccy: str,
         *,
         has_source_day: bool,
-    ) -> sqlite3.Row | None:
+    ) -> list[sqlite3.Row]:
         source_day = "source_rate_date" if has_source_day else "null as source_rate_date"
         return con.execute(
             f"""
-            select rate_date, base_ccy, quote_ccy, rate, source, {source_day}
+            select distinct rate_date, base_ccy, quote_ccy, rate, source, {source_day}
             from fx_cache
             where rate_date = ? and base_ccy = ? and quote_ccy = ?
+            limit 2
             """,
             (rate_date, base_ccy.upper(), quote_ccy.upper()),
-        ).fetchone()
+        ).fetchall()

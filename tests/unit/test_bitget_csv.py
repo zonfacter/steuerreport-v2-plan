@@ -93,6 +93,59 @@ def test_bitget_direct_csv_path_reports_nonempty_surplus_row_and_creates_no_batc
     assert store.list_import_batches() == []
 
 
+@pytest.mark.parametrize("conflicting_header", ["Fee", "FEE", "Fee_Asset"])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_bitget_duplicate_booking_header_is_rejected_before_preview_and_import(tmp_path, conflicting_header, encoded):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    importer = CsvRawImporter(store)
+    content = (
+        f"Date,Coin,Type,Amount,Fee,Fee asset,{conflicting_header}\n"
+        "2025-01-02T12:00:00Z,DEMOCOIN,deposit,4,0,BGB,-0.25\n"
+    )
+    if encoded:
+        importer = FileRawImporter(importer)
+        content = base64.b64encode(content.encode()).decode("ascii")
+        preview, execute = importer.preview_base64, importer.import_base64
+    else:
+        preview, execute = importer.preview_text, importer.import_text
+
+    for action in (preview, execute):
+        with pytest.raises(BitgetCsvStructureError, match="Mehrdeutige Bitget-Buchungsspalte"):
+            action("bitget", "synthetic.csv", content)
+    assert store.list_import_batches() == []
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize(("header", "row"), [
+    ("order,Date,Coin,Type,Amount,Fee,Available", "BOOK-1,2025-01-02T12:00:00Z,DEMO,Deposit,4,0,4"),
+    ("Date,Trading pair,Base Asset,Quote Asset,Direction,Price,Amount,Total,Fee,Fee Coin",
+     "2025-01-02T12:00:00Z,DEMO/EUR,DEMO,EUR,Buy,7,4,28,0.25,DEMO"),
+])
+def test_bitget_native_headers_accept_repeated_empty_or_unrelated_columns(tmp_path, encoded, header, row):
+    from uuid import uuid4
+
+    from steuerreport_v2.domain.import_context import bitget_import_context
+
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    importer = CsvRawImporter(store)
+    content = f"{header},Export note,Export note,,\n{row},meta-a,meta-b,,\n"
+    if encoded:
+        importer = FileRawImporter(importer)
+        content = base64.b64encode(content.encode()).decode("ascii")
+        preview, execute = importer.preview_base64, importer.import_base64
+    else:
+        preview, execute = importer.preview_text, importer.import_text
+    connection = str(uuid4())
+    context = bitget_import_context(export_timezone="UTC", product_scope="spot", margin_pair=None)
+    arguments = {"connection_id": connection, "import_context": context}
+
+    assert preview("bitget", "synthetic.csv", content, **arguments).can_import
+    batch = execute("bitget", "synthetic.csv", content, **arguments)
+    event, = RawNormalizer(store).normalize_batch(batch.batch_id)
+    assert event.quantity == (4 if "Available" in header else 0)
+    assert len(store.list_raw_objects(batch.batch_id)) == 1
+
+
 @pytest.mark.parametrize("route", ["/api/v1/import/csv/preview", "/api/v1/import/csv/raw"])
 def test_bitget_api_reports_nonempty_surplus_row_without_server_error_or_batch(tmp_path, route):
     store = DuckDbStore(tmp_path / "synthetic.duckdb")

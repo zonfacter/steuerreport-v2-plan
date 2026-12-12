@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Vorhandener Release-Tag (z.B. v0.2.0rc47)"
+        description: "Vorhandener Release-Tag (z.B. v0.2.0rc48)"
         required: true
-        default: v0.2.0rc47
+        default: v0.2.0rc48
         type: string
       cache_release_tag:
         description: "Optionaler bereits veröffentlichter Release-Tag als Build-Cache"

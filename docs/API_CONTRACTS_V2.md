@@ -1618,6 +1618,12 @@ Vorschau. Kurszeit, Asset-Identitaet und Originalbelege bleiben eigene Nachweise
 Asset/USD-Zeilen mit fehlender oder widerspruechlicher Anbieterkennung oder
 einem fehlenden, ungueltigen oder abweichenden Quelltag stehen in `missing`
 mit `status=review_only` und begruendeten Identitaets- bzw. Tagesfeldern.
+Widerspruechliche Cache-Zeilen fuer dasselbe Asset/USD-Paar am selben Tag,
+ungueltige Kurswerte und EUR-Ergebnisse ausserhalb der Ledger-Praezision
+bleiben ebenfalls zur Pruefung offen. Identische Cache-Zeilen ergeben einen
+einzigen Kandidaten. USD/EUR-Zeilen ohne aussagefaehiges Quelllabel werden
+uebersprungen. Gibt es im Referenzfenster keine verwendbare Alternative, bleibt
+der Kursbedarf offen.
 Die Anbieterkennung im Cache wird gegen die hinterlegte CoinGecko-ID oder den
 Yahoo-Ticker des Assets abgeglichen. Der Abgleich belegt keine Originalantwort
 und keinen intrataeglichen Kurszeitpunkt. Der USD/EUR-Quelltag bleibt separat.
