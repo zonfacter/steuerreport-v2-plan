@@ -3,6 +3,7 @@
 Keine V1-Datenbank, keine Fortschreibung spaeterer Kurse, keine automatische
 Token-, Quellen- oder Jahresfreigabe. Originalantworten bleiben privat erhalten.
 """
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
@@ -263,26 +264,47 @@ class HistoricalPriceService:
         return result
 
     @staticmethod
-    def _year_summary(rows, *, years=None, year_events=None):
-        years = years if years is not None else sorted({year for row in rows for year in row.get("years", [reporting_tax_year(datetime.fromisoformat(row["first_event_at"]))])})
+    def _year_summary(rows, *, years=None, year_events=None, include_coverage_split=False):
+        rows_by_year = defaultdict(list)
+        for row in rows:
+            row_years = row.get("years")
+            if row_years is None:
+                row_years = [reporting_tax_year(datetime.fromisoformat(row["first_event_at"]))]
+            for year in set(row_years):
+                rows_by_year[year].append(row)
+        if years is None:
+            years = sorted(rows_by_year)
         results = []
         for year in years:
-            items = [row for row in rows if year in row.get("years", [reporting_tax_year(datetime.fromisoformat(row["first_event_at"]))])]
-            results.append({"year": year, "events_count": (year_events or {}).get(year, sum(row.get("event_year_counts", {}).get(str(year), row["event_count"]) for row in items)),
-                            "tokens_count": len({row["asset"] for row in items}), "inventory_count": len(items),
-                            "requirements_count": sum(row["status"] not in {"covered", "fetched"} for row in items),
-                            "covered_count": sum(row["status"] in {"covered", "fetched"} for row in items),
-                            "fetchable_count": sum(row["status"] in {"planned", "pending"} for row in items),
-                            "blocked_count": sum(row["status"] == "blocked" for row in items),
-                            "open_count": sum(row["status"] == "open" for row in items)})
+            items = rows_by_year[year]
+            counts = Counter(row["status"] for row in items)
+            covered = counts["covered"] + counts["fetched"]
+            summary = {
+                "year": year,
+                "events_count": (year_events or {}).get(year, sum(row.get("event_year_counts", {}).get(str(year), row["event_count"]) for row in items)),
+                "tokens_count": len({row["asset"] for row in items}), "inventory_count": len(items),
+                "requirements_count": len(items) - covered, "covered_count": covered,
+                "fetchable_count": counts["planned"] + counts["pending"],
+                "blocked_count": counts["blocked"], "open_count": counts["open"],
+            }
+            if include_coverage_split:
+                summary.update(already_covered_count=counts["covered"], preview_fetched_count=counts["fetched"])
+            results.append(summary)
         return results
+
+    def _display_year_summary(self, plan, rows):
+        return self._year_summary(rows, years=[item["year"] for item in plan["year_summary"]],
+                                  year_events={item["year"]: item["events_count"] for item in plan["year_summary"]},
+                                  include_coverage_split=True)
 
     def plan(self, query):
         result = self._full_plan(query)
         count = len(result["rows"])
         page = min(query.page, max(1, (count + query.page_size - 1) // query.page_size))
         offset = (page - 1) * query.page_size
+        # Die Darstellungszaehler ergaenzen nur die Antwort, nicht den beleggebundenen Plan.
         return {**result, "rows": result["rows"][offset:offset + query.page_size], "rows_truncated": count > query.page_size,
+                "year_summary": self._display_year_summary(result, result["rows"]),
                 "page": page, "page_size": query.page_size, "row_offset": offset, "rows_limit": query.page_size,
                 "next_offset": offset + query.page_size if offset + query.page_size < count else None}
 
@@ -731,18 +753,7 @@ class HistoricalPriceService:
                     )
             if status == "blocked":
                 row.update(status="blocked", reason=reason, price_eur=None, priced_at=None, source=None)
-            years = need.get("years", [])
-            year_summary = [{
-                "year": year,
-                "events_count": need.get("event_year_counts", {}).get(str(year), need["event_count"]),
-                "tokens_count": 1,
-                "inventory_count": 1,
-                "requirements_count": 1 if status == "blocked" else 0,
-                "covered_count": 0 if status == "blocked" else 1,
-                "fetchable_count": 0,
-                "blocked_count": 1 if status == "blocked" else 0,
-                "open_count": 0,
-            } for year in years]
+            year_summary = self._year_summary([row], years=need.get("years", []), include_coverage_split=True)
             preview = {
                 "id": str(request.request_id),
                 "software_version": __version__,
@@ -835,6 +846,7 @@ class HistoricalPriceService:
                        "evidence": list({item["request_evidence_id"]: item for item in evidence}.values()),
                        "prices": [p.model_dump(mode="json") for p in prices], "query": query.model_dump(mode="json"),
                        "requirements_count": plan["requirements_count"], "prices_count": len(prices),
+                       "year_summary": self._display_year_summary(plan, rows + plan["rows"][len(rows):]),
                        "database_revision": plan["database_revision"], "status": "ready" if prices else "no_prices"}
             if prices:
                 self._prepare(directory, preview, prices)
@@ -919,8 +931,7 @@ class HistoricalPriceService:
                        "pending_count": sum(row["status"] == "pending" for row in rows),
                        "open_count": sum(row["status"] == "open" for row in rows),
                        "source_events_count": plan["source_events_count"], "source_event_types": plan["source_event_types"],
-                       "year_summary": self._year_summary(rows, years=[item["year"] for item in plan["year_summary"]],
-                           year_events={item["year"]: item["events_count"] for item in plan["year_summary"]}),
+                       "year_summary": self._display_year_summary(plan, rows),
                        "parent_preview_id": parent["id"] if parent else None,
                        "database_revision": plan["database_revision"], "status": "ready" if prices else "no_prices"}
             preview["collection_complete"] = preview["pending_count"] == 0

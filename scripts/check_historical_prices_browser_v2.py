@@ -211,6 +211,12 @@ def main():
             region.get_by_role("button", name="Kurse abrufen und Vorschau berechnen", exact=True).click()
             expect(region.get_by_role("heading", name="Gespeicherte Preisvorschau")).to_be_visible()
             expect(region.get_by_text("25 belegte EUR-Preise", exact=False)).to_be_visible()
+            year_table = region.get_by_role("table", name="Importierte Ereignisse und Preisabdeckung je Jahr", exact=True)
+            expect(year_table.get_by_role("columnheader", name="Bereits abgedeckt", exact=True)).to_be_visible()
+            expect(year_table.get_by_role("columnheader", name="In Vorschau belegt", exact=True)).to_be_visible()
+            year_rows = year_table.locator("tbody tr")
+            assert sum(int(row.get_by_role("cell").nth(3).inner_text()) for row in year_rows.all()) == 1
+            assert sum(int(row.get_by_role("cell").nth(4).inner_text()) for row in year_rows.all()) == 25
             assert len(provider_calls) == 2
             assert service._revision() == before
             apply = region.get_by_role("button", name="Preise und Neuberechnung übernehmen", exact=True)

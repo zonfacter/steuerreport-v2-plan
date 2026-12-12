@@ -14,7 +14,7 @@ const applicabilityQuery = "?include_applicability=true";
 type HistoricalPriceQuery = { year: number | null; assets: string[]; provider: "defillama" | "coingecko"; max_requests: number; max_total_requests: number | null; strategy: "standard" | "automatic"; scope: "tax_required" | "all_observed" };
 type LookupAttempt = { provider_id?: string; search?: string | number | null; status?: string; reason?: string | null; evidence_sha256?: string | string[] | null };
 type Row = { asset: string; price_date: string; event_count: number; event_types?: string[]; event_year_counts?: Record<string, number>; identity_basis?: string; asset_identity?: { network?: string; contract_address?: string }; years?: number[]; mint?: string | null; mints?: string[]; provider_id?: string; resolved_provider_id?: string | null; lookup_attempts?: LookupAttempt[]; lookup_stage?: string; status: string; fetch_state?: string; reason?: string; price_eur?: string; priced_at?: string; fx_date?: string; source?: string; evidence_sha256?: string[] };
-type YearSummary = { year: number; events_count: number; tokens_count: number; requirements_count: number; covered_count: number; fetchable_count: number; blocked_count: number; open_count?: number };
+type YearSummary = { year: number; events_count: number; tokens_count: number; requirements_count: number; covered_count: number; already_covered_count?: number; preview_fetched_count?: number; fetchable_count: number; blocked_count: number; open_count?: number };
 type Plan = { plan_sha256: string; requirements_count: number; fetchable_count: number; events_count: number; max_requests: number; rows: Row[]; rows_truncated?: boolean; time_basis: string; page: number; page_size: number; year_summary: YearSummary[]; source_event_types: Record<string, number>; source_events_count: number; rows_total: number; row_offset: number; rows_limit: number; next_offset: number | null; inventory_count: number };
 type PreviewApplicability = "current" | "stale" | "not_applicable";
 type Preview = { applicability?: PreviewApplicability; price_bindings_version?: number; price_bindings?: PreparedPriceBinding[]; id: string; preview_sha256: string; prices_count: number; requests_started: number; section_requests_started?: number; max_total_requests?: number | null; created_at: string; rows: Row[]; status: string; applied: boolean; manual?: boolean; block_reason?: string; pending_count?: number; open_count?: number; total_rows?: number; year_summary?: YearSummary[]; collection_complete?: boolean; parent_preview_id?: string; source_event_types?: Record<string, number>; query?: Partial<HistoricalPriceQuery>; remaining_requirements?: number; review_issues_open?: number; before_summary?: unknown; after_summary?: unknown; before_valuation_summary?: unknown; after_valuation_summary?: unknown; canonical_events_unchanged?: boolean; frozen_source_sha256?: string; tax_line_deltas?: unknown[] };
@@ -585,7 +585,18 @@ function YearOverview({ summaries, selectedYear }: { summaries?: YearSummary[]; 
   return <section className="wsPriceYears" aria-label="Historische Jahresübersicht">
     <h3>Jahresübersicht</h3>
     {(!rows.length || (selectedYear !== "all" && !rows.some((row) => String(row.year) === selectedYear))) && <p className="wsInlineWarning">Für {selectedYear === "all" ? "diese Auswahl" : selectedYear} liegen keine Jahresdaten vor. Fehlende Daten bedeuten nicht vollständig bewertete oder freigegebene Jahre.</p>}
-    {!!rows.length && <div className="wsTableScroll"><table><caption>Importierte Ereignisse und Preisabdeckung je Jahr</caption><thead><tr><th>Jahr</th><th>Ereignisse</th><th>Token</th><th>Preisbedarf</th><th>Abgedeckt</th><th>Abrufbar</th><th>Blockiert</th><th>Offene Abrufe</th></tr></thead><tbody>{rows.map((row) => <tr key={row.year}><th scope="row">{row.year}{row.events_count === 0 && <small>Keine Ereignisdaten</small>}</th><td>{row.events_count}</td><td>{row.tokens_count}</td><td>{row.requirements_count}</td><td>{row.covered_count}</td><td>{row.fetchable_count}</td><td>{row.blocked_count}</td><td>{row.open_count ?? "Nicht ausgewiesen"}</td></tr>)}</tbody></table></div>}
+    {!!rows.length && <div className="wsTableScroll"><table>
+      <caption>Importierte Ereignisse und Preisabdeckung je Jahr</caption>
+      <thead><tr><th>Jahr</th><th>Ereignisse</th><th>Token</th><th>Preisbedarf</th><th>Bereits abgedeckt</th><th>In Vorschau belegt</th><th>Abrufbar</th><th>Blockiert</th><th>Offene Abrufe</th></tr></thead>
+      <tbody>{rows.map((row) => <tr key={row.year}>
+        <th scope="row">{row.year}{row.events_count === 0 && <small>Keine Ereignisdaten</small>}</th>
+        <td>{row.events_count}</td><td>{row.tokens_count}</td><td>{row.requirements_count}</td>
+        {row.already_covered_count != null && row.preview_fetched_count != null
+          ? <><td>{row.already_covered_count}</td><td>{row.preview_fetched_count}</td></>
+          : <td colSpan={2}>{row.covered_count} gemeinsam erfasst (ältere Vorschau)</td>}
+        <td>{row.fetchable_count}</td><td>{row.blocked_count}</td><td>{row.open_count ?? "Nicht ausgewiesen"}</td>
+      </tr>)}</tbody>
+    </table></div>}
   </section>;
 }
 
