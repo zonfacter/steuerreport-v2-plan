@@ -1638,6 +1638,21 @@ und keinen intrataeglichen Kurszeitpunkt. Der USD/EUR-Quelltag bleibt separat.
 Nach Storeinitialisierung erfolgen keine Finanzdaten-Schreibvorgaenge; ein
 kalter Store kann beim ersten Zugriff jedoch Schema anlegen oder migrieren.
 
+`POST /api/v1/prices/import/v1-fx-cache/evidence-preview`
+
+Vergleicht fuer genau einen Kandidaten die ausgewiesenen Kurswerte mit zwei
+eingereichten Original-JSON-Dateien. Der Aufruf erwartet das `binding` der
+Kandidatenvorschau, Asset, UTC-Kurstag und die beiden Base64-kodierten Originale
+(Yahoo Chart-Tagesclose fuer das konfigurierte Asset/USD-Paar und Frankfurter-v1-
+Zeitreihe in USD/EUR). Die Antwort weist Original-SHA-256, Asset-Tag und FX-Quelltag
+getrennt aus. Beide inhaltlich passenden Dateien bleiben Tagesreferenzen ohne
+nachgewiesene Kurs- oder Veroeffentlichungsuhrzeit. Der Abgleich prueft den Inhalt
+der eingereichten Dateien. Die Herkunft aus einem echten Anbieterabruf benoetigt
+einen separaten Nachweis. Die Antwort enthaelt `import_allowed=false`.
+Fehlende, abweichende oder nicht lesbare Originale und eine geaenderte
+Vorschaubasis bleiben zur Pruefung offen. Der Endpunkt arbeitet lesend und
+berechnet den Pruefwert fuer die Antwort.
+
 `POST /api/v1/prices/import/v1-fx-cache`
 
 Ist bis zu einem geprueften Beleg-, Zeit-, Identitaets- und Snapshot-Vertrag

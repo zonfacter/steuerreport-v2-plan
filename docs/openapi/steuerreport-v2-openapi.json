@@ -12933,6 +12933,50 @@
         "title": "ApiResponse[V1CexCredentialTakeoverResult]",
         "type": "object"
       },
+      "ApiResponse_V1FxCacheEvidencePreview_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/V1FxCacheEvidencePreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[V1FxCacheEvidencePreview]",
+        "type": "object"
+      },
       "ApiResponse_V1FxCacheImportPreview_": {
         "properties": {
           "data": {
@@ -75240,6 +75284,183 @@
         "title": "V1CexCredentialTakeoverResult",
         "type": "object"
       },
+      "V1FxCacheAssetOriginalMatch": {
+        "properties": {
+          "original_sha256": {
+            "title": "Original Sha256",
+            "type": "string"
+          },
+          "period": {
+            "const": "utc_day_close",
+            "default": "utc_day_close",
+            "title": "Period",
+            "type": "string"
+          },
+          "price_date": {
+            "format": "date",
+            "title": "Price Date",
+            "type": "string"
+          },
+          "price_observed_at": {
+            "title": "Price Observed At",
+            "type": "null"
+          },
+          "price_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Price Usd",
+            "type": "string"
+          },
+          "provider": {
+            "const": "yahoo_finance_history",
+            "default": "yahoo_finance_history",
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_id": {
+            "title": "Provider Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "price_date",
+          "price_usd",
+          "original_sha256"
+        ],
+        "title": "V1FxCacheAssetOriginalMatch",
+        "type": "object"
+      },
+      "V1FxCacheEvidencePreview": {
+        "properties": {
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "asset_original": {
+            "$ref": "#/components/schemas/V1FxCacheAssetOriginalMatch"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/V1FxCachePreviewBinding"
+          },
+          "fx_original": {
+            "$ref": "#/components/schemas/V1FxCacheFxOriginalMatch"
+          },
+          "import_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Import Allowed",
+            "type": "boolean"
+          },
+          "price_eur": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Price Eur",
+            "type": "string"
+          },
+          "status": {
+            "const": "original_values_match",
+            "default": "original_values_match",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding",
+          "asset",
+          "price_eur",
+          "asset_original",
+          "fx_original"
+        ],
+        "title": "V1FxCacheEvidencePreview",
+        "type": "object"
+      },
+      "V1FxCacheEvidencePreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_:./-]+$",
+            "title": "Asset",
+            "type": "string"
+          },
+          "asset_original_base64": {
+            "maxLength": 2796204,
+            "minLength": 4,
+            "title": "Asset Original Base64",
+            "type": "string"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/V1FxCachePreviewBinding"
+          },
+          "db_path": {
+            "default": "/var/lib/steuerreport/imports/reference/legacy-prices.db",
+            "maxLength": 4096,
+            "title": "Db Path",
+            "type": "string"
+          },
+          "fx_original_base64": {
+            "maxLength": 2796204,
+            "minLength": 4,
+            "title": "Fx Original Base64",
+            "type": "string"
+          },
+          "price_date": {
+            "format": "date",
+            "title": "Price Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding",
+          "asset",
+          "price_date",
+          "asset_original_base64",
+          "fx_original_base64"
+        ],
+        "title": "V1FxCacheEvidencePreviewRequest",
+        "type": "object"
+      },
+      "V1FxCacheFxOriginalMatch": {
+        "properties": {
+          "fx_observed_at": {
+            "title": "Fx Observed At",
+            "type": "null"
+          },
+          "original_sha256": {
+            "title": "Original Sha256",
+            "type": "string"
+          },
+          "period": {
+            "const": "fx_daily_reference",
+            "default": "fx_daily_reference",
+            "title": "Period",
+            "type": "string"
+          },
+          "provider": {
+            "const": "frankfurter",
+            "default": "frankfurter",
+            "title": "Provider",
+            "type": "string"
+          },
+          "reference_date": {
+            "format": "date",
+            "title": "Reference Date",
+            "type": "string"
+          },
+          "usd_eur": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Usd Eur",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference_date",
+          "usd_eur",
+          "original_sha256"
+        ],
+        "title": "V1FxCacheFxOriginalMatch",
+        "type": "object"
+      },
       "V1FxCacheImportPreview": {
         "properties": {
           "binding": {
@@ -99344,6 +99565,61 @@
           }
         },
         "summary": "Import V1 Fx Cache",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/import/v1-fx-cache/evidence-preview": {
+      "post": {
+        "description": "Preview v1 fx cache evidence. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "preview_v1_fx_cache_evidence_api_v1_prices_import_v1_fx_cache_evidence_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/V1FxCacheEvidencePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_V1FxCacheEvidencePreview_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_V1FxCacheEvidencePreview_"
+                }
+              }
+            },
+            "description": "Originalabgleich unvollstaendig"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview V1 Fx Cache Evidence",
         "tags": [
           "Prices"
         ],

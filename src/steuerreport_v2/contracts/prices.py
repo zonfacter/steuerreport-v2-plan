@@ -135,6 +135,46 @@ class V1FxCacheImportPreview(BaseModel):
     missing: list[dict[str, str]]
 
 
+class V1FxCacheEvidencePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    db_path: str = Field(default=str(configured_import_path("v1_fx_db_file", "reference/legacy-prices.db")), max_length=4096)
+    binding: V1FxCachePreviewBinding
+    asset: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_:./-]+$")
+    price_date: date
+    asset_original_base64: str = Field(min_length=4, max_length=2_796_204)
+    fx_original_base64: str = Field(min_length=4, max_length=2_796_204)
+
+
+class V1FxCacheAssetOriginalMatch(BaseModel):
+    provider: Literal["yahoo_finance_history"] = "yahoo_finance_history"
+    provider_id: str
+    price_date: date
+    period: Literal["utc_day_close"] = "utc_day_close"
+    price_observed_at: None = None
+    price_usd: Decimal
+    original_sha256: str
+
+
+class V1FxCacheFxOriginalMatch(BaseModel):
+    provider: Literal["frankfurter"] = "frankfurter"
+    reference_date: date
+    period: Literal["fx_daily_reference"] = "fx_daily_reference"
+    fx_observed_at: None = None
+    usd_eur: Decimal
+    original_sha256: str
+
+
+class V1FxCacheEvidencePreview(BaseModel):
+    status: Literal["original_values_match"] = "original_values_match"
+    import_allowed: Literal[False] = False
+    binding: V1FxCachePreviewBinding
+    asset: str
+    price_eur: Decimal
+    asset_original: V1FxCacheAssetOriginalMatch
+    fx_original: V1FxCacheFxOriginalMatch
+
+
 class V1FxCacheImportResult(BaseModel):
     imported_prices: int
     preview: V1FxCacheImportPreview

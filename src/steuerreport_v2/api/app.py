@@ -288,6 +288,8 @@ from steuerreport_v2.contracts.prices import (
     PricePoint,
     PricePointCreate,
     PriceWriteResult,
+    V1FxCacheEvidencePreview,
+    V1FxCacheEvidencePreviewRequest,
     V1FxCacheImportPreview,
     V1FxCacheImportRequest,
     V1FxCacheImportResult,
@@ -634,7 +636,8 @@ from steuerreport_v2.domain.tax_filing_audit import (
 )
 from steuerreport_v2.domain.transfers import TransferCandidateService
 from steuerreport_v2.domain.valuation import PriceCoverageService, PriceQualityService
-from steuerreport_v2.domain.v1_fx_cache_importer import V1FxCacheImporter
+from steuerreport_v2.domain.v1_fx_cache_evidence import preview_original_evidence
+from steuerreport_v2.domain.v1_fx_cache_importer import V1FxCacheEvidenceError, V1FxCacheImporter
 from steuerreport_v2.domain.wallet_monthly_preflight import (
     WalletMonthlyPreflightService,
 )
@@ -2259,6 +2262,23 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             data=preview,
             warnings=[ApiMessage(code=V1_FX_CACHE_BLOCK_CODE, message=V1_FX_CACHE_BLOCK_MESSAGE)],
         )
+
+    @app.post(
+        "/api/v1/prices/import/v1-fx-cache/evidence-preview",
+        responses={409: {"model": ApiResponse[V1FxCacheEvidencePreview], "description": "Originalabgleich unvollstaendig"}},
+    )
+    def preview_v1_fx_cache_evidence(payload: V1FxCacheEvidencePreviewRequest) -> ApiResponse[V1FxCacheEvidencePreview]:
+        try:
+            return ApiResponse(data=preview_original_evidence(db, payload))
+        except V1FxCacheEvidenceError as exc:
+            code = str(exc)
+            return JSONResponse(
+                status_code=409,
+                content=ApiResponse[V1FxCacheEvidencePreview](
+                    status="error",
+                    errors=[ApiMessage(code=code, message="Originalabgleich fuer den V1-Kurs nicht moeglich.")],
+                ).model_dump(mode="json"),
+            )
 
     @app.post("/api/v1/prices/import/v1-fx-cache", responses={
         409: {"model": ApiResponse[V1FxCacheImportResult], "description": "V1-Cache-Uebernahme ohne geprueften Vertrag gesperrt"},
@@ -10250,6 +10270,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def safe_ai_validation(request: Request, exc: RequestValidationError):
+        if request.url.path == "/api/v1/prices/import/v1-fx-cache/evidence-preview":
+            return JSONResponse(status_code=422, content={"detail": "v1_fx_cache_evidence_request_invalid"})
         if request.url.path.startswith("/api/v1/admin/"):
             return JSONResponse(status_code=422, content={"detail": "admin_request_invalid"})
         if request.url.path.startswith("/api/v1/ai/"):
