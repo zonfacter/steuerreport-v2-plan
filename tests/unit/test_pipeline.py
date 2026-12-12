@@ -871,6 +871,52 @@ def test_v1_fx_cache_preview_binds_committed_wal_and_v2_requirements(tmp_path):
     assert not store.list_price_points()
 
 
+def test_v1_fx_cache_preview_keeps_valid_rows_with_ambiguous_or_invalid_cache_values(tmp_path):
+    store = DuckDbStore(tmp_path / "v2.duckdb")
+    rows = [
+        ("2024-06-24", "kein Kurs", "asset_usd_rate_invalid"),
+        ("2024-06-25", "NaN", "asset_usd_rate_invalid"),
+        ("2024-06-26", "Infinity", "asset_usd_rate_invalid"),
+        ("2024-06-27", "1e100", "price_out_of_range"),
+        ("2024-06-28", "1e-100", "price_out_of_range"),
+        ("2024-06-29", "100", "asset_usd_ambiguous"),
+        ("2024-06-30", "100", None),
+        ("2024-07-07", "100", "usd_eur_missing"),
+    ]
+    store.add_canonical_events([
+        CanonicalEventCreate(
+            source="synthetic", source_ref=day, event_type="reward", asset="BTC", quantity=Decimal("1"),
+            event_time=datetime.fromisoformat(day + "T12:00:00+00:00"),
+        )
+        for day, _, _ in rows
+    ])
+    source = tmp_path / "v1.sqlite"
+    with sqlite3.connect(source) as con:
+        con.execute("create table fx_cache (rate_date text, base_ccy text, quote_ccy text, rate text, source text, source_rate_date text)")
+        con.executemany("insert into fx_cache values (?, 'BTC', 'USD', ?, 'coingecko_history:bitcoin', ?)",
+                        [(day, rate, day) for day, rate, _ in rows] +
+                        [("2024-06-29", "110", "2024-06-29"), ("2024-06-30", "100", "2024-06-30")])
+        con.executemany("insert into fx_cache values (?, 'USD', 'EUR', ?, ?, ?)", [
+            ("2024-06-24", "0.9", "ecb", "2024-06-24"),
+            ("2024-06-30", "0.99", "  ", "2024-06-30"),
+        ])
+    original = source.read_bytes()
+    client = TestClient(create_app(store))
+    response = client.post("/api/v1/prices/import/v1-fx-cache/preview", json={"db_path": str(source)})
+
+    assert response.status_code == 200
+    preview = response.json()["data"]
+    assert preview["binding"] and preview["candidate_only"] is True and preview["import_allowed"] is False
+    assert {row["price_date"]: row["reason"] for row in preview["missing"]} == {
+        day: reason for day, _, reason in rows if reason is not None
+    }
+    assert all(row["status"] == "review_only" for row in preview["missing"])
+    candidate, = preview["importable"]
+    assert candidate["price_date"] == "2024-06-30" and Decimal(candidate["price_eur"]) == Decimal("90")
+    assert candidate["source_rate_date"] == "2024-06-24"
+    assert source.read_bytes() == original and not store.list_price_points()
+
+
 def test_v1_fx_cache_preview_marks_failed_snapshot_without_candidates(tmp_path):
     store = DuckDbStore(tmp_path / "v2.duckdb")
     source = tmp_path / "invalid.sqlite"
