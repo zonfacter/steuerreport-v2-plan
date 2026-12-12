@@ -590,7 +590,8 @@ class RawNormalizer:
             ), normalized)
         spot_cash = bitget_trade_evidence_scope == "spot" and is_bitget_spot_financial(normalized)
         preserve_bitget_leg = spot_cash or (
-            bitget_trade_evidence_scope is not None and bitget_financial_side(normalized) is not None
+            bitget_trade_evidence_scope is not None
+            and bitget_financial_side(normalized, isolated_margin=bitget_trade_evidence_scope == "isolated_margin") is not None
         )
         if (
             profile.source == "pionex"

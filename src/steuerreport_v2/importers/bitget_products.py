@@ -12,8 +12,9 @@ _MARGIN_FINANCIAL_COLUMNS = frozenset({"time", "pair", "coin", "type", "amount",
 
 
 def bitget_margin_financial_row(row: Mapping[str, object]) -> bool:
-    # Financial records for Cross and Isolated Margin use the same columns.
-    return row.keys() == _MARGIN_FINANCIAL_COLUMNS
+    # Cross and Isolated Margin share this format. A blank heading after the
+    # exported columns does not change the required account assignment.
+    return row.keys() - {""} == _MARGIN_FINANCIAL_COLUMNS
 
 
 def bitget_prior_product_movements(

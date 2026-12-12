@@ -12,9 +12,13 @@ from steuerreport_v2.contracts.imports import ImportAssistantRequest
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.connections import ConnectionService
 from steuerreport_v2.domain.derivative_cash import derivative_cash, derivative_raw_rows
+from steuerreport_v2.domain.import_context import bitget_import_context
 from steuerreport_v2.domain.import_assistant import ImportAssistantService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.secret_vault import KEY_FILE_ENV
+from steuerreport_v2.importers.bitget_trade_evidence import normalized_bitget_row, review_bitget_trade_evidence
+from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
+from steuerreport_v2.importers.file_raw_importer import FileRawImporter
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
@@ -138,3 +142,71 @@ def test_genuine_margin_headers_and_unchanged_filename_guard_wrong_scope(applica
     as_isolated = service.preview(request.model_copy(update={"bitget_margin_pair": "DEMO_USDT"}))
     assert not as_isolated.can_execute
     assert any("Originaldateinamen" in reason for reason in as_isolated.preview.blocking_reasons)
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("trailing_blank", ["", ","])
+def test_native_margin_financial_requires_scope_on_preview_and_execute(application, encoded, trailing_blank):
+    store, _, connection = application
+    cash = _MARGIN_HEADER.rstrip() + trailing_blank + "\n"
+    cash += "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,-0.25,4" + trailing_blank + "\n"
+    importer = CsvRawImporter(store)
+    if encoded:
+        importer = FileRawImporter(importer)
+        cash = base64.b64encode(cash.encode()).decode("ascii")
+        preview, execute = importer.preview_base64, importer.import_base64
+    else:
+        preview, execute = importer.preview_text, importer.import_text
+
+    for fields in ({}, {"connection_id": connection}):
+        result = preview("bitget", "native.csv", cash, **fields)
+        assert not result.can_import
+        assert any("ausgewähltes Konto" in reason for reason in result.blocking_reasons)
+        with pytest.raises(ValueError, match="bitget_native_evidence_requires_scoped_account"):
+            execute("bitget", "native.csv", cash, **fields)
+
+    spot = bitget_import_context(export_timezone="UTC", product_scope="spot", margin_pair=None)
+    wrong = preview("bitget", "native.csv", cash, connection_id=connection, import_context=spot)
+    assert not wrong.can_import and any("Margin-Finanzbeleg" in reason for reason in wrong.blocking_reasons)
+    assert store.list_import_batches() == []
+
+    cross = bitget_import_context(export_timezone="UTC", product_scope="cross_margin", margin_pair=None)
+    batch = execute("bitget", "native.csv", cash, connection_id=connection, import_context=cross)
+    event, = RawNormalizer(store).normalize_batch(batch.batch_id)
+    assert (event.account, event.event_type, event.fee_quantity) == (
+        f"connection:{connection}:bitget:cross_margin", "unknown", None,
+    )
+
+
+def test_native_isolated_margin_legs_without_order_reference_remain_open(application):
+    store, _, connection = application
+    cash = _MARGIN_HEADER + (
+        "2025-01-02T12:00:00Z,DEMOUSDT,DEMO,Buy,4,0,4\n"
+        "2025-01-02T12:00:00Z,DEMOUSDT,USDT,Sell,-7,0,93\n"
+    )
+    context = bitget_import_context(export_timezone="UTC", product_scope="isolated_margin", margin_pair="DEMO_USDT")
+    importer = CsvRawImporter(store)
+    batch = importer.import_text("bitget", "native.csv", cash, connection_id=connection, import_context=context)
+    normalizer = RawNormalizer(store)
+    events = normalizer.normalize_batch(batch.batch_id)
+    expected_cash = {"DEMO": Decimal("4"), "USDT": Decimal("-7")}
+    assert {event.asset: event.quantity for event in events} == expected_cash
+    assert {event.account for event in events} == {f"connection:{connection}:bitget:isolated_margin:DEMOUSDT"}
+    assert all(event.event_type == "unknown" and event.quote_asset is None and event.quote_quantity is None
+               and event.fee_asset is None and event.fee_quantity is None
+               for event in events)
+    assert len({event.tx_id for event in events}) == 2
+    ledger = BalanceLedgerBuilder(store)
+    ledger.rebuild()
+    assert {row.asset: row.quantity for row in ledger.positions()} == expected_cash
+    scopes = {f"event:{event.event_id}" for event in events}
+    gate_issues = ReviewService(store).gate().issues
+    assert {issue.scope for issue in gate_issues if issue.code == "bitget_trade_counterleg_unresolved"} == scopes
+    assert normalizer.normalize_batch(batch.batch_id) == events
+
+    # Der Review erkennt auch bereits vorhandene Buchungen aus dem alten Importpfad.
+    raw_rows = {row.raw_object_id: normalized_bitget_row(json.loads(row.payload_json))
+                for row in store.list_raw_objects(batch.batch_id)}
+    older = [event.model_copy(update={"event_type": "trade", "tx_id": None}) for event in events]
+    issues = review_bitget_trade_evidence(older, {event.event_id: raw_rows[event.raw_object_id] for event in older})
+    assert {issue.scope for issue in issues if issue.code == "bitget_trade_counterleg_unresolved"} == scopes

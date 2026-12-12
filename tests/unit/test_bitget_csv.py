@@ -93,6 +93,36 @@ def test_bitget_direct_csv_path_reports_nonempty_surplus_row_and_creates_no_batc
     assert store.list_import_batches() == []
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+def test_bitget_distinguishes_missing_named_field_from_empty_cell(tmp_path, encoded):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    importer = CsvRawImporter(store)
+    prefix = (
+        'Date,Coin,Type,Amount,Memo,Fee,\n'
+        '2025-01-02T12:00:00Z,DEMOCOIN,deposit,4,"first\nsecond",\n'
+    )
+    short = prefix + "2025-01-03T12:00:00Z,DEMOCOIN,deposit,5,note\n"
+    explicit_blank = prefix + "2025-01-03T12:00:00Z,DEMOCOIN,deposit,5,note,\n"
+    if encoded:
+        importer = FileRawImporter(importer)
+        short = base64.b64encode(short.encode()).decode("ascii")
+        explicit_blank = base64.b64encode(explicit_blank.encode()).decode("ascii")
+        preview, execute = importer.preview_base64, importer.import_base64
+    else:
+        preview, execute = importer.preview_text, importer.import_text
+
+    for action in (preview, execute):
+        with pytest.raises(BitgetCsvStructureError, match=r"CSV-Zeile 4 fehlen Werte für benannte Spalten"):
+            action("bitget", "synthetic.csv", short)
+    assert store.list_import_batches() == []
+
+    assert preview("bitget", "synthetic.csv", explicit_blank).can_import
+    batch = execute("bitget", "synthetic.csv", explicit_blank)
+    raw_rows = store.list_raw_objects(batch.batch_id)
+    assert len(raw_rows) == 2
+    assert all(json.loads(row.payload_json)["Fee"] == "" for row in raw_rows)
+
+
 @pytest.mark.parametrize("conflicting_header", ["Fee", "FEE", "Fee_Asset"])
 @pytest.mark.parametrize("encoded", [False, True])
 def test_bitget_duplicate_booking_header_is_rejected_before_preview_and_import(tmp_path, conflicting_header, encoded):

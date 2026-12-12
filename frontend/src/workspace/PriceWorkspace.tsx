@@ -13,7 +13,7 @@ const base = "/api/v1/prices/historical";
 const applicabilityQuery = "?include_applicability=true";
 type HistoricalPriceQuery = { year: number | null; assets: string[]; provider: "defillama" | "coingecko"; max_requests: number; max_total_requests: number | null; strategy: "standard" | "automatic"; scope: "tax_required" | "all_observed" };
 type LookupAttempt = { provider_id?: string; search?: string | number | null; status?: string; reason?: string | null; evidence_sha256?: string | string[] | null };
-type Row = { asset: string; price_date: string; event_count: number; event_types?: string[]; event_year_counts?: Record<string, number>; identity_basis?: string; asset_identity?: { network?: string; contract_address?: string }; years?: number[]; mint?: string | null; mints?: string[]; provider_id?: string; resolved_provider_id?: string | null; lookup_attempts?: LookupAttempt[]; lookup_stage?: string; status: string; fetch_state?: string; reason?: string; price_eur?: string; priced_at?: string; fx_date?: string; source?: string; evidence_sha256?: string[] };
+type Row = { asset: string; price_date: string; event_count: number; event_types?: string[]; event_year_counts?: Record<string, number>; identity_basis?: string; asset_identity?: { network?: string; contract_address?: string }; years?: number[]; mint?: string | null; mints?: string[]; provider_id?: string; resolved_provider_id?: string | null; lookup_attempts?: LookupAttempt[]; lookup_stage?: string; status: string; fetch_state?: string; reason?: string; price_eur?: string; priced_at?: string; valuation_origin?: { price_observed_at?: string | null }; fx_date?: string; source?: string; evidence_sha256?: string[] };
 type YearSummary = { year: number; events_count: number; tokens_count: number; requirements_count: number; covered_count: number; already_covered_count?: number; preview_fetched_count?: number; fetchable_count: number; blocked_count: number; open_count?: number };
 type Plan = { plan_sha256: string; requirements_count: number; fetchable_count: number; events_count: number; max_requests: number; rows: Row[]; rows_truncated?: boolean; time_basis: string; page: number; page_size: number; year_summary: YearSummary[]; source_event_types: Record<string, number>; source_events_count: number; rows_total: number; row_offset: number; rows_limit: number; next_offset: number | null; inventory_count: number };
 type PreviewApplicability = "current" | "stale" | "not_applicable";
@@ -537,11 +537,26 @@ async function fetchMapping(body: unknown) {
   const response = await fetch(API_BASE + base + "/mappings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!response.ok) throw new Error("mapping_failed");
 }
+
+function PriceTime({ row }: { row: Row }) {
+  let time = "Nicht belegt";
+  if (row.price_eur != null) {
+    if (row.source?.startsWith("historical:v2:coingecko:")) {
+      time = "UTC-Tagesreferenz · Uhrzeit unbelegt";
+    } else if (row.valuation_origin?.price_observed_at) {
+      time = "Zeitpunkt laut Beleg · " + timestamp(row.valuation_origin.price_observed_at);
+    } else if (row.priced_at) {
+      time = "Gespeicherte Zeit · " + timestamp(row.priced_at);
+    }
+  }
+  return <>{time}{row.fx_date && <small>USD/EUR-Quelltag: {row.fx_date}</small>}</>;
+}
+
 function PriceRows({ rows, previewId, onManual }: { rows: Row[]; previewId?: string; onManual?: (row: Row) => void }) {
   const identityLabels: Record<string, string> = { original_mint: "Mint aus Originaldaten", native_sol_reference: "Native SOL-Referenz", configured_mapping: "Konfigurierte Preiszuordnung" };
   return <div className="wsTableScroll"><table className="wsPriceRows">
     <caption>Historische EUR-Preisbedarfe und Belege</caption>
-    <thead><tr><th>Asset / Identität</th><th>Datum (UTC) / Jahre</th><th>Ereignisse</th><th>EUR je Token</th><th>Preiszeit / FX-Tag</th><th>Status</th>{onManual && <th>Aktion</th>}</tr></thead>
+    <thead><tr><th>Asset / Identität</th><th>Datum (UTC) / Jahre</th><th>Ereignisse</th><th>EUR je Token</th><th>Zeitbeleg / FX-Tag</th><th>Status</th>{onManual && <th>Aktion</th>}</tr></thead>
     <tbody>{rows.map((row) => <tr key={row.asset + ":" + row.price_date}>
       <td>{row.asset}<small>{row.resolved_provider_id || row.provider_id || "Keine Preisquelle"}</small>
         {row.asset === "SOL" && row.resolved_provider_id === "coingecko:solana" && row.resolved_provider_id !== row.provider_id && row.price_eur != null && <small>Belegte native SOL-Preisreferenz als Alternative zur ursprünglich geplanten Quelle.</small>}
@@ -554,7 +569,7 @@ function PriceRows({ rows, previewId, onManual }: { rows: Row[]; previewId?: str
         {!!Object.keys(row.event_year_counts || {}).length && <small>Ereignisse je Jahr: {Object.entries(row.event_year_counts!).map(([year, count]) => `${year}: ${count}`).join(" · ")}</small>}
       </td>
       <td>{row.price_eur == null ? "Noch nicht verfügbar" : <ExactQuantity value={row.price_eur} />}</td>
-      <td>{row.priced_at ? timestamp(row.priced_at) : "Nicht belegt"}{row.fx_date && <small>USD/EUR: {row.fx_date}</small>}</td>
+      <td><PriceTime row={row} /></td>
       <td><span className={"wsBadge " + (rowStatus(row) === "blocked" ? "danger" : ["open", "pending"].includes(rowStatus(row)) ? "warning" : "")}>{rowStatuses[rowStatus(row)] || "Status unbekannt"}</span>
         {rowStatus(row) === "pending" && row.lookup_stage === "fallback" ? <small>Alternative Zeitpunkte oder eine nachgewiesene native SOL-Referenz sind noch ausstehend.</small> : row.reason && <small>{reasons[row.reason] || "Preisnachweis noch offen"}</small>}
         {(!!row.lookup_attempts?.length || (row.resolved_provider_id && row.resolved_provider_id !== row.provider_id)) && <details><summary>Technische Abrufversuche ({row.lookup_attempts?.length ?? 0})</summary>

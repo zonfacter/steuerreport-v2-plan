@@ -50,6 +50,14 @@ Vorschauen muessen unveraenderte Rohdaten, Canonical Events, Entscheidungen
 und Event-Overrides nachweisen; die Preisberechnung ruft keine
 Rohnormalisierung oder erneute Ereigniskorrektur auf.
 
+Die Kursansicht und die erzeugten Markdown-/CSV-Berichte unterscheiden
+UTC-Tagesreferenzen, dokumentierte Beobachtungszeitpunkte und gespeicherte
+Referenzzeiten. `priced_at` bleibt der gespeicherte Referenzzeitpunkt. Für
+UTC-Tagesreferenzen bleibt die Beobachtungszeit unbelegt. Die Berichte zeigen
+den Zeittyp in `price_time_kind`, dokumentierte Beobachtungszeiten in
+`price_observed_at` und den FX-Quelltag separat in `fx_date`. Die gebundene
+Vorschau im JSON-Bericht behält ihre gespeicherten Felder.
+
 Neue additive Endpunkte unter `/api/v1/prices/historical`: lokales `POST /plan`,
 private `GET/PUT /mappings`, bestaetigtes `POST /previews`, lesende
 `GET /previews` und `GET /previews/{id}`, gebundene Originalbelege unter

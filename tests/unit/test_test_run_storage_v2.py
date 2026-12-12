@@ -196,3 +196,63 @@ def test_storage_arguments_cannot_override_owned_paths(tmp_path, argument):
     proc = _call("run", "--root", path, "--", argument)
     assert proc.returncode == 2
     assert not path.exists()
+
+
+def test_opt_in_prunes_only_each_successful_runs_recorded_databases(tmp_path):
+    test_root = tmp_path / "runs"
+    passed = _test_file(tmp_path, "yes_prune", "assert True")
+    for _ in range(2):
+        run = _call("run", "--root", test_root, "--prune-passed-dbs", "--", "-q", passed)
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert "pruned_test_databases=2" in run.stdout
+        path = test_root / run.stdout.splitlines()[0].removeprefix("test_run_id=")
+        manifest = json.loads((path / "test-run.json").read_text())
+        assert len(manifest["removed_artifacts"]) == 2
+        assert not list(path.rglob("calculation.prepared"))
+        for kept in ("saved.duckdb", "rollback.duckdb", "unrelated.duckdb", "original-junit.xml"):
+            assert list(path.rglob(kept)), kept
+        junit = path / "evidence" / "junit.xml"
+        assert manifest["junit"]["sha256"] == hashlib.sha256(junit.read_bytes()).hexdigest()
+
+    failed = _call("run", "--root", test_root, "--prune-passed-dbs", "--", "-q",
+                   _test_file(tmp_path, "no_prune", "assert False"))
+    assert failed.returncode == 1
+    failed_path = test_root / failed.stdout.splitlines()[0].removeprefix("test_run_id=")
+    assert list(failed_path.rglob("calculation.prepared"))
+    report = _inspect(test_root)
+    assert report["candidate_bytes"] == 0
+    by_id = {row["run_id"]: row for row in report["runs"]}
+    assert by_id[failed_path.name]["status"] == "failed"
+    assert all(len(entry["pruned_artifacts"]) == 2 for key, entry in by_id.items() if key != failed_path.name)
+
+
+def test_ci_pruning_keeps_databases_when_a_teardown_fails(tmp_path):
+    child = tmp_path / "isolated_suite"
+    child.mkdir()
+    (child / "conftest.py").write_bytes((ROOT / "tests/conftest.py").read_bytes())
+    (child / "test_fixture.py").write_text(f"""
+import pytest
+
+@pytest.mark.parametrize("teardown_fails", [False, True])
+def test_fixture(tmp_path, request, teardown_fails):
+    label = "bad" if teardown_fails else "good"
+    (tmp_path / f"{{label}}.duckdb").write_bytes({HEADER!r})
+    (tmp_path / "calculation.prepared").write_bytes({HEADER!r})
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / f"{{label}}-original.duckdb").write_bytes({HEADER!r})
+    def finish():
+        assert not teardown_fails
+    request.addfinalizer(finish)
+""", encoding="utf-8")
+    state = tmp_path / "child_state"
+    env = os.environ | {"PYTHONPATH": str(ROOT), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                        "STEUERREPORT_TEST_PRUNE_PASSED_DBS": "1"}
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           f"--basetemp={state}", str(child)], cwd=ROOT, env=env,
+                          text=True, capture_output=True, check=False)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "2 passed, 1 error" in proc.stdout
+    assert not list(state.rglob("good.duckdb"))
+    assert list(state.rglob("bad.duckdb"))
+    assert len(list(state.rglob("calculation.prepared"))) == 1
+    assert len(list(state.rglob("*-original.duckdb"))) == 2

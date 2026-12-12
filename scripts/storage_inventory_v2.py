@@ -29,6 +29,13 @@ _RESOURCE_TYPES = {
 }
 
 DockerRunner = Callable[..., subprocess.CompletedProcess[str]]
+_CONTAINER_ID = re.compile(r"[a-f0-9]{64}")
+_IMAGE_ID = re.compile(r"sha256:[a-f0-9]{64}")
+_VOLUME_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+CONTAINER_DEPENDENCY_FORMAT = (
+    '{{.Id}}|{{.State.Running}}|{{.Image}}|'
+    '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}};{{end}}{{end}}'
+)
 
 
 def _filesystem_capacity(label: str, path: Path) -> dict[str, Any]:
@@ -146,6 +153,69 @@ def _docker_summary(runner: DockerRunner) -> dict[str, Any]:
     }
 
 
+def _dependency_lines(runner: DockerRunner, args: list[str]) -> list[str]:
+    result = runner(["docker", *args], capture_output=True, text=True, timeout=20, check=False)
+    if result.returncode != 0:
+        raise ValueError("docker_dependency_query_failed")
+    return [line for line in (result.stdout or "").splitlines() if line]
+
+
+def _dependency_names(runner: DockerRunner, args: list[str], pattern: re.Pattern) -> set[str]:
+    names = set(_dependency_lines(runner, args))
+    if not all(pattern.fullmatch(name) for name in names):
+        raise ValueError("docker_dependency_output_unrecognized")
+    return names
+
+
+def _reference_totals(known: set[str], running: set[str], stopped: set[str]) -> dict[str, int]:
+    return {
+        "known_resources": len(known),
+        "referenced_by_running_containers": len(known & running),
+        "referenced_only_by_stopped_containers": len(known & (stopped - running)),
+        "without_container_reference": len(known - running - stopped),
+        "references_missing_from_listing": len((running | stopped) - known),
+    }
+
+
+def _docker_dependencies(runner: DockerRunner) -> dict[str, Any]:
+    try:
+        containers = _dependency_names(runner, ["container", "ls", "--all", "--quiet", "--no-trunc"], _CONTAINER_ID)
+        images = _dependency_names(runner, ["image", "ls", "--all", "--quiet", "--no-trunc"], _IMAGE_ID)
+        volumes = _dependency_names(runner, ["volume", "ls", "--quiet"], _VOLUME_NAME)
+        known = sorted(containers)
+        active = set()
+        observed = set()
+        image_refs = {True: set(), False: set()}
+        volume_refs = {True: set(), False: set()}
+        for start in range(0, len(known), 100):
+            for line in _dependency_lines(runner, [
+                "container", "inspect", "--format", CONTAINER_DEPENDENCY_FORMAT, *known[start:start + 100],
+            ]):
+                identifier, state, image, mount_text = line.split("|")
+                mounts = set(mount_text.rstrip(";").split(";")) if mount_text else set()
+                if (identifier not in containers or identifier in observed or state not in {"true", "false"}
+                        or not _IMAGE_ID.fullmatch(image) or not all(_VOLUME_NAME.fullmatch(mount) for mount in mounts)):
+                    raise ValueError("docker_dependency_output_unrecognized")
+                observed.add(identifier)
+                running = state == "true"
+                if running:
+                    active.add(identifier)
+                image_refs[running].add(image)
+                volume_refs[running].update(mounts)
+        if observed != containers:
+            raise ValueError("docker_dependency_output_unrecognized")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {"status": "unavailable", "reason": "docker_dependency_query_incomplete"}
+    return {
+        "status": "available",
+        "containers": {"running": len(active), "stopped": len(containers - active)},
+        "images": _reference_totals(images, image_refs[True], image_refs[False]),
+        "local_volumes": _reference_totals(volumes, volume_refs[True], volume_refs[False]),
+        "build_cache": {"basis": "docker_system_df_aggregate"},
+        "stopped_references_may_be_rollback_dependencies": True,
+    }
+
+
 def collect_inventory(
     paths: Sequence[tuple[str, Path]],
     docker_data_path: Path | None,
@@ -168,7 +238,7 @@ def collect_inventory(
         "filesystems": filesystems,
         "docker": docker,
         "scope_note": (
-            "Keine Dateinamen oder Docker-Ressourcennamen werden inventarisiert. "
+            "Die Ausgabe enthaelt keine Dateinamen oder Docker-Ressourcennamen. "
             "Es werden keine Bereinigungs- oder Schreibaktionen ausgefuehrt. "
             "Der Status bestaetigt nur die Abfragen, keine Speicherfreigabe; "
             "Quotas und der Docker-Daemon-Pfad sind nicht verifiziert."
@@ -206,6 +276,21 @@ def _render_text(report: dict[str, Any]) -> str:
         if filesystem.get("daemon_path_binding"):
             lines.append("    Docker-Pfad: Betreiberangabe, nicht mit dem Daemon abgeglichen")
 
+    if gate := report.get("capacity_gate"):
+        lines.append(f"Speichervorpruefung: {gate['status']}")
+
+    dependency_report = report.get("docker_dependencies")
+    if dependency_report:
+        lines.append(f"Docker-Referenzen: {dependency_report['status']}")
+        if dependency_report["status"] == "available":
+            for resource in ("images", "local_volumes"):
+                counts = dependency_report[resource]
+                lines.append(
+                    f"  {resource}: laufend referenziert {counts['referenced_by_running_containers']}; "
+                    f"nur gestoppt referenziert {counts['referenced_only_by_stopped_containers']}; "
+                    f"ohne Containerreferenz {counts['without_container_reference']}"
+                )
+
     docker = report["docker"]
     lines.append("Docker:")
     if docker["status"] != "available":
@@ -223,6 +308,29 @@ def _render_text(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _positive_budget(value: str) -> int:
+    if not value.isascii() or not value.isdecimal() or len(value) > 20 or int(value) == 0:
+        raise argparse.ArgumentTypeError("Ganzzahliges Budget groesser als null erwartet")
+    return int(value)
+
+
+def _capacity_gate(report: dict[str, Any], required_bytes: int, required_inodes: int | None) -> dict[str, Any]:
+    filesystem = next(row for row in report["filesystems"] if row["label"] == "docker_data_path")
+    available = filesystem.get("available_to_unprivileged_bytes")
+    inodes = filesystem.get("inodes", {}).get("available_to_unprivileged")
+    if available is None or (required_inodes is not None and inodes is None):
+        status = "unavailable"
+    elif available < required_bytes or (required_inodes is not None and inodes < required_inodes):
+        status = "insufficient"
+    else:
+        status = "passed"
+    return {
+        "status": status, "required_bytes": required_bytes, "available_bytes": available,
+        "required_inodes": required_inodes, "available_inodes": inodes,
+        "daemon_path_binding": filesystem["daemon_path_binding"],
+    }
+
+
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -235,8 +343,16 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         "--docker-data-path",
         help="bekannten lokalen Docker-Datenpfad pruefen; nicht fuer entfernte Daemons",
     )
+    parser.add_argument("--min-docker-free-bytes", type=_positive_budget, help="Platzbudget auf dem angegebenen Docker-Dateisystem")
+    parser.add_argument("--min-docker-free-inodes", type=_positive_budget, help="Optionales Inode-Budget fuer dieselbe Vorpruefung")
+    parser.add_argument("--docker-dependencies", action="store_true", help="Aggregierte Referenzen laufender und gestoppter Container ermitteln")
     parser.add_argument("--json", action="store_true", help="strukturierte Ausgabe")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.min_docker_free_bytes is not None and not args.docker_data_path:
+        parser.error("--min-docker-free-bytes erfordert --docker-data-path")
+    if args.min_docker_free_inodes is not None and args.min_docker_free_bytes is None:
+        parser.error("--min-docker-free-inodes erfordert --min-docker-free-bytes")
+    return args
 
 
 def main(
@@ -250,11 +366,20 @@ def main(
     else:
         paths = [("current_directory", Path.cwd())]
     docker_data_path = Path(args.docker_data_path) if args.docker_data_path else None
-    report = collect_inventory(paths, docker_data_path, docker_runner or subprocess.run)
+    runner = docker_runner or subprocess.run
+    report = collect_inventory(paths, docker_data_path, runner)
+    if args.docker_dependencies:
+        report["docker_dependencies"] = _docker_dependencies(runner)
+        if report["docker_dependencies"]["status"] != "available":
+            report["status"] = "partial"
+    if args.min_docker_free_bytes is not None:
+        report["capacity_gate"] = _capacity_gate(report, args.min_docker_free_bytes, args.min_docker_free_inodes)
     if args.json:
         print(json.dumps(report, ensure_ascii=True, indent=2, sort_keys=True))
     else:
         print(_render_text(report))
+    if "capacity_gate" in report and report["capacity_gate"]["status"] != "passed":
+        return 2
     return 0 if report["status"] == "complete" else 1
 
 

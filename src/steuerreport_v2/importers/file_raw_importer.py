@@ -14,7 +14,12 @@ from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reas
 from steuerreport_v2.importers.bitget_products import bitget_filename_scope_error
 from steuerreport_v2.importers.bitget_trade_evidence import apply_bitget_trade_evidence_columns
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
-from steuerreport_v2.importers.bitget_csv import BitgetCsvStructureError, validate_booking_columns, validate_extra_values
+from steuerreport_v2.importers.bitget_csv import (
+    BitgetCsvStructureError,
+    validate_booking_columns,
+    validate_extra_values,
+    validate_missing_columns,
+)
 from steuerreport_v2.importers.source_profiles import (
     inspect_profile_columns,
     profile_for_source,
@@ -63,6 +68,9 @@ class FileRawImporter:
         sample_rows = rows[:5]
         product_error = bitget_filename_scope_error(filename, import_context) if source == "bitget" else None
         blocking_reasons = [product_error] if product_error else []
+        if (source == "bitget" and not product_error
+                and (scope_error := self.csv_importer._bitget_preview_scope_error(columns, connection_id, import_context))):
+            blocking_reasons.append(scope_error)
         if not product_error and (validate_row := self.csv_importer._bitget_row_validator(source, import_context)) is not None:
             blocking_reasons.extend(
                 reason for index, row in enumerate(rows, start=1) for reason in validate_row(row, index)
@@ -186,29 +194,24 @@ class FileRawImporter:
         source: str | None = None,
     ) -> pd.DataFrame | None:
         dialect = CsvRawImporter._dialect_for_text(text)
-        raw_rows = list(
-            csv.reader(
-                StringIO(text),
-                dialect=dialect,
-                skipinitialspace=True,
-            )
-        )
+        reader = csv.reader(StringIO(text), dialect=dialect, skipinitialspace=True)
+        raw_rows = [(reader.line_num, row) for row in reader]
         header_index = next(
             (
                 index
-                for index, row in enumerate(raw_rows)
+                for index, (_, row) in enumerate(raw_rows)
                 if self._looks_like_header({value.strip() for value in row if value.strip()})
             ),
             None,
         )
         if header_index is None:
             return None
-        header = [value.strip() for value in raw_rows[header_index]]
+        header = [value.strip() for value in raw_rows[header_index][1]]
         is_bitget = source is not None and source.strip().lower() == "bitget"
         if is_bitget:
             validate_booking_columns(header)
         data_rows: list[list[str]] = []
-        for row_number, row in enumerate(raw_rows[header_index + 1 :], start=header_index + 2):
+        for row_number, row in raw_rows[header_index + 1 :]:
             if not any(value.strip() for value in row):
                 continue
             if len(row) > len(header):
@@ -220,6 +223,8 @@ class FileRawImporter:
                         f"CSV-Zeile {row_number} enthaelt nichtleere Felder hinter der Kopfzeile."
                     )
                 row = row[: len(header)]
+            if is_bitget and len(row) < len(header):
+                validate_missing_columns(header[len(row) :], row_number)
             data_rows.append(row + [""] * (len(header) - len(row)))
         data = pd.DataFrame(data_rows, columns=header)
         data = data[[column for column in data.columns if column]]

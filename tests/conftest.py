@@ -38,25 +38,16 @@ def isolated_runtime_and_no_external_network(tmp_path, monkeypatch):
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
-    if report.when == "call":
-        item._steuerreport_call_passed = report.passed
-
-
-@pytest.fixture(autouse=True)
-def prune_successful_test_databases(request):
-    yield
     if os.environ.get("STEUERREPORT_TEST_PRUNE_PASSED_DBS") != "1":
         return
-    if not getattr(request.node, "_steuerreport_call_passed", False):
-        return
-    base = request.node.funcargs.get("tmp_path")
-    if base is None or base.is_symlink():
-        return
-    # Keep directory names reserved: report caches use database paths as keys.
-    for path in base.rglob("*.duckdb"):
-        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(base.resolve()):
-            continue
-        with path.open("rb") as handle:
-            if b"DUCK" not in handle.read(16):
-                continue
-        path.unlink()
+    if report.when == "setup":
+        item._steuerreport_passed_fixture_dir = None
+    elif report.when == "call" and report.passed and not hasattr(report, "wasxfail"):
+        item._steuerreport_passed_fixture_dir = item.funcargs.get("tmp_path")
+    if report.when == "teardown" and report.passed:
+        base = getattr(item, "_steuerreport_passed_fixture_dir", None)
+        if isinstance(base, Path):
+            from scripts.test_run_storage_v2 import prune_fixture_databases
+
+            # Keep directory names reserved: report caches use database paths as keys.
+            prune_fixture_databases(base)

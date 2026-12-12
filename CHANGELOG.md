@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Erfolgreiche synthetische Testläufe können ihre erfassten DuckDB- und
+  Prepared-Dateien gezielt entfernen. CI erhält die Dateien fehlgeschlagener
+  Tests einschließlich Teardown. JUnit und Auditbelege bleiben erhalten.
+- Die Speicherdiagnose kann einen Docker-Download gegen ein angegebenes
+  Platz- und Inode-Budget prüfen und Referenzen gestoppter Container ausweisen.
+- Bitget-Margin-Finanzexporte benötigen für Text und Datei ein ausgewähltes
+  Konto mit passendem Produktbereich. Die Vorschau zeigt diese Voraussetzung.
+  Fehlende benannte CSV-Felder zeigen eine Zeilendiagnose. Isolated-Margin-
+  Buchungen ohne belegtes Gegenbein bleiben zur Prüfung offen.
+- Historische Kursvorschauen und Berichte unterscheiden UTC-Tagesreferenzen,
+  belegte Beobachtungszeiten und den separaten FX-Quelltag.
+
 - Der Jahres-PDF-Export hält die Datenbanksperre beim Rendern und Aufteilen
   nicht mehr. Ändert sich der Berechnungsstand währenddessen, fordert der
   Export eine neue Vorschau an.

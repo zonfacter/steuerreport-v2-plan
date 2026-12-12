@@ -2,8 +2,17 @@
 
 ## Installation starten
 
+Auf dem Linux-Host des lokalen Docker-Daemons zuerst den Datenpfad bestätigen
+und ein Platzbudget für Download und entpackte Layer in Bytes setzen. Danach
+kann der Pull von der Vorprüfung abhängig gemacht werden.
+[Speicherdiagnose](STORAGE_DIAGNOSE.md)
+
 ```sh
-docker compose -f compose.ghcr.yml pull
+: "${DOCKER_DATA_ROOT:?Lokalen Docker-Datenpfad setzen}" &&
+: "${PULL_BUDGET_BYTES:?Platzbudget in Bytes setzen}" &&
+python3 scripts/storage_inventory_v2.py --docker-data-path "$DOCKER_DATA_ROOT" \
+  --min-docker-free-bytes "$PULL_BUDGET_BYTES" &&
+docker compose -f compose.ghcr.yml pull &&
 docker compose -f compose.ghcr.yml up -d
 ```
 

@@ -111,6 +111,53 @@ def test_direct_coingecko_eur_preserves_decimal_precision_and_needs_no_fx(setup)
     assert preview["rows"][0]["fx_date"] is None
 
 
+def test_stablecoin_depeg_and_missing_day_are_not_replaced_in_year_preview(setup):
+    from steuerreport_v2.contracts.tax_filing_snapshots import TaxFilingSnapshotCaptureRequest
+    from steuerreport_v2.domain.tax_filing_snapshots import TaxFilingSnapshotService
+    from test_tax_filing_snapshots import _package
+
+    store, service, _, monkeypatch, limiter = setup
+    store.add_canonical_events([
+        CanonicalEventCreate(source="synthetic", source_ref=f"usdc-{day}", asset="USDC",
+                             quantity=Decimal("1"), event_time=datetime(2024, 6, day, 12, tzinfo=timezone.utc),
+                             event_type="reward")
+        for day in (2, 3)
+    ])
+    monkeypatch.setattr(HistoricalPriceService, "mappings", lambda self: {
+        "USDC": {"asset": "USDC", "coingecko_id": "usd-coin", "defillama_id": None},
+    })
+    snapshots = TaxFilingSnapshotService(store)
+    package = _package(2024)
+    saved = snapshots.capture_package(year=2024, package_bytes=package,
+        request=TaxFilingSnapshotCaptureRequest(state="reference"), source_kind="test").snapshot
+    before_snapshot = snapshots.get(saved.snapshot_id)
+
+    def handle(request):
+        assert request.url.host == "api.coingecko.com"
+        assert request.url.path == "/api/v3/coins/usd-coin/history"
+        price = {"eur": "0.79", "usd": "0.85"} if request.url.params["date"] == "2024-06-02" else {}
+        return httpx.Response(200, json={"id": "usd-coin", "market_data": {"current_price": price}})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(module, "managed_client", lambda **kwargs: managed_client(
+        transport=transport, limiter=limiter, clock=limiter._clock, monotonic=limiter._monotonic, **kwargs,
+    ))
+    request, preview = fetched(service, year=2024, scope="all_observed", provider="coingecko", assets=["USDC"], max_requests=2)
+
+    depeg, missing = preview["rows"]
+    assert (depeg["price_date"], depeg["status"], Decimal(depeg["price_eur"])) == ("2024-06-02", "fetched", Decimal("0.79"))
+    assert (missing["price_date"], missing["status"], missing["price_eur"]) == ("2024-06-03", "open", None)
+    year, = preview["year_summary"]
+    assert (year["already_covered_count"], year["preview_fetched_count"], year["open_count"]) == (0, 1, 1)
+    assert not store.list_price_points()
+    service.apply(request.request_id, HistoricalPriceApply(preview_sha256=preview["preview_sha256"],
+        actor="Synthetische Prüfung", confirm_prices=True, confirm_recalculation=True))
+    [stored] = store.list_price_points()
+    assert stored.asset == "USDC" and stored.price_eur == Decimal("0.79")
+    assert snapshots.get(saved.snapshot_id) == before_snapshot
+    assert snapshots.read_package(saved.snapshot_id) == package
+
+
 def test_coingecko_provider_responses_keep_legacy_candidate_separate_from_bound_preview(setup, capsys):
     store, service, _, monkeypatch, limiter = setup
     script = Path(__file__).resolve().parents[2] / "scripts/backfill_coingecko_prices_v2.py"

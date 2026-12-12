@@ -12,6 +12,7 @@ from steuerreport_v2.contracts.events import CanonicalEvent, CanonicalEventCreat
 from steuerreport_v2.contracts.review import ReviewIssue
 from steuerreport_v2.domain.price_lookup import FIAT_EUR_ASSETS
 from steuerreport_v2.domain.tax_time import reporting_tax_year
+from steuerreport_v2.importers.bitget_products import bitget_margin_financial_row
 from steuerreport_v2.importers.source_profiles import normalize_column_name
 
 
@@ -58,8 +59,8 @@ def is_bitget_spot_financial(row: Mapping[str, object]) -> bool:
     )
 
 
-def bitget_financial_side(row: Mapping[str, object]) -> int | None:
-    if is_bitget_spot_financial(row):
+def bitget_financial_side(row: Mapping[str, object], *, isolated_margin: bool = False) -> int | None:
+    if is_bitget_spot_financial(row) or (isolated_margin and bitget_margin_financial_row(row)):
         return _BROWSER_LEG_DIRECTIONS.get(_text(row, "type").lower())
     if not {"coin", "asset", "currency"}.intersection(row) or not {"amount", "quantity"}.intersection(row):
         return None
@@ -177,7 +178,7 @@ def normalize_bitget_financial_trades(
         if product_scope == "spot" and is_bitget_spot_financial(row):
             spot_cash[raw_id] = row
             continue
-        side = bitget_financial_side(row)
+        side = bitget_financial_side(row, isolated_margin=product_scope == "isolated_margin")
         order, conflict = _reference(row, _ORDER_COLUMNS)
         fill, fill_conflict = _reference(row, _FILL_COLUMNS)
         if side is None:
@@ -329,6 +330,8 @@ def review_bitget_trade_evidence(
     for event in events:
         if event.source.lower() != "bitget" or not (row := rows_by_event.get(event.event_id)):
             continue
+        account = event.account or ""
+        isolated_margin = account.startswith("connection:") and ":bitget:isolated_margin:" in account
         if _review_migrated_margin_fee(event, row):
             result.append(ReviewIssue(
                 code="bitget_cross_margin_fee_tax_treatment_unresolved", severity="high",
@@ -351,7 +354,7 @@ def review_bitget_trade_evidence(
                 continue
             code = "bitget_execution_evidence_unresolved"
             message = "Bitget-Ausführungsbeleg hat kein eindeutiges und widerspruchsfreies Finanzbuchungspaar. Mengen, Referenzen und Gebühren prüfen."
-        elif bitget_financial_side(row) is not None and event.quantity != 0 and (
+        elif bitget_financial_side(row, isolated_margin=isolated_margin) is not None and event.quantity != 0 and (
             event.event_type == "trade" and (not event.quote_asset or not event.quote_quantity)
             or event.event_type == "unknown" and _is_scoped(event)
         ):

@@ -37,13 +37,10 @@ eigenen privaten Paketbereitstellung ein GitHub Personal Access Token (classic) 
 `read:packages` verwenden. Token nur lokal beim Docker-Login eingeben,
 nicht in Dateien dieses Repositorys oder in Chats hinterlegen.
 
-Der Pull-Befehl setzt voraus, dass rc48 zuvor durch den separaten Releaseworkflow
-gebaut und veroeffentlicht wurde.
-
-```bash
-docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc48
-docker compose -f compose.ghcr.yml up -d
-```
+Der Pull setzt voraus, dass rc48 durch den separaten Releaseworkflow gebaut
+und veröffentlicht wurde. Die Inbetriebnahme beschreibt den Download mit
+Speichervorprüfung für `docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc48`.
+[Inbetriebnahme](docs/INBETRIEBNAHME.md#installation-starten)
 
 Die GHCR-Compose-Datei baut nicht selbst. Mit
 `docker compose -f compose.ghcr.yml pull` wird die konfigurierte Version

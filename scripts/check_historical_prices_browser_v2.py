@@ -423,6 +423,8 @@ def main():
             saved_id = page.evaluate("sessionStorage.getItem('steuerreport:historical-price-request')")
             assert saved_id == final["id"] and re.fullmatch(r"[a-f0-9-]{36}", saved_id)
             table = region.get_by_role("table", name="Historische EUR-Preisbedarfe und Belege", exact=True)
+            expect(table.get_by_text("Zeitpunkt laut Beleg", exact=False).first).to_be_visible()
+            expect(table.get_by_text("USD/EUR-Quelltag", exact=False).first).to_be_visible()
             first_identity = table.locator("tbody tr").first.locator("td").first
             expect(first_identity).to_contain_text("coingecko:solana")
             expect(first_identity).not_to_contain_text("solana:" + wsol_mint)
