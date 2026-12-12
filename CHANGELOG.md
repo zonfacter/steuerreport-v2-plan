@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Der Jahres-PDF-Export hält die Datenbanksperre beim Rendern und Aufteilen
+  nicht mehr. Ändert sich der Berechnungsstand währenddessen, fordert der
+  Export eine neue Vorschau an.
+- Der Docker-Restore berücksichtigt bei der Platzprüfung auch die Blöcke
+  für neue Unterverzeichnisse.
+- Widersprüchliche Netzwerkangaben im Original blockieren die Kurszuordnung
+  für Handels-, Gegen- und Gebühren-Token.
+
 ## 0.2.0rc48 - 2026-12-12 (Releasekandidat)
 
 - Bitget-Dateiimporte weisen mehrdeutige Spaltenüberschriften vor der

@@ -963,7 +963,7 @@ def _require_backup_destination_capacity(parent: Path, archive_bound: int, manif
 
 def _require_restore_volume_capacity(roots: dict[str, Path], records: list[dict]) -> None:
     budgets = {prefix: _storage_budget(root, "restore_volume") for prefix, root in roots.items()}
-    files_by_device: dict[int, tuple[int, int]] = defaultdict(lambda: (0, 0))
+    required_by_device: dict[int, tuple[int, int]] = defaultdict(lambda: (0, 0))
     directories: dict[str, set[PurePosixPath]] = defaultdict(set)
     for row in records:
         path = PurePosixPath(row["path"])
@@ -974,24 +974,25 @@ def _require_restore_volume_capacity(roots: dict[str, Path], records: list[dict]
         directories[prefix].update(parent for parent in relative.parents if parent.parts)
         if row["type"] == "file":
             device, block_size, _, _ = budgets[prefix]
-            size, count = files_by_device[device]
-            files_by_device[device] = (size + _allocated_bytes(row["size"], block_size), count + 1)
+            size, count = required_by_device[device]
+            required_by_device[device] = (size + _allocated_bytes(row["size"], block_size), count + 1)
         else:
             directories[prefix].add(relative)
 
     free_by_device: dict[int, tuple[int, int | None]] = {}
-    directory_count: dict[int, int] = defaultdict(int)
-    for prefix, (device, _, free, inodes) in budgets.items():
+    for prefix, (device, block_size, free, inodes) in budgets.items():
         if device in free_by_device:
             previous_free, previous_inodes = free_by_device[device]
             free = min(free, previous_free)
             reported = [item for item in (inodes, previous_inodes) if item is not None]
             inodes = min(reported) if reported else None
         free_by_device[device] = (free, inodes)
-        directory_count[device] += len(directories[prefix])
+        directory_count = len(directories[prefix])
+        size, count = required_by_device[device]
+        required_by_device[device] = (size + directory_count * block_size, count + directory_count)
     for device, (free, inodes) in free_by_device.items():
-        size, count = files_by_device[device]
-        _require_storage("restore_volume", size, free, count + directory_count[device], inodes)
+        size, count = required_by_device[device]
+        _require_storage("restore_volume", size, free, count, inodes)
 
 
 def _stage_backup_archive(archive: Path, manifest: dict, destination: Path, max_archive_bytes: int) -> Path:

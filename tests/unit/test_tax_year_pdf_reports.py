@@ -1,9 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 import hashlib
 import json
 import re
+from threading import Event
 
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
@@ -336,6 +338,39 @@ def test_input_change_during_render_requires_a_new_report(tmp_path, monkeypatch)
 
     assert calls == 2
     assert not (tmp_path / "tax_year_report_archive").exists()
+
+
+def test_health_and_recalculation_can_run_while_pdf_renders(tmp_path, monkeypatch):
+    import steuerreport_v2.domain.tax_year_pdf_reports as report_module
+
+    store = _store_with_two_years(tmp_path, year_2024_lines=2)
+    client = TestClient(create_app(store))
+    rendering = Event()
+    complete_render = Event()
+    original_render = report_module._render_year_report_pdf
+
+    def paused_render(**kwargs):
+        rendering.set()
+        assert complete_render.wait(timeout=30)
+        return original_render(**kwargs)
+
+    monkeypatch.setattr(report_module, "_render_year_report_pdf", paused_render)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        report = pool.submit(client.post, "/api/v1/tax-years/2024/reports/pdf")
+        try:
+            assert rendering.wait(timeout=30)
+            health = pool.submit(client.get, "/api/v1/health")
+            assert health.result(timeout=10).status_code == 200
+            previous_run = TaxService(store).latest_summary().run_id
+            TaxService(store).rebuild_fifo()
+            new_run = TaxService(store).latest_summary().run_id
+            assert new_run != previous_run
+        finally:
+            complete_render.set()
+        assert report.result(timeout=30).status_code == 409
+
+    assert not (tmp_path / "tax_year_report_archive").exists()
+    assert TaxYearPdfReportService(store).list(2024).artifacts == []
 
 
 def test_report_api_creates_lists_and_downloads_immutable_artifacts(tmp_path):

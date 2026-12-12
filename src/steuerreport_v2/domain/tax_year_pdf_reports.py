@@ -129,110 +129,112 @@ class TaxYearPdfReportService:
                 tax_free_private_disposals_eur=filing_summary.tax_free_private_disposals_eur if has_fifo_run else None,
                 tax_free_lines_count=filing_summary.tax_free_lines_count if has_fifo_run else None,
             )
-            created_at = datetime.now(timezone.utc)
-            artifact_id = str(uuid4())
-            pdf_bytes = _render_year_report_pdf(
-                year=year,
-                artifact_id=artifact_id,
-                calculation_run_id=calculation_run_id,
-                input_binding_sha256=binding_before[0],
-                created_at=created_at,
-                filing_summary=filing_summary,
-                summary=summary,
-                year_detail=year_detail,
-                income_report=income_report,
-                tax_lines=tax_lines,
-                acquisition_event_by_lot=acquisition_event_by_lot,
-                derivative_lines=derivative_lines,
-                technical_status=technical_status,
+
+        created_at = datetime.now(timezone.utc)
+        artifact_id = str(uuid4())
+        pdf_bytes = _render_year_report_pdf(
+            year=year,
+            artifact_id=artifact_id,
+            calculation_run_id=calculation_run_id,
+            input_binding_sha256=binding_before[0],
+            created_at=created_at,
+            filing_summary=filing_summary,
+            summary=summary,
+            year_detail=year_detail,
+            income_report=income_report,
+            tax_lines=tax_lines,
+            acquisition_event_by_lot=acquisition_event_by_lot,
+            derivative_lines=derivative_lines,
+            technical_status=technical_status,
+        )
+        pdf_parts = split_pdf_by_page_count(pdf_bytes)
+
+        file_models: list[TaxYearPdfReportFile] = []
+        file_payloads: list[tuple[str, bytes]] = []
+        for index, (part_bytes, page_count) in enumerate(pdf_parts, start=1):
+            filename = f"steuerreport-jahresbericht-{year}-{artifact_id[:8]}-{index:03d}.pdf"
+            file_models.append(
+                TaxYearPdfReportFile(
+                    file_index=index,
+                    filename=filename,
+                    page_count=page_count,
+                    size_bytes=len(part_bytes),
+                    sha256=hashlib.sha256(part_bytes).hexdigest(),
+                    download_endpoint=(
+                        f"/api/v1/tax-years/{year}/reports/pdf/"
+                        f"{artifact_id}/files/{index}"
+                    ),
+                )
             )
-            pdf_parts = split_pdf_by_page_count(pdf_bytes)
-            binding_after = current_filing_binding(self.store)
-            if binding_after != binding_before:
+            file_payloads.append((filename, part_bytes))
+
+        derivative_run = derivative_summary.run_id if derivative_summary else None
+        manifest_payload = {
+            "manifest_schema": REPORT_SCHEMA,
+            "artifact_id": artifact_id,
+            "year": year,
+            "created_at": created_at.isoformat(),
+            "report_status": "preview",
+            "final_filing_allowed": False,
+            "calculation_run_id": calculation_run_id,
+            "derivative_run_id": derivative_run,
+            "fifo_method": tax_run.fifo_method if tax_run is not None else None,
+            "input_binding_sha256": binding_before[0],
+            "filing_summary_status": filing_summary.status_label if has_fifo_run else "Berechnung ausstehend",
+            "filing_summary_export_ready": has_fifo_run and filing_summary.export_ready,
+            "summary": summary.model_dump(mode="json"),
+            "technical_status": technical_status.model_dump(mode="json"),
+            "tax_line_count": len(tax_lines),
+            "reward_asset_row_count": len(income_report.assets),
+            "reward_missing_value_count": income_report.missing_value_count,
+            "derivative_line_count": len(derivative_lines),
+            "derivative_missing_price_count": derivative_missing_price_count,
+            "unmatched_disposals": year_detail.unmatched_disposals if has_fifo_run else None,
+            "missing_price_groups": year_detail.missing_price_groups,
+            "sections": [
+                "filing_summary",
+                "tax_lines",
+                "reward_income_asset_breakdown",
+                "derivative_event_read_model",
+                "filing_checklist_and_review_decisions",
+                "technical_status_appendix",
+            ],
+            "source_read_models": [
+                "TaxYearService.filing_summary(year)",
+                "TaxYearService.detail(year)",
+                "TaxYearService.income_report(year).assets",
+                "TaxService.list_tax_lines() filtered with reporting_tax_year",
+                "TaxService.list_tax_lots() for acquisition-event provenance",
+                "DerivativesManager.list_lines() filtered with reporting_tax_year",
+                "ExportService.readiness(PriceCoverageService.report())",
+            ],
+            "methodology": (
+                f"{REPORT_RENDERER_VERSION}; Darstellung bestehender Read-Models, "
+                "keine eigenstaendige Steuerberechnung. "
+                + filing_summary.methodology
+            ),
+            "files": [item.model_dump(mode="json") for item in file_models],
+        }
+        manifest_payload["manifest_sha256"] = "0" * 64
+        manifest = TaxYearPdfReportManifest.model_validate(manifest_payload)
+        manifest_sha256 = _manifest_sha256(
+            manifest.model_dump(mode="json", exclude={"manifest_sha256"})
+        )
+        manifest = manifest.model_copy(
+            update={"manifest_sha256": manifest_sha256}
+        )
+        manifest_bytes = json.dumps(
+            manifest.model_dump(mode="json"),
+            ensure_ascii=False,
+            sort_keys=True,
+            indent=2,
+        ).encode("utf-8")
+
+        with self.store.exclusive_access():
+            if current_filing_binding(self.store) != binding_before:
                 raise TaxYearPdfReportError(
                     "filing_inputs_changed_create_a_new_report"
                 )
-
-            file_models: list[TaxYearPdfReportFile] = []
-            file_payloads: list[tuple[str, bytes]] = []
-            for index, (part_bytes, page_count) in enumerate(pdf_parts, start=1):
-                filename = f"steuerreport-jahresbericht-{year}-{artifact_id[:8]}-{index:03d}.pdf"
-                file_models.append(
-                    TaxYearPdfReportFile(
-                        file_index=index,
-                        filename=filename,
-                        page_count=page_count,
-                        size_bytes=len(part_bytes),
-                        sha256=hashlib.sha256(part_bytes).hexdigest(),
-                        download_endpoint=(
-                            f"/api/v1/tax-years/{year}/reports/pdf/"
-                            f"{artifact_id}/files/{index}"
-                        ),
-                    )
-                )
-                file_payloads.append((filename, part_bytes))
-
-            derivative_run = derivative_summary.run_id if derivative_summary else None
-            manifest_payload = {
-                "manifest_schema": REPORT_SCHEMA,
-                "artifact_id": artifact_id,
-                "year": year,
-                "created_at": created_at.isoformat(),
-                "report_status": "preview",
-                "final_filing_allowed": False,
-                "calculation_run_id": calculation_run_id,
-                "derivative_run_id": derivative_run,
-                "fifo_method": tax_run.fifo_method if tax_run is not None else None,
-                "input_binding_sha256": binding_before[0],
-                "filing_summary_status": filing_summary.status_label if has_fifo_run else "Berechnung ausstehend",
-                "filing_summary_export_ready": has_fifo_run and filing_summary.export_ready,
-                "summary": summary.model_dump(mode="json"),
-                "technical_status": technical_status.model_dump(mode="json"),
-                "tax_line_count": len(tax_lines),
-                "reward_asset_row_count": len(income_report.assets),
-                "reward_missing_value_count": income_report.missing_value_count,
-                "derivative_line_count": len(derivative_lines),
-                "derivative_missing_price_count": derivative_missing_price_count,
-                "unmatched_disposals": year_detail.unmatched_disposals if has_fifo_run else None,
-                "missing_price_groups": year_detail.missing_price_groups,
-                "sections": [
-                    "filing_summary",
-                    "tax_lines",
-                    "reward_income_asset_breakdown",
-                    "derivative_event_read_model",
-                    "filing_checklist_and_review_decisions",
-                    "technical_status_appendix",
-                ],
-                "source_read_models": [
-                    "TaxYearService.filing_summary(year)",
-                    "TaxYearService.detail(year)",
-                    "TaxYearService.income_report(year).assets",
-                    "TaxService.list_tax_lines() filtered with reporting_tax_year",
-                    "TaxService.list_tax_lots() for acquisition-event provenance",
-                    "DerivativesManager.list_lines() filtered with reporting_tax_year",
-                    "ExportService.readiness(PriceCoverageService.report())",
-                ],
-                "methodology": (
-                    f"{REPORT_RENDERER_VERSION}; Darstellung bestehender Read-Models, "
-                    "keine eigenstaendige Steuerberechnung. "
-                    + filing_summary.methodology
-                ),
-                "files": [item.model_dump(mode="json") for item in file_models],
-            }
-            manifest_payload["manifest_sha256"] = "0" * 64
-            manifest = TaxYearPdfReportManifest.model_validate(manifest_payload)
-            manifest_sha256 = _manifest_sha256(
-                manifest.model_dump(mode="json", exclude={"manifest_sha256"})
-            )
-            manifest = manifest.model_copy(
-                update={"manifest_sha256": manifest_sha256}
-            )
-            manifest_bytes = json.dumps(
-                manifest.model_dump(mode="json"),
-                ensure_ascii=False,
-                sort_keys=True,
-                indent=2,
-            ).encode("utf-8")
 
             archive_directory = self._archive_directory(year, artifact_id)
             self._write_archive_once(

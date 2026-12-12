@@ -64,12 +64,16 @@ def identity_from_payload(payload: dict, *, role: str, source: str,
         return None
     if not isinstance(address, str) or not address.strip():
         raise ValueError("asset_contract_invalid")
-    network = payload.get(prefix + "network") or payload.get(prefix + "chain")
-    if network is None and (mint is not None or "solana" in source.lower()):
-        network = "solana"
-    if not isinstance(network, str) or not network.strip():
+    reported_networks = [value for field in ("network", "chain")
+                         if (value := payload.get(prefix + field)) is not None and value != ""]
+    if not reported_networks and (mint is not None or "solana" in source.lower()):
+        reported_networks = ["solana"]
+    if not reported_networks or any(not isinstance(value, str) or not value.strip() for value in reported_networks):
         raise ValueError("asset_network_missing")
-    network = network_name(network)
+    networks = {network_name(value) for value in reported_networks}
+    if len(networks) != 1:
+        raise ValueError("asset_identity_conflict")
+    network, = networks
     contracts = {
         _normalize_contract(value, network)
         for value in (mint, contract_address, token_address)

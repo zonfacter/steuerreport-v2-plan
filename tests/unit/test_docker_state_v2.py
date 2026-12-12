@@ -245,11 +245,30 @@ def test_restore_capacity_combines_volumes_on_one_filesystem(tmp_path: Path, mon
     with pytest.raises(ops.OpsError, match="restore_volume_storage_insufficient"):
         ops._require_restore_volume_capacity(roots, records)
 
-    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 16384, 3))
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 24576, 3))
     with pytest.raises(ops.OpsError, match="restore_volume_inodes_insufficient"):
         ops._require_restore_volume_capacity(roots, records)
 
-    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1 if path == first else 2, 4096, 8192, 2))
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1 if path == first else 2, 4096, 12288, 2))
+    ops._require_restore_volume_capacity(roots, records)
+
+
+def test_restore_capacity_counts_directory_blocks_once_and_excludes_existing_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    roots = {"mounts/m000": tmp_path}
+    records = [
+        {"path": "mounts/m000", "type": "directory", "size": 0},
+        {"path": "mounts/m000/empty", "type": "directory", "size": 0},
+        {"path": "mounts/m000/data", "type": "directory", "size": 0},
+        {"path": "mounts/m000/data/a", "type": "file", "size": 4096},
+        {"path": "mounts/m000/data/b", "type": "file", "size": 0},
+    ]
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 8192, 10))
+    with pytest.raises(ops.OpsError, match="restore_volume_storage_insufficient"):
+        ops._require_restore_volume_capacity(roots, records)
+
+    monkeypatch.setattr(ops, "_storage_budget", lambda path, phase: (1, 4096, 12288, 4))
     ops._require_restore_volume_capacity(roots, records)
 
 
