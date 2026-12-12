@@ -1907,10 +1907,12 @@ def _helper_inventory_mapped(payload: dict, *, semantic: bool) -> dict:
     state_root = runtime_paths.get("STEUERREPORT_STATE_DIR", "/state")
     config_dir = runtime_paths.get("STEUERREPORT_PRIVATE_CONFIG_DIR", posixpath.join(state_root, "configs"))
     vault_key = runtime_paths.get("STEUERREPORT_V2_SECRET_VAULT_KEY_FILE", posixpath.join(state_root, "keys/vault.key"))
-    connector_token = runtime_paths.get(
-        "STEUERREPORT_V2_CONNECTOR_SETUP_TOKEN_FILE",
-        posixpath.join(state_root, "keys/connector-setup.token"),
-    )
+    connector_token = runtime_paths.get("STEUERREPORT_V2_CONNECTOR_SETUP_TOKEN_FILE")
+    if connector_token is None:
+        # Legacy installations may never have bootstrapped the managed token.
+        default_token = posixpath.join(state_root, "keys/connector-setup.token")
+        if _helper_mount_path(mounts, default_token).exists():
+            connector_token = default_token
     required_paths = [profile, vault_key]
     if connector_token:
         required_paths.append(connector_token)

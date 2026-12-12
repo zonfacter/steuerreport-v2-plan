@@ -152,6 +152,32 @@ def test_missing_original_vault_key_blocks_instead_of_generating_one(tmp_path: P
     assert not (state / "keys" / "vault.key").exists()
 
 
+@pytest.mark.parametrize("default_token_present", [False, True])
+def test_backup_preserves_implicit_connector_bootstrap_state(tmp_path: Path, default_token_present: bool) -> None:
+    mounts, runtime_paths, state = _fixture_state(tmp_path)
+    del runtime_paths["STEUERREPORT_V2_CONNECTOR_SETUP_TOKEN_FILE"]
+    token = state / "keys/connector-setup.token"
+    if not default_token_present:
+        token.unlink()
+    payload = {"mounts": mounts, "runtime_paths": runtime_paths}
+
+    inventory = ops._helper_inventory(payload, semantic=False)
+    restored = ops._helper_inventory(payload, semantic=True)
+
+    assert inventory["complete"] is True
+    assert restored["required_private_files_present"] is True
+    assert restored["vault"]["decryptable"] is True
+    assert token.exists() is default_token_present
+    assert any(row["path"].endswith("/keys/connector-setup.token") for row in inventory["archive_members"]) is default_token_present
+
+
+def test_missing_explicit_connector_setup_token_still_blocks_backup(tmp_path: Path) -> None:
+    mounts, runtime_paths, state = _fixture_state(tmp_path)
+    (state / "keys/connector-setup.token").unlink()
+    with pytest.raises(ops.OpsError, match="required_private_file_missing"):
+        ops._helper_inventory({"mounts": mounts, "runtime_paths": runtime_paths}, semantic=False)
+
+
 def test_archive_and_restore_preserve_wal_hash_and_private_modes(tmp_path: Path) -> None:
     mounts, _, state = _fixture_state(tmp_path)
     archive_path = tmp_path / "state.tar.gz"
