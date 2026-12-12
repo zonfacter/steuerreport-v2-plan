@@ -95,6 +95,31 @@ def test_g18_contract_aliases_agree_after_evm_normalization():
     assert identity.key == ("ethereum", contract.lower())
 
 
+@pytest.mark.parametrize(("role", "prefix"), [("asset", ""), ("quote_asset", "quote_"), ("fee_asset", "fee_")])
+def test_g18_network_aliases_must_agree_in_each_role(role, prefix):
+    contract = "0x" + "aB" * 20
+    payload = {prefix + "network": "eth", prefix + "chain": " EIP155:1 ", prefix + "contract_address": contract}
+    identity = identity_from_payload(payload, role=role, source="synthetic", quantity=Decimal("1"))
+    assert identity.key == ("ethereum", contract.lower())
+
+    payload[prefix + "chain"] = "polygon"
+    with pytest.raises(ValueError, match="^asset_identity_conflict$"):
+        identity_from_payload(payload, role=role, source="synthetic", quantity=Decimal("1"))
+
+
+def test_g18_conflicting_network_in_one_original_prevents_price_coverage(tmp_path):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    contract = "0x" + "a" * 40
+    event(store, "conflicting", "SAME", "1", {"network": "eth", "chain": "polygon", "contract_address": contract}, kind="reward")
+    store.add_price_point(PricePointCreate(asset="SAME", price_eur=Decimal("10"),
+        priced_at=datetime(2025, 1, 2, 0, tzinfo=timezone.utc), source="synthetic:legacy"))
+
+    row, = HistoricalPriceService(store).plan(HistoricalPriceQuery(scope="all_observed"))["rows"]
+    assert (row["status"], row["reason"], row["price_eur"]) == ("blocked", "asset_identity_conflict", None)
+    assert "covered_price_id" not in row
+    assert any(issue.code == "asset_identity_conflict" for issue in ReviewService(store).gate().issues)
+
+
 def test_g18_conflicting_aliases_block_price_plan_despite_clean_raw_object(tmp_path):
     store = DuckDbStore(tmp_path / "identity.duckdb")
     mint = "A" * 40
