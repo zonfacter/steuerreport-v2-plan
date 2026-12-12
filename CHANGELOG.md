@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docker-Sicherungen erfassen auch bestehende Installationen mit Vault und ohne
+  eingerichteten Connector-Setup-Token. Eine ausdrücklich konfigurierte Tokendatei
+  muss vorhanden sein.
+
 - Belegte Binance-Auszahlungen können mit vorhandenen Bitget-Gutschriften aus
   Altimporten verbunden werden. Der Abgleich bindet die Originalzeilen,
   TXID, Netzwerk, Empfänger, Menge, Gebühr und die Auszahlungszeit. Die

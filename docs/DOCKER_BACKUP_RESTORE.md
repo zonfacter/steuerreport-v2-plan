@@ -48,6 +48,11 @@ und Restore-Pruefung uebernehmen sie unveraendert. Backups im Format 1 ohne
 eine abweichende Freigabeliste bleiben lesbar. Ein altes Werkzeug verweigert
 Format 2, damit es die Zugriffseinstellung nicht still uebergeht.
 
+Bei bestehenden Installationen kann der automatisch verwaltete Connector-Setup-Token
+fehlen, wenn die lokale Ersteinrichtung dafür nie aktiviert wurde. Backup und Restore
+erhalten diesen Zustand. Eine ausdrücklich konfigurierte Tokendatei muss vorhanden
+sein. Privatprofil und Vault-Schlüssel sind für die Sicherung weiterhin erforderlich.
+
 ## Backup im gestoppten Zustand
 
 1. Wartungsfenster ankundigen und Schreibzugriffe an der Anwendung sowie an
