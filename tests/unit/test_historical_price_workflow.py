@@ -334,6 +334,60 @@ def test_minimum_budget_keeps_every_row_pending_and_continuation_reuses_fx(workf
     assert not workflow.store.list_price_points()
 
 
+def test_year_coverage_keeps_bound_plan_and_legacy_preview_compatible(workflow):
+    seed(workflow, 4)
+    workflow.mappings.pop("TOKEN003")
+    workflow.missing.add("coingecko:workflow-token002")
+    workflow.store.add_price_point(PricePointCreate(
+        asset="TOKEN000", price_eur=Decimal("92"), priced_at=AT - timedelta(hours=2), source="synthetic:stored",
+    ))
+    query, displayed = plan(workflow, max_requests=1)
+    bound = workflow.service._full_plan(HistoricalPriceQuery.model_validate(query))
+    [original_year] = bound["year_summary"]
+    assert displayed["plan_sha256"] == bound["plan_sha256"] == module.digest({
+        key: value for key, value in bound.items() if key != "plan_sha256"
+    })
+    assert "already_covered_count" not in original_year and "preview_fetched_count" not in original_year
+    assert displayed["year_summary"] == [{**original_year, "already_covered_count": 1, "preview_fetched_count": 0}]
+
+    _, first = fetch(workflow, max_requests=1)
+    [first_year] = first["year_summary"]
+    assert (first_year["already_covered_count"], first_year["preview_fetched_count"], first_year["fetchable_count"]) == (1, 0, 2)
+    directory = workflow.service._directory(first["id"])
+    plan_path = directory / "plan.json"
+    signed_plan_bytes = plan_path.read_bytes()
+    assert json.loads(signed_plan_bytes) == bound
+
+    preview_path = directory / "preview.json"
+    legacy = json.loads(preview_path.read_bytes())
+    del legacy["year_summary"][0]["already_covered_count"], legacy["year_summary"][0]["preview_fetched_count"]
+    legacy.pop("preview_sha256")
+    legacy["preview_sha256"] = module.digest(legacy)
+    legacy_bytes = module.canonical_json(legacy).encode()
+    preview_path.chmod(0o600)
+    preview_path.write_bytes(legacy_bytes)
+    archived = data(workflow.client.get(BASE + f"/previews/{first['id']}"))
+    assert archived["year_summary"] == legacy["year_summary"]
+
+    _, continued = follow(workflow, archived)
+    [year] = continued["year_summary"]
+    assert (year["already_covered_count"], year["preview_fetched_count"], year["covered_count"]) == (1, 1, 2)
+    assert (year["fetchable_count"], year["blocked_count"], year["open_count"], year["requirements_count"]) == (0, 1, 1, 2)
+    assert {row["status"] for row in continued["rows"]} == {"covered", "fetched", "open", "blocked"}
+    assert preview_path.read_bytes() == legacy_bytes and plan_path.read_bytes() == signed_plan_bytes
+    assert [point.asset for point in workflow.store.list_price_points()] == ["TOKEN000"]
+
+
+def test_standard_tax_preview_keeps_unprocessed_year_requirements_visible(workflow):
+    seed(workflow, 3, kind="reward")
+    _, preview = fetch(workflow, scope="tax_required", max_requests=2)
+    assert preview["prices_count"] == 1 and len(preview["rows"]) == 1
+    [year] = preview["year_summary"]
+    assert (year["already_covered_count"], year["preview_fetched_count"], year["covered_count"]) == (0, 1, 1)
+    assert (year["inventory_count"], year["requirements_count"], year["fetchable_count"]) == (3, 2, 2)
+    assert not workflow.store.list_price_points()
+
+
 @pytest.mark.parametrize("confirmation", [None, False, 0, 1, "true"])
 def test_continue_requires_literal_external_confirmation(workflow, confirmation):
     seed(workflow, 2)
@@ -1144,6 +1198,8 @@ def test_manual_usd_price_uses_bound_fx_evidence_and_existing_fx_policy(
     revision = workflow.service._revision()
     preview = data(workflow.client.post(BASE + "/manual-previews", json=request))
     assert preview["status"] == "ready" and preview["prices_count"] == 1
+    [year] = preview["year_summary"]
+    assert (year["already_covered_count"], year["preview_fetched_count"], year["covered_count"]) == (0, 1, 1)
     assert Decimal(preview["prices"][0]["price_eur"]) == Decimal(expected)
     selected = preview["manual_submission"]["fx"]["selected_reference"]
     assert selected["base"] == base and selected["quote"] == quote
@@ -1223,6 +1279,8 @@ def test_manual_fx_gap_is_saved_as_blocked_without_a_financial_write_or_provider
     preview = data(workflow.client.post(BASE + "/manual-previews", json=request))
     assert preview["manual"] is True
     assert preview["status"] == "blocked" and preview["block_reason"] == expected_reason
+    [year] = preview["year_summary"]
+    assert (year["already_covered_count"], year["preview_fetched_count"], year["blocked_count"]) == (0, 0, 1)
     assert preview["prices_count"] == 0 and preview["rows"][0]["status"] == "blocked"
     assert preview["rows"][0]["price_eur"] is None
     assert preview["manual_submission"]["fx_block_reason"] == expected_reason

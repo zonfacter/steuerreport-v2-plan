@@ -9,6 +9,8 @@
   für neue Unterverzeichnisse.
 - Widersprüchliche Netzwerkangaben im Original blockieren die Kurszuordnung
   für Handels-, Gegen- und Gebühren-Token.
+- Die Jahresübersicht unterscheidet bereits abgedeckte Kurse von Kursen,
+  die zuerst in der Vorschau belegt wurden.
 
 ## 0.2.0rc48 - 2026-12-12 (Releasekandidat)
 
