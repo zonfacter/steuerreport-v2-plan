@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Kursvorschau und Review erkennen gemeinsam verwendete CoinGecko-IDs für
+  unterschiedliche Netzwerk-/Contract-Identitäten auch über Jahresfilter
+  hinweg. Abrufe über den exakt belegten Contract bleiben möglich.
+
 - Erfolgreiche synthetische Testläufe können ihre erfassten DuckDB- und
   Prepared-Dateien gezielt entfernen. CI erhält die Dateien fehlgeschlagener
   Tests einschließlich Teardown. JUnit und Auditbelege bleiben erhalten.
