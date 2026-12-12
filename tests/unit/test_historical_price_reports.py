@@ -74,6 +74,36 @@ def test_decimal_and_date_values_do_not_lose_precision(preview):
     assert csv_rows(unpack(preview), 2024)[0]["price_eur"] == result["price_eur"]
 
 
+def test_report_distinguishes_daily_anchor_from_a_documented_observation(preview):
+    base = preview["rows"][0]
+    day = "2024-06-02"
+    midnight = day + "T00:00:00+00:00"
+    observation = day + "T11:59:59+00:00"
+    preview["rows"] = [
+        {**base, "asset": "DAILY", "source": "historical:v2:coingecko:daily:day:" + day,
+         "priced_at": midnight, "fx_date": None, "valuation_origin": {"price_observed_at": None}},
+        {**base, "asset": "OBSERVED", "source": "historical:v2:defillama:coingecko:observed:day:" + day,
+         "valuation_origin": {"price_observed_at": observation}},
+        {**base, "asset": "STORED", "source": "import:legacy"},
+        {**base, "asset": "MISSING", "price_eur": None, "priced_at": None, "status": "open"},
+    ]
+    original = copy.deepcopy(preview)
+
+    files = unpack(preview)
+    daily, observed, stored, missing = csv_rows(files, 2024)
+    assert daily["price_time_kind"] == "utc_daily_reference"
+    assert daily["priced_at"] == midnight and daily["price_observed_at"] == ""
+    assert observed["price_time_kind"] == "documented_observation"
+    assert observed["price_observed_at"] == observation and observed["fx_date"] == "2024-05-31"
+    assert stored["price_time_kind"] == "stored_reference" and stored["price_observed_at"] == ""
+    assert missing["price_time_kind"] == missing["price_observed_at"] == ""
+    report = json.loads(files["report.json"])
+    assert report["preview"] == original == preview
+    markdown = files["report.md"].decode()
+    assert "utc_daily_reference" in markdown and "documented_observation" in markdown
+    assert "FX-Quelltag" in markdown
+
+
 def test_markdown_contains_complete_tables_summaries_and_escaped_cells(preview):
     sha = hashlib.sha256(b"original").hexdigest()
     preview["evidence"] = [{"sha256": sha}]

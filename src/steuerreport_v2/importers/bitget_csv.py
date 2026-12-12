@@ -43,6 +43,11 @@ def validate_extra_values(values: list[str | None], row_number: int) -> None:
         )
 
 
+def validate_missing_columns(columns: Iterable[str | None], row_number: int) -> None:
+    if any(column and column.strip() for column in columns):
+        raise BitgetCsvStructureError(f"In Bitget CSV-Zeile {row_number} fehlen Werte für benannte Spalten.")
+
+
 class BitgetCsvDictReader(csv.DictReader):
     def __next__(self) -> dict[str | None, str | list[str] | None]:
         row = super().__next__()
@@ -50,6 +55,7 @@ class BitgetCsvDictReader(csv.DictReader):
         if extra_values is not None:
             values = extra_values if isinstance(extra_values, list) else [extra_values]
             validate_extra_values(values, self.reader.line_num)
+        validate_missing_columns((column for column, value in row.items() if value is None), self.reader.line_num)
         return row
 
 

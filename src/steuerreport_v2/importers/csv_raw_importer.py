@@ -249,11 +249,9 @@ class CsvRawImporter:
         sample_rows: list[dict[str, str | None]] = []
         product_error = bitget_filename_scope_error(filename, import_context) if source == "bitget" else None
         blocking_reasons = [product_error] if product_error else []
-        if (
-            source == "bitget" and not product_error and not bitget_scoped_account(connection_id, import_context)
-            and self._bitget_browser_source_needs_account({column: "" for column in columns})
-        ):
-            blocking_reasons.append("Bitget-Webexport benötigt ein ausgewähltes Konto und den passenden Produktbereich.")
+        if (source == "bitget" and not product_error
+                and (scope_error := self._bitget_preview_scope_error(columns, connection_id, import_context))):
+            blocking_reasons.append(scope_error)
         validate_row = None if product_error else self._bitget_row_validator(source, import_context)
         scoped_rows: list[dict[str, str | None]] = []
         binance_rows: list[tuple[int, dict[str, str | None]]] = []
@@ -341,8 +339,17 @@ class CsvRawImporter:
         normalized = normalized_bitget_row(row)
         return (
             is_bitget_order_detail(normalized) or is_bitget_order_history(normalized)
-            or is_bitget_spot_financial(normalized)
+            or is_bitget_spot_financial(normalized) or bitget_margin_financial_row(normalized)
         )
+
+    @classmethod
+    def _bitget_preview_scope_error(
+        cls, columns: list[str], connection_id: str | None, import_context: dict[str, str],
+    ) -> str | None:
+        if (bitget_scoped_account(connection_id, import_context) is None
+                and cls._bitget_browser_source_needs_account(dict.fromkeys(columns, ""))):
+            return "Bitget-Webexport benötigt ein ausgewähltes Konto und den passenden Produktbereich."
+        return None
 
     def _bitget_row_validator(self, source: str, import_context: dict[str, str] | None):
         timezone_name = (import_context or {}).get("export_timezone")

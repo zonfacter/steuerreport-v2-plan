@@ -4,6 +4,9 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
+
+import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -179,3 +182,99 @@ def test_inodes_and_unverified_docker_path_are_reported(tmp_path, capsys):
     assert docker_fs["daemon_path_binding"] == "operator_supplied_unverified"
     assert docker_fs["inodes"]["status"] in {"available", "not_reported"}
     assert "Quotas" in report["scope_note"]
+
+
+@pytest.mark.parametrize(("budget", "inode_budget", "expected_code", "status"), [
+    (4096, None, 0, "passed"),
+    (4097, None, 2, "insufficient"),
+    (4096, 2, 0, "passed"),
+    (4096, 3, 2, "insufficient"),
+])
+def test_docker_capacity_preflight_uses_available_blocks_and_inodes(
+    tmp_path, capsys, monkeypatch, budget, inode_budget, expected_code, status,
+):
+    def runner(command, **kwargs):
+        assert command[:3] == ["docker", "system", "df"]
+        return _docker_result(_summary())
+
+    stats = SimpleNamespace(f_frsize=4096, f_bsize=4096, f_blocks=10, f_bfree=5, f_bavail=1,
+                            f_files=10, f_ffree=5, f_favail=2)
+    monkeypatch.setattr(storage_inventory.os, "statvfs", lambda path: stats)
+    args = ["--docker-data-path", str(tmp_path), "--min-docker-free-bytes", str(budget), "--json"]
+    if inode_budget is not None:
+        args += ["--min-docker-free-inodes", str(inode_budget)]
+    assert storage_inventory.main(args, docker_runner=runner) == expected_code
+    output = capsys.readouterr().out
+    assert str(tmp_path) not in output
+    assert json.loads(output)["capacity_gate"] == {
+        "status": status, "required_bytes": budget, "available_bytes": 4096,
+        "required_inodes": inode_budget, "available_inodes": 2,
+        "daemon_path_binding": "operator_supplied_unverified",
+    }
+
+
+def test_docker_preflight_fails_when_filesystem_unavailable(tmp_path, capsys):
+    args = ["--docker-data-path", str(tmp_path / "missing"), "--min-docker-free-bytes", "4096", "--json"]
+    assert storage_inventory.main(args, docker_runner=lambda *args, **kwargs: _docker_result(_summary())) == 2
+    assert json.loads(capsys.readouterr().out)["capacity_gate"]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("args", [
+    ["--min-docker-free-bytes", "1"],
+    ["--docker-data-path", ".", "--min-docker-free-bytes", "0"],
+    ["--docker-data-path", ".", "--min-docker-free-inodes", "1"],
+])
+def test_capacity_budget_needs_explicit_volume_and_positive_bytes(args):
+    with pytest.raises(SystemExit) as exc:
+        storage_inventory.main(args)
+    assert exc.value.code == 2
+
+
+def test_docker_dependencies_keep_stopped_container_references_separate(tmp_path, capsys):
+    running, stopped = "a" * 64, "b" * 64
+    current_image, rollback_image, unused_image = ("sha256:" + letter * 64 for letter in "cde")
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        prefix = command[1:3]
+        if prefix == ["system", "df"]:
+            return _docker_result(_summary())
+        if prefix == ["container", "ls"]:
+            return _docker_result(f"{running}\n{stopped}\n")
+        if prefix == ["image", "ls"]:
+            return _docker_result("\n".join([current_image, rollback_image, unused_image]))
+        if prefix == ["volume", "ls"]:
+            return _docker_result("private-live\nprivate-rollback\nprivate-unused\n")
+        assert prefix == ["container", "inspect"]
+        assert command[3:5] == ["--format", storage_inventory.CONTAINER_DEPENDENCY_FORMAT]
+        return _docker_result(
+            f"{running}|true|{current_image}|private-live;\n"
+            f"{stopped}|false|{rollback_image}|private-live;private-rollback;\n"
+        )
+
+    assert storage_inventory.main(["--path", str(tmp_path), "--docker-dependencies", "--json"], docker_runner=runner) == 0
+    output = capsys.readouterr().out
+    assert "private-" not in output and current_image not in output and running not in output
+    data = json.loads(output)["docker_dependencies"]
+    assert data["containers"] == {"running": 1, "stopped": 1}
+    assert data["images"] == data["local_volumes"] == {
+        "known_resources": 3, "referenced_by_running_containers": 1,
+        "referenced_only_by_stopped_containers": 1, "without_container_reference": 1,
+        "references_missing_from_listing": 0,
+    }
+    assert data["stopped_references_may_be_rollback_dependencies"] is True
+    assert data["build_cache"]["basis"] == "docker_system_df_aggregate"
+    assert len(calls) == 5
+
+
+def test_docker_dependency_query_failure_is_partial_and_redacted(tmp_path, capsys):
+    def runner(command, **kwargs):
+        if command[1:3] == ["system", "df"]:
+            return _docker_result(_summary())
+        return _docker_result(returncode=1, stderr="private-volume-or-container")
+
+    assert storage_inventory.main(["--path", str(tmp_path), "--docker-dependencies", "--json"], docker_runner=runner) == 1
+    output = capsys.readouterr().out
+    assert "private-volume-or-container" not in output
+    assert json.loads(output)["docker_dependencies"]["status"] == "unavailable"

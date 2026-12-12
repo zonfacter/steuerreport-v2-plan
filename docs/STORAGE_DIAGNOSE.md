@@ -36,6 +36,24 @@ Vor Backup, Restore, Pull oder Migration sollte der Betreiber den relevanten lok
 
 Auch der Status `complete` bedeutet nur, dass alle angefragten Messungen Antworten lieferten. Er ist keine Speicherfreigabe: Der angegebene Docker-Datenpfad wird nicht gegen die Daemon-Konfiguration verifiziert, Quotas bleiben unbekannt.
 
+## Containerreferenzen für die Rückfallplanung
+
+`--docker-dependencies --json` zählt optional Image- und Volume-Referenzen
+laufender und gestoppter Container getrennt. Referenzen gestoppter Container
+können Rückfallstände sichern. Docker-IDs, Namen und Hostpfade bleiben in der
+Ausgabe verborgen. Die Zuordnung ist eine Momentaufnahme. Die Buildcache-Zahlen
+stammen weiterhin aus dem aggregierten Docker-Inventar.
+
+## Platzbudget vor Docker-Downloads
+
+Auf dem Linux-Host des lokalen Docker-Daemons lässt sich die Diagnose mit
+`--min-docker-free-bytes` als Vorprüfung einsetzen. Das Platzbudget legt der
+Betreiber anhand des Downloads und der entpackten Layer fest. Optional prüft
+`--min-docker-free-inodes` zusätzlich eine Anzahl freier Inodes. Ein zu knappes
+oder unbekanntes Budget liefert einen Fehlerstatus, sodass ein mit `&&`
+angeschlossener Download ausbleibt. Die Messung gilt für den bestätigten
+Docker-Datenpfad zum Zeitpunkt des Aufrufs.
+
 ## Eigene synthetische Pytest-Läufe
 
 Der Testrunner legt pro Aufruf ein neues Verzeichnis mit zufälliger Kennung an.
@@ -46,11 +64,12 @@ Der Kindprozess bekommt das Fixture-Profil sowie eigene Import- und
 Konfigurationsordner. Die Umgebung enthält nur eine kleine Liste an
 System- und Python-Einstellungen. Installationsvariablen, Anbieterschlüssel
 und `PYTEST_ADDOPTS` aus der laufenden Shell werden nicht übernommen.
-Die beiden Aufrufe sind ein optionaler Einstieg für eigene Testläufe. Die
-bestehenden CI-, Referenz- und Browser-Läufe behalten ihre Startbefehle.
+Der Runner kann die protokollierten Datenbanken nach einem eigenen
+erfolgreichen Testlauf bereinigen. Die regulären Backend- und Referenztests
+verwenden dazu ihren bisherigen CI-Schalter nach bestandenem Teardown.
 
 ```sh
-python scripts/test_run_storage_v2.py run --root var/test-runs -- tests/unit/test_storage_inventory_v2.py -q
+python scripts/test_run_storage_v2.py run --root var/test-runs --prune-passed-dbs -- tests/unit/test_storage_inventory_v2.py -q
 python scripts/test_run_storage_v2.py dry-run --root var/test-runs
 ```
 
@@ -64,7 +83,9 @@ Kandidaten sind beim Abschluss protokollierte DuckDB-Testdateien sowie
 `calculation.prepared` mit DuckDB-Kopf. Seitdem geänderte oder nachträglich
 erzeugte Dateien, Verknüpfungen und Pfade für Backups, Rollback, Originale oder
 Audit bleiben außen vor. Fehlendes oder geändertes JUnit hält den ganzen Lauf
-von der Kandidatenliste fern. Die Ausgabe schätzt keine tatsächlich freigebbare
-Kapazität. Der Befehl entfernt keine Dateien, berührt keine Docker-Ressourcen
-und bereinigt keine älteren Testläufe. Tests mit fest einprogrammierten
-absoluten Pfaden können weiterhin außerhalb der Testlaufzeit schreiben.
+von der Kandidatenliste fern. Die Ausgabe nennt logische Dateigrößen.
+Bei `--prune-passed-dbs` prüft der Runner die protokollierten Dateien seines
+gerade abgeschlossenen Laufs unmittelbar vor dem Entfernen. Das Manifest
+listet entfernte Kennungen auf und erhält den JUnit-Nachweis. Fehlgeschlagene,
+unterbrochene und ältere Läufe bleiben für die Diagnose verfügbar. Tests mit
+festen absoluten Pfaden können weiterhin außerhalb der Testlaufzeit schreiben.

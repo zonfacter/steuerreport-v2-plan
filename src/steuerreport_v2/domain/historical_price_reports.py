@@ -24,10 +24,16 @@ _SHA256 = re.compile(r"[a-fA-F0-9]{64}")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _ROW_FIELDS = (
     "asset", "price_date", "first_event_at", "status", "reason", "price_eur",
-    "priced_at", "fx_date", "provider_id", "evidence_sha256", "event_count",
+    "priced_at", "price_time_kind", "price_observed_at", "fx_date", "provider_id", "evidence_sha256", "event_count",
     "event_types", "years", "event_year_counts", "source",
 )
 _WARNING = "Keine Quellen-, Token-, Review- oder Jahresfreigabe."
+_PRICE_TIME_MEANING = (
+    "utc_daily_reference bezeichnet eine UTC-Tagesreferenz mit unbelegter Uhrzeit. "
+    "documented_observation bezeichnet einen Zeitpunkt laut Beleg in price_observed_at. "
+    "stored_reference bezeichnet einen gespeicherten Referenzzeitpunkt ohne dokumentierte Beobachtungszeit. "
+    "priced_at bleibt der gespeicherte Referenzzeitpunkt. fx_date ist der FX-Quelltag."
+)
 
 
 class _Budget:
@@ -98,7 +104,7 @@ def report_json(preview: dict) -> dict:
             "preview_sha256", "plan_sha256", "created_at", "updated_at",
             "applied_at", "software_version", "methodology",
         )},
-        "price_meaning": "EUR-Tagesreferenz, kein Ausfuehrungskurs und keine Einnahmen.",
+        "price_meaning": "EUR-Preisreferenz, kein Ausfuehrungskurs und keine Einnahmen. " + _PRICE_TIME_MEANING,
         "warning": _WARNING,
         "financial_database_status": _database_status(preview),
         "applied": preview.get("applied") is True,
@@ -134,6 +140,20 @@ def _table(output, rows, fields):
     output.write("\n")
 
 
+def _report_row(row):
+    kind = observed = None
+    if row.get("price_eur") is not None:
+        source = row.get("source")
+        origin = row.get("valuation_origin")
+        if isinstance(source, str) and source.startswith("historical:v2:coingecko:"):
+            kind = "utc_daily_reference"
+        elif isinstance(origin, Mapping) and (observed := origin.get("price_observed_at")):
+            kind = "documented_observation"
+        elif row.get("priced_at"):
+            kind = "stored_reference"
+    return {**row, "price_time_kind": kind, "price_observed_at": observed}
+
+
 def _evidence_ids(preview):
     candidates = [item.get("sha256") if isinstance(item, Mapping) else None
                   for item in preview.get("evidence", [])]
@@ -156,8 +176,9 @@ def _evidence_ids(preview):
 
 def _markdown_bytes(preview, budget):
     output = _TextBuffer(budget)
-    output.write("# Historische EUR-Tagesreferenzen\n\n")
-    output.write("Preise sind Tagesreferenzen, keine Einnahmen und keine Ausfuehrungskurse.\n\n")
+    output.write("# Historische EUR-Preisreferenzen\n\n")
+    output.write("Tagesreferenzen und dokumentierte Beobachtungen sind Preisreferenzen. "
+                 "Preise sind keine Einnahmen und keine Ausfuehrungskurse.\n\n" + _PRICE_TIME_MEANING + "\n\n")
     output.write(_WARNING + "\n\n" + _database_status(preview) + "\n\n")
     output.write("## Bindungen und Abfrage\n\n")
     metadata = {key: preview.get(key) for key in (
@@ -171,9 +192,9 @@ def _markdown_bytes(preview, budget):
     _table(output, years, _fields(years, ("year", "events_count", "tokens_count", "inventory_count",
                                         "requirements_count", "covered_count", "fetchable_count",
                                         "blocked_count", "open_count")))
-    output.write("## Vollstaendige Tagesreferenztabelle\n\n")
+    output.write("## Vollstaendige Preisreferenztabelle\n\n")
     rows = preview.get("rows", [])
-    _table(output, rows, _fields(rows, _ROW_FIELDS))
+    _table(output, (_report_row(row) for row in rows), _fields(rows, _ROW_FIELDS))
     output.write("## Offene Gruende\n\n")
     reasons = Counter((row.get("status") or "unbekannt", row.get("reason") or "Grund nicht angegeben")
                       for row in rows if row.get("status") not in {"fetched", "covered"})
@@ -249,7 +270,7 @@ def _csv_bytes(rows, fields, budget):
     output = _TextBuffer(budget)
     writer = csv.DictWriter(output, fieldnames=fields, lineterminator="\r\n")
     writer.writerow({field: _csv_cell(field, field) for field in fields})
-    for row in rows:
+    for row in map(_report_row, rows):
         writer.writerow({field: _csv_cell(field, row.get(field)) for field in fields})
     return output.content()
 

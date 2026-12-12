@@ -100,37 +100,62 @@ def _artifact_reference(run: Path, relative: str) -> str:
     return hashlib.sha256(f"{run.name}/{relative}".encode()).hexdigest()[:16]
 
 
-def _fixture_databases(run: Path) -> list[dict]:
-    runtime = _location(run, RUNTIME, directory=True)
-    result = []
+def _runtime_databases(runtime: Path):
+    _stat(runtime, directory=True)
     for directory, children, files in os.walk(runtime, followlinks=False):
         root = Path(directory)
         allowed_children = []
         for child in children:
             if _is_preserved(child):
                 continue
-            nested = root / child
             try:
-                _stat(nested, directory=True)
+                _stat(root / child, directory=True)
             except (OSError, ValueError):
                 continue
             allowed_children.append(child)
         children[:] = allowed_children
         for name in files:
-            path = root / name
-            relative = path.relative_to(run).as_posix()
-            purpose = _purpose(PurePosixPath(relative))
+            relative = (root / name).relative_to(runtime).as_posix()
+            purpose = _purpose(PurePosixPath(RUNTIME, relative))
             if purpose is None:
                 continue
             try:
-                stamp = _database_stamp(_location(run, relative))
+                stamp = _database_stamp(_location(runtime, relative))
             except (OSError, ValueError):
                 continue
-            result.append({
-                "artifact": _artifact_reference(run, relative), "path": relative,
-                "purpose": purpose, "fingerprint": stamp,
-            })
+            yield relative, purpose, stamp
+
+
+def _fixture_databases(run: Path) -> list[dict]:
+    runtime = _location(run, RUNTIME, directory=True)
+    result = []
+    for relative, purpose, stamp in _runtime_databases(runtime):
+        path = f"{RUNTIME}/{relative}"
+        result.append({
+            "artifact": _artifact_reference(run, path), "path": path,
+            "purpose": purpose, "fingerprint": stamp,
+        })
     return sorted(result, key=lambda row: row["path"])
+
+
+def _remove_unchanged_database(root: Path, relative: str, expected: list[int]) -> bool:
+    try:
+        path = _location(root, relative)
+        if _database_stamp(path) != expected:
+            return False
+        path.unlink()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def prune_fixture_databases(runtime: Path) -> None:
+    """Prune disposable database files below one completed synthetic fixture."""
+    try:
+        for relative, _, stamp in _runtime_databases(runtime):
+            _remove_unchanged_database(runtime, relative, stamp)
+    except (OSError, ValueError):
+        return  # The fixture directory is already gone or was replaced.
 
 
 def _write_manifest(run: Path, manifest: dict) -> None:
@@ -192,7 +217,7 @@ def _test_environment(runtime: Path) -> dict[str, str]:
     return env
 
 
-def run_tests(root: Path, pytest_args: list[str]) -> int:
+def run_tests(root: Path, pytest_args: list[str], *, prune_passed: bool = False) -> int:
     _validate_pytest_args(pytest_args)
     root.mkdir(parents=True, exist_ok=True)
     run = root.resolve(strict=True) / f"pytest-{uuid4().hex}"
@@ -228,6 +253,15 @@ def run_tests(root: Path, pytest_args: list[str]) -> int:
     else:
         manifest["state"] = "failed"
     _write_manifest(run, manifest)
+    if code == 0 and prune_passed:
+        removed = []
+        if _read_manifest(run) == manifest and _junit_reference(run) == manifest["junit"]:
+            for entry in manifest["artifacts"]:
+                if _remove_unchanged_database(run, entry["path"], entry["fingerprint"]):
+                    removed.append(entry["artifact"])
+        manifest["removed_artifacts"] = removed
+        _write_manifest(run, manifest)
+        print(f"pruned_test_databases={len(removed)}", flush=True)
     return code if code >= 0 else 128 - code
 
 
@@ -249,7 +283,12 @@ def _inspect_run(run: Path) -> dict:
     except (OSError, ValueError):
         return row | {"status": "junit_changed_or_missing"}
 
+    removed = manifest.get("removed_artifacts", [])
+    if not isinstance(removed, list) or not all(isinstance(item, str) for item in removed):
+        return row | {"status": "unverified_run"}
+    removed = set(removed)
     visited = set()
+    pruned = []
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(relative := entry.get("path"), str):
             return row | {"status": "unverified_run", "candidates": []}
@@ -261,12 +300,19 @@ def _inspect_run(run: Path) -> dict:
         visited.add(relative)
         try:
             stamp = _database_stamp(_location(run, relative))
+        except FileNotFoundError:
+            if reference in removed:
+                pruned.append(reference)
+                continue
+            stamp = None
         except (OSError, ValueError):
             stamp = None
         if stamp is None or stamp != entry.get("fingerprint"):
             row["retained"].append({"artifact": reference, "reason": "changed_or_unavailable"})
             continue
         row["candidates"].append({"artifact": reference, "purpose": purpose, "bytes": stamp[2]})
+    if pruned:
+        row["pruned_artifacts"] = pruned
     return row | {"status": "passed_with_preserved_junit"}
 
 
@@ -298,12 +344,13 @@ def main(argv: list[str] | None = None) -> int:
     inspect = action.add_parser("dry-run", help="Zeigt belegte Kandidaten rein lesend an.")
     for subcommand in (run, inspect):
         subcommand.add_argument("--root", type=Path, required=True)
+    run.add_argument("--prune-passed-dbs", action="store_true", help="Entfernt nur protokollierte Datenbanken des eigenen erfolgreichen Testlaufs.")
     run.add_argument("pytest_args", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
         if args.action == "run":
             parts = args.pytest_args
-            return run_tests(args.root, parts[1:] if parts[:1] == ["--"] else parts)
+            return run_tests(args.root, parts[1:] if parts[:1] == ["--"] else parts, prune_passed=args.prune_passed_dbs)
         print(json.dumps(dry_run(args.root), sort_keys=True))
     except (OSError, ValueError, UnicodeError):
         print(json.dumps({"status": "test_inventory_unavailable"}), file=sys.stderr)
