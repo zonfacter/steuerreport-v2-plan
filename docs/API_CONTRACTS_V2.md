@@ -2933,6 +2933,23 @@ Das ZIP unter `GET /api/v1/export/tax-years/{year}/evidence-package.zip`
 meldet `download_available: true` und enthält die Hinweise in Manifest und
 README. `export_ready` im Manifest bezeichnet die fachliche Jahresfreigabe.
 
+Unter `04_Preise_Paritaet/tax-year-{year}-applied-valuations.json` enthält
+das ZIP die eingesetzten Bewertungen mit der Laufkennung aus dem Manifest.
+Das Manifest bindet die Datei per SHA-256. Sie verwendet
+`tax-year-applied-valuations-v1` und enthält den Zeitpunkt und die
+Methodenkennung des Laufs. Erfasst sind Trades, Gebühren und gespeicherte
+Bewertungen aus dem deutschen Steuerjahr sowie direkt referenzierte
+Ereignisse und Originallose verbrauchter FIFO-Positionen. Jeder Eintrag
+enthält die Event-ID und, soweit verknüpft, die Raw-Object-ID.
+
+`recorded` bedeutet, dass die Einträge zum ausgewiesenen Lauf und Ereignis
+gehören. Fehlende, zeitlich inkonsistente oder beschädigte Nachweise bleiben
+als `not_recorded`, `inconsistent_run` oder `invalid` mit leerer
+Eintragsliste sichtbar. EUR-Werte und Wechselkurse bleiben Dezimalstrings.
+Die gespeicherten Angaben zur Herkunft, zur Beobachtungszeit und zur
+Gebührenzuordnung stammen aus dem damaligen Lauf. Bereits archivierte
+Jahrespakete behalten ihre ursprünglichen Bytes.
+
 Wichtige Felder:
 
 - `review_issues_current_open`, `review_issues_historical_open`,

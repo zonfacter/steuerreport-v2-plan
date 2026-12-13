@@ -1,5 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
+from io import BytesIO
+import json
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 import pytest
@@ -7,8 +11,10 @@ import pytest
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.prices import PricePointCreate
+from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.fifo_methods import WALLET_DEPOT_FIFO_SCOPE
+from steuerreport_v2.domain.price_evidence import price_point_fingerprint
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.tax_valuation import read_tax_valuation
 
@@ -157,3 +163,85 @@ def test_positive_nonstable_swap_rebuild_splits_proceeds_and_later_cost_basis(tm
     run = TaxService(store).rebuild_fifo()
     assert next(line for line in run.tax_lines if line.source_event_id == swap.event_id).disposal_proceeds_eur == 300
     assert next(line for line in run.tax_lines if line.source_event_id == sale.event_id).acquisition_cost_eur == 240
+
+
+def test_year_package_hashes_the_exact_applied_valuations(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic-year-valuations.duckdb")
+
+    def book(at, asset, quantity, counter_asset, counter_quantity, fee_asset=None, fee_quantity=None):
+        return store.add_canonical_events([CanonicalEventCreate(
+            source="binance", account="Synthetic Spot", event_type="trade",
+            event_time=datetime.fromisoformat(at), asset=asset, quantity=Decimal(quantity),
+            quote_asset=counter_asset, quote_quantity=Decimal(counter_quantity), fee_asset=fee_asset,
+            fee_quantity=Decimal(fee_quantity) if fee_quantity is not None else None,
+        )])[0]
+
+    prior = book("2024-12-29T12:00:00+00:00", "BTC", "3", "EUR", "60")
+    buy = book("2024-12-31T23:30:00+00:00", "BTC", "2", "EUR", "80", "EUR", "1.20")
+    sale = book("2025-01-03T12:00:00+00:00", "BTC", "-1", "EUR", "65", "EUR", "2")
+    swap = book("2025-01-04T12:00:00+00:00", "BTC", "-1", "USDC", "50", "USDC", "1")
+    unlinked = book("2024-12-29T13:00:00+00:00", "SOL", "1", "EUR", "5")
+    next_year = book("2025-12-31T23:30:00+00:00", "ETH", "1", "EUR", "120")
+    point = store.add_price_point(PricePointCreate(
+        asset="USDC", price_eur=Decimal("0.90"), source="synthetic:historical",
+        priced_at=datetime(2025, 1, 4, 9, tzinfo=timezone.utc),
+    ))
+    store.add_price_point(PricePointCreate(
+        asset="BTC", price_eur=Decimal("90"), source="synthetic:other-leg",
+        priced_at=datetime(2025, 1, 4, 9, tzinfo=timezone.utc),
+    ))
+    origin = TaxPriceOrigin(
+        price_observed_at=datetime(2025, 1, 4, 8, 57, tzinfo=timezone.utc),
+        price_original_currency="USD", price_original_value=Decimal("1"),
+        fx_rate_to_eur=Decimal("0.90"), fx_source="synthetic:fx",
+        fx_date=datetime(2025, 1, 3).date(), import_preview_id="synthetic-import",
+        source_sha256=["a" * 64, "b" * 64],
+    )
+    with store.connect() as con:
+        con.execute("insert into historical_price_origins values (?, ?, ?)",
+                    [point.price_id, price_point_fingerprint(point), origin.model_dump_json()])
+    tax = TaxService(store)
+    tax.rebuild_fifo()
+    latest = tax.latest_summary()
+    # A later import of a nearer rate cannot rewrite evidence from a completed calculation.
+    store.add_price_point(PricePointCreate(
+        asset="USDC", price_eur=Decimal("0.98"), source="synthetic:after-tax-run",
+        priced_at=datetime(2025, 1, 4, 11, tzinfo=timezone.utc),
+    ))
+    missing = book("2025-05-01T10:00:00+00:00", "ADA", "2", "EUR", "7")
+    client = TestClient(create_app(store))
+    path = "/api/v1/export/tax-years/2025/evidence-package.zip"
+    response = client.get(path)
+    assert response.status_code == 200 and response.headers["x-steuerreport-cache"] == "miss"
+    archived = client.get(path)
+    assert archived.headers["x-steuerreport-cache"] == "hit" and archived.content == response.content
+    member = "04_Preise_Paritaet/tax-year-2025-applied-valuations.json"
+    with ZipFile(BytesIO(response.content)) as package:
+        manifest = json.loads(package.read("00_Manifest/year-evidence-manifest.json"))
+        raw = package.read(member)
+        expected = next(row for row in manifest["files"] if row["path"] == member)
+        assert expected["size_bytes"] == len(raw) and expected["sha256"] == hashlib.sha256(raw).hexdigest()
+    evidence = json.loads(raw)
+    assert evidence["schema_version"] == "tax-year-applied-valuations-v1"
+    assert evidence["reporting_timezone"] == "Europe/Berlin"
+    assert evidence["run_id"] == manifest["calculation_run_id"] == latest.run_id
+    events = {event["event_id"]: event for event in evidence["events"]}
+    assert set(events) == {event.event_id for event in (prior, buy, sale, swap, missing)}
+    assert next_year.event_id not in events and unlinked.event_id not in events
+    assert events[missing.event_id]["status"] == "not_recorded"
+    assert events[missing.event_id]["entries"] == []
+    assert events[prior.event_id]["scope"] == "fifo_link"
+    assert events[buy.event_id]["scope"] == "reporting_year"
+    for event in (prior, buy, sale, swap):
+        current = read_tax_valuation(store, event.event_id)
+        entries = [item.model_dump(mode="json", exclude_none=True) for item in current.entries]
+        assert events[event.event_id]["status"] == "recorded"
+        assert events[event.event_id]["entries"] == entries
+    selected, basis, fee = events[swap.event_id]["entries"]
+    assert selected["price_id"] == fee["price_id"] == point.price_id
+    assert selected["swap_price_basis"] == "received" and basis["swap_price_basis"] == "given"
+    assert selected["price_origin"] == "import_snapshot" and selected["source_sha256"] == origin.source_sha256
+    assert Decimal(selected["fx_rate_to_eur"]) == origin.fx_rate_to_eur
+    assert selected["fx_date"] == "2025-01-03" and selected["price_observed_at"] == "2025-01-04T08:57:00Z"
+    assert Decimal(selected["amount_eur"]) == 45 and Decimal(basis["amount_eur"]) == 90
+    assert fee["allocation"] == "net_quote_deduction" and Decimal(fee["amount_eur"]) == Decimal("0.90")

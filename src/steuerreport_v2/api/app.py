@@ -605,7 +605,7 @@ from steuerreport_v2.domain.service_swap_tax_mapping import (
 )
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.contracts.tax_valuation import TaxValuationEvidence
-from steuerreport_v2.domain.tax_valuation import read_tax_valuation
+from steuerreport_v2.domain.tax_valuation import read_tax_valuation, read_tax_year_valuations
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.tax_time import (
     PRIVATE_HOLDING_POLICY_VERSION,
@@ -8876,6 +8876,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             db.path,
             Path(__file__),
             project_root / "src/steuerreport_v2/contracts/tax_methodology.py",
+            project_root / "src/steuerreport_v2/contracts/tax_valuation.py",
             project_root / "src/steuerreport_v2/domain/bmf_compliance.py",
             project_root / "src/steuerreport_v2/domain/source_registry.py",
             project_root / "src/steuerreport_v2/domain/cross_cex_evidence.py",
@@ -8885,6 +8886,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             project_root / "src/steuerreport_v2/domain/pionex_reconciliation.py",
             project_root / "src/steuerreport_v2/domain/tax_methodology.py",
             project_root / "src/steuerreport_v2/domain/tax_years.py",
+            project_root / "src/steuerreport_v2/domain/tax_valuation.py",
             project_root / "src/steuerreport_v2/domain/tax_wallet_fifo.py",
             project_root / "src/steuerreport_v2/domain/tax_time.py",
             project_root / "src/steuerreport_v2/domain/valuation.py",
@@ -8922,7 +8924,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             / f"var/solana_service_swap_evidence/latest_{year}_service_swap_evidence.json",
         ]
         cache_fingerprint = {
-            "schema": "tax_year_evidence_package_v3",
+            "schema": "tax_year_evidence_package_v4",
             "app_version": __version__,
             "year": year,
             "input_binding_sha256": input_binding,
@@ -9417,6 +9419,11 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 f"/api/v1/tax-years/{year}/evidence",
             ),
             (
+                f"04_Preise_Paritaet/tax-year-{year}-applied-valuations.json",
+                read_tax_year_valuations(db, year, calculation_run_id).model_dump_json(exclude_none=True).encode("utf-8"),
+                "/api/v1/activity/events/{event_id}/tax-valuation-evidence",
+            ),
+            (
                 f"04_Preise_Paritaet/tax-year-{year}-stablecoin-fx-tax-impact.json",
                 json.dumps(
                     stablecoin_fx_tax_impact.model_dump(mode="json"),
@@ -9888,6 +9895,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     f"{warning_section}"
                     "Governance-Nachweise:\n"
                     "00_Manifest: BMF-Matrix, Zeitpraezisions-Audit und Quellenregistry\n"
+                    "04_Preise_Paritaet: verwendete Kurse und Gebührenzuordnungen pro Buchung\n"
                     "06_Solana_FIFO_Belege: neuester versionierter Wallet-FIFO-Run\n"
                     "07_Stichtag_Bewertung: neuestes Stichtags-/Bewertungsgate\n"
                 ),
