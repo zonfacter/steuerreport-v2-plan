@@ -33,7 +33,8 @@ from steuerreport_v2.domain.derivative_cash import (
     BITGET_DERIVATIVE_ACTIONS, BITGET_NEUTRAL_ACTIONS, bitget_financial_row,
     derivative_cash, derivative_raw_rows,
 )
-from steuerreport_v2.domain.filing_binding import helium_fifo_tax_run_status
+from steuerreport_v2.domain.filing_binding import helium_fifo_tax_run_status, moonpay_fifo_tax_run_stale
+from steuerreport_v2.domain.moonpay_receipts import MOONPAY_FIFO_STALE_MESSAGE
 from steuerreport_v2.domain.jupiter import JupiterTokenService
 from steuerreport_v2.domain.pionex_reconciliation import (
     PionexHntReconciliationService,
@@ -60,6 +61,14 @@ class ReviewService:
 
     def gate(self, price_coverage: PriceCoverageReport | None = None) -> ReviewGate:
         issues: list[ReviewIssue] = []
+        if moonpay_fifo_tax_run_stale(self.store):
+            issues.append(ReviewIssue(
+                code="moonpay_fifo_recalculation_required",
+                severity="high",
+                scope="moonpay:calculation",
+                blocks_export=True,
+                message=MOONPAY_FIFO_STALE_MESSAGE,
+            ))
         helium_status = helium_fifo_tax_run_status(self.store)
         if helium_status == "stale":
             issues.append(ReviewIssue(

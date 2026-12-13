@@ -51,7 +51,7 @@ from steuerreport_v2.domain.helium_fifo import (
     helium_fifo_input_binding,
     load_helium_fifo_positions,
 )
-from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
+from steuerreport_v2.domain.moonpay_receipts import MOONPAY_FIFO_RUN_BINDING_KEY, MoonpayReceiptService
 from steuerreport_v2.domain.tax_time import private_disposal_tax_free_at, reporting_time
 from steuerreport_v2.domain.tax_valuation import TaxValuationRecorder, unit_value
 from steuerreport_v2.domain.service_swap_tax_mapping import (
@@ -172,6 +172,7 @@ class TaxService:
 
     def _rebuild_global_fifo(self) -> TaxRunResult:
         helium_binding = helium_fifo_input_binding()
+        moonpay_input = MoonpayReceiptService(self.store).fifo_input_state()
         events = self.store.list_canonical_events()
         helium_positions = load_helium_fifo_positions(self.store, events, expected_binding=helium_binding)
         fee_binding = self.fee_input_binding()
@@ -184,6 +185,7 @@ class TaxService:
             result.lots, result.tax_lines, result.unmatched, fee_binding=fee_binding,
             swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
             helium_binding=helium_binding,
+            moonpay_input=moonpay_input,
             helium_funding_complete=not any(
                 unmatched.source_event_id in helium_event_ids for unmatched in result.unmatched
             ),
@@ -469,6 +471,7 @@ class TaxService:
         from steuerreport_v2.domain.wallet_fifo_runs import WalletFifoParallelRunService
 
         helium_binding = helium_fifo_input_binding()
+        moonpay_input = MoonpayReceiptService(self.store).fifo_input_state()
         helium_positions = load_helium_fifo_positions(
             self.store, self.store.list_canonical_events(), expected_binding=helium_binding,
         )
@@ -493,6 +496,7 @@ class TaxService:
             fee_binding=fee_binding,
             swap_valuation_method=BMF_SPLIT_SWAP_VALUATION_METHOD,
             helium_binding=helium_binding,
+            moonpay_input=moonpay_input,
         )
         return TaxRunResult(
             lots=lots,
@@ -1534,6 +1538,7 @@ class TaxService:
         swap_valuation_method: str | None = None,
         helium_binding: str | None = None,
         helium_funding_complete: bool = True,
+        moonpay_input: tuple[str | None, bool] = (None, True),
     ) -> None:
         created_at = datetime.now(timezone.utc)
         run_id = str(uuid4())
@@ -1804,5 +1809,17 @@ class TaxService:
                     "insert into admin_settings (key,value_json,updated_at) values (?,?,?) "
                     "on conflict(key) do update set value_json=excluded.value_json,updated_at=excluded.updated_at",
                     [HELIUM_FIFO_RUN_BINDING_KEY, json.dumps(marker), created_at],
+                )
+            if MoonpayReceiptService(self.store).fifo_input_state() != moonpay_input:
+                raise ValueError("MoonPay-Originalbelege wurden während der Berechnung geändert.")
+            has_moonpay_marker = con.execute(
+                "select 1 from admin_settings where key = ?", [MOONPAY_FIFO_RUN_BINDING_KEY],
+            ).fetchone()
+            if moonpay_input[0] is not None or has_moonpay_marker:
+                con.execute(
+                    "insert into admin_settings (key,value_json,updated_at) values (?,?,?) "
+                    "on conflict(key) do update set value_json=excluded.value_json,updated_at=excluded.updated_at",
+                    [MOONPAY_FIFO_RUN_BINDING_KEY,
+                     json.dumps({"input_binding_sha256": moonpay_input[0], "run_id": run_id}), created_at],
                 )
             con.execute("commit")

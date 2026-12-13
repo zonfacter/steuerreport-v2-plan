@@ -3318,7 +3318,10 @@ und niemals durch Demo- oder Schaetzwerte ersetzt.
 
 Der CAMT-Verzeichnis-Pfad kann mit `STEUERREPORT_SPARKASSE_CAMT_DIR` gesetzt
 werden. Produktiv wird andernfalls der neueste Ordner `*-camt52v8Booked` unter
-dem lokalen Sparkassen-Transferverzeichnis verwendet. Es werden ausschliesslich
+dem lokalen Sparkassen-Transferverzeichnis verwendet. Ein isolierter Restore mit
+abweichendem Datenbankpfad braucht für den Bankabgleich die ausdrückliche
+Verzeichnisangabe. Ein eingestelltes, fehlendes CAMT-Verzeichnis ergibt einen
+offenen Nachweis. Es werden ausschliesslich
 MoonPay-EUR-Abbuchungen gelesen. Kontonummern und sonstige Umsaetze werden weder
 importiert noch ueber die API ausgegeben; der Gesamtbeleg wird semantisch
 SHA-256-gebunden.
@@ -3330,6 +3333,11 @@ extraFeeAmount + networkFeeAmount`. `total_base_payment_amount_eur`,
 `total_fee_components_eur`, `total_bank_debits_eur` und
 `total_receipt_cost_basis_eur` halten diese Werte getrennt nachvollziehbar. Der
 GET-Endpunkt schreibt keine Events, Lots, Tax-Lines, Ledger- oder Reviewdaten.
+
+Der Steuerlauf und der Jahres-Export binden die verwendeten Originaldateien
+inhaltlich per SHA-256. Wenn sich ein Beleg ändert, ist eine Neuberechnung für
+den aktuellen Prüfstand erforderlich. PDF und ZIP bleiben als Vorschau mit
+Hinweis abrufbar. Archivierte Dateien behalten ihre ursprünglichen Bytes.
 
 ### `GET /api/v1/tax/moonpay-receipts/trade-history.csv`
 
