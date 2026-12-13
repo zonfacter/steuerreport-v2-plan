@@ -15,7 +15,7 @@ import { FileImportWizard } from "./FileImportWizard";
 import { AiWorkspace } from "./AiWorkspace";
 import { HELP_TOPICS, HelpCenter, HelpTip, WorkflowNavigation } from "./Help";
 import { DashboardWorkspace } from "./workspace/DashboardWorkspace";
-import { dashboardPriceLabels, portfolioStoredPriceSummary, type DashboardAsset, type PortfolioPriceCoverage } from "./workspace/dashboard-valuation";
+import { dashboardPriceLabels, portfolioStoredPriceSummary, type DashboardAsset, type DashboardPriceDiagnostic, type PortfolioPriceCoverage } from "./workspace/dashboard-valuation";
 import { EnvironmentNotice } from "./workspace/EnvironmentNotice";
 import { SourceWorkspace } from "./workspace/SourceWorkspace";
 import { ActivityWorkspace } from "./workspace/Transactions";
@@ -900,6 +900,7 @@ type Snapshot = {
   portfolio?: {
     total_value_eur: string;
     valuation_coverage_status?: PortfolioPriceCoverage;
+    price_selection_diagnostics?: DashboardPriceDiagnostic[];
     missing_price_assets: string[];
     positions: Array<Record<string, unknown>>;
     asset_summary: Array<Record<string, unknown> & DashboardAsset>;
@@ -9053,13 +9054,16 @@ function PortfolioDecisionPanel({
 }) {
   const prices = portfolio && portfolioStoredPriceSummary(
     portfolio.asset_summary ?? [], portfolio.missing_price_assets ?? [], portfolio.valuation_coverage_status,
+    new Date(), portfolio.price_selection_diagnostics,
   );
   const futureTimestamp = prices?.counts.has("future");
-  const tone = !prices || prices.coverage === "empty" ? "loading" : prices.coverage === "partial" || futureTimestamp ? "warning" : "ok";
+  const priceReview = ["future", "old", "unknown", "derived"] as const;
+  const tone = !prices || prices.coverage === "empty" ? "loading"
+    : prices.coverage === "partial" || priceReview.some((state) => prices.counts.has(state)) ? "warning" : "ok";
   const coverageLabel = !prices ? "Wird geladen" : prices.coverage === "empty" ? "Keine Preisdeckung ausgewiesen"
     : prices.coverage === "partial" ? "Bewertung ist unvollständig" : "Preiszeilen für alle Positionen vorhanden";
   const savedValue = !portfolio ? "Portfolio wird geladen" : futureTimestamp ? "Bewertung zur Prüfung"
-    : prices?.coverage === "empty" ? "Kein bewerteter Bestand ausgewiesen" : exactMoney(portfolio.total_value_eur);
+    : !prices?.hasValuedAssets ? "Kein bewerteter Bestand ausgewiesen" : exactMoney(portfolio.total_value_eur);
   const topSource = (sources?.groups ?? [])[0];
   return (
     <Stack>

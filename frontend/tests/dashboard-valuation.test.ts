@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   dashboardHistoryPath, dashboardHistoryPoints, dashboardHistoryWindow,
-  dashboardPriceState, dashboardValuationState, portfolioStoredPriceSummary, type DashboardAsset
+  dashboardPriceState, dashboardValuationState, portfolioStoredPriceSummary, priceRejectionReasons, type DashboardAsset
 } from "../src/workspace/dashboard-valuation";
+import { marketPriceState, type MarketObservation } from "../src/workspace/market-observations";
 import { parseView, viewHash } from "../src/workspace/view-state";
 
 const now = new Date("2026-10-30T12:00:00Z");
@@ -47,6 +48,32 @@ test("portfolio coverage separates missing price rows from the age of saved time
   assert.equal(portfolioStoredPriceSummary([asset], [], "partial", now).coverage, "partial");
   assert.equal(portfolioStoredPriceSummary([asset], [], "complete", now).coverage, "complete");
   assert.equal(portfolioStoredPriceSummary([], [], "complete", now).coverage, "empty");
+});
+
+test("excluded and rejected prices cannot masquerade as zero or missing market history", () => {
+  const unknown = { ...asset, price_status: "missing", priced_at_latest: null };
+  const diagnostics = { asset: "TEST", candidate_count: 2, future_count: 1, event_quote_count: 1, nonpositive_count: 1 };
+  assert.equal(dashboardPriceState(unknown, now), "missing");
+  assert.equal(dashboardPriceState(unknown, now, diagnostics), "rejected");
+  assert.deepEqual(priceRejectionReasons(diagnostics), [
+    "Kurszeitpunkt liegt in der Zukunft", "Kurswert ist null oder negativ", "Kurs aus einer einzelnen Buchung abgeleitet",
+  ]);
+  const rejected = portfolioStoredPriceSummary([unknown], [], "partial", now, [diagnostics]);
+  assert.equal(rejected.coverage, "partial");
+  assert.equal(rejected.hasValuedAssets, false);
+  assert.deepEqual(rejected.assetsByState.get("rejected"), ["TEST"]);
+  assert.equal(portfolioStoredPriceSummary([asset], ["EXCLUDED"], "complete", now).coverage, "complete");
+});
+
+test("market freshness uses the provider time and never the time of download", () => {
+  const quote: MarketObservation = { asset: "TEST", price_eur: "1.25", observed_at: "2026-10-27T12:00:00Z",
+    fetched_at: "2026-10-30T11:58:00Z", source: "fixture", provider_id: "fixture:test" };
+  assert.equal(marketPriceState(quote, now), "recent");
+  assert.equal(marketPriceState({ ...quote, observed_at: "2026-10-27T11:59:59Z" }, now), "stale");
+  assert.equal(marketPriceState({ ...quote, observed_at: "2026-10-30T12:00:01Z" }, now), "future");
+  assert.equal(marketPriceState({ ...quote, observed_at: "2026-10-30T11:00:00" }, now), "unknown");
+  assert.equal(marketPriceState({ ...quote, observed_at: null }, now), "unknown");
+  assert.equal(marketPriceState(undefined, now), "missing");
 });
 
 test("history uses an open end for the current UTC year and day-end for past years", () => {

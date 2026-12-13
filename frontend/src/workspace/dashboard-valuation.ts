@@ -8,14 +8,24 @@ export type DashboardAsset = {
   price_sources: string[];
 };
 
-export type DashboardPriceState = "fiat" | "fresh" | "old" | "future" | "missing" | "conflict" | "unknown" | "derived";
+export type DashboardPriceDiagnostic = {
+  asset: string;
+  candidate_count?: number;
+  future_count?: number;
+  nonpositive_count?: number;
+  event_quote_count?: number;
+  latest_timestamp_conflict?: boolean;
+  latest_timestamp_quote_count?: number;
+};
+
+export type DashboardPriceState = "fiat" | "fresh" | "old" | "future" | "missing" | "rejected" | "conflict" | "unknown" | "derived";
 export type PortfolioPriceCoverage = "complete" | "partial" | "empty";
 
-export function dashboardPriceState(row: DashboardAsset, now = new Date()): DashboardPriceState {
+export function dashboardPriceState(row: DashboardAsset, now = new Date(), diagnostic?: DashboardPriceDiagnostic): DashboardPriceState {
   const sources = row.price_sources || [];
   if (row.asset.toUpperCase() === "EUR" && sources.includes("fiat:EUR")) return "fiat";
-  if (row.price_conflict) return "conflict";
-  if (row.price_status === "missing") return "missing";
+  if (row.price_conflict || diagnostic?.latest_timestamp_conflict) return "conflict";
+  if (row.price_status === "missing") return diagnostic?.candidate_count ? "rejected" : "missing";
   if (!row.priced_at_latest || !sources.length) return "unknown";
   const value = /(?:Z|[+-]\d\d:\d\d)$/.test(row.priced_at_latest) ? row.priced_at_latest : row.priced_at_latest + "Z";
   const priceTime = Date.parse(value);
@@ -32,6 +42,7 @@ export const dashboardPriceLabels: Record<DashboardPriceState, string> = {
   old: "Gespeicherter Kurs veraltet",
   future: "Kurszeitpunkt liegt in der Zukunft",
   missing: "Kurs fehlt",
+  rejected: "Keine verwendbare Preiszeile",
   conflict: "Widersprüchliche Kurse zum selben Zeitpunkt",
   unknown: "Kursstand nicht verlässlich ausgewiesen",
   derived: "Abgeleiteter Kurs, unabhängiger Preisnachweis offen"
@@ -44,17 +55,36 @@ export function dashboardValuationState(assets: DashboardAsset[], missingAssets:
   return { incomplete, uncertain };
 }
 
+export function priceRejectionReasons(diagnostic?: DashboardPriceDiagnostic) {
+  return [
+    (diagnostic?.future_count ?? 0) > 0 && "Kurszeitpunkt liegt in der Zukunft",
+    (diagnostic?.nonpositive_count ?? 0) > 0 && "Kurswert ist null oder negativ",
+    (diagnostic?.event_quote_count ?? 0) > 0 && "Kurs aus einer einzelnen Buchung abgeleitet",
+  ].filter((reason) => typeof reason === "string");
+}
+
+export function isUnvaluedStoredPrice(state: DashboardPriceState) {
+  return state === "missing" || state === "rejected" || state === "conflict";
+}
+
 export function portfolioStoredPriceSummary(
-  assets: DashboardAsset[], missingAssets: string[], reportedCoverage?: PortfolioPriceCoverage, now = new Date(),
+  assets: DashboardAsset[], missingAssets: string[], reportedCoverage?: PortfolioPriceCoverage,
+  now = new Date(), diagnostics: DashboardPriceDiagnostic[] = [],
 ) {
-  const counts = new Map<DashboardPriceState, number>();
+  const details = new Map(diagnostics.map((row) => [row.asset, row]));
+  const assetsByState = new Map<DashboardPriceState, string[]>();
   for (const asset of assets) {
-    const state = dashboardPriceState(asset, now);
-    counts.set(state, (counts.get(state) ?? 0) + 1);
+    const state = dashboardPriceState(asset, now, details.get(asset.asset));
+    const group = assetsByState.get(state);
+    if (group) group.push(asset.asset);
+    else assetsByState.set(state, [asset.asset]);
   }
-  const incomplete = reportedCoverage === "partial" || missingAssets.length > 0 || counts.has("missing") || counts.has("conflict");
+  const counts = new Map([...assetsByState].map(([state, group]) => [state, group.length]));
+  const incomplete = reportedCoverage === "partial" || (!reportedCoverage && missingAssets.length > 0)
+    || [...counts.keys()].some(isUnvaluedStoredPrice);
   const coverage = !assets.length || reportedCoverage === "empty" ? "empty" : incomplete ? "partial" : "complete";
-  return { coverage, counts };
+  const hasValuedAssets = [...counts.keys()].some((state) => !isUnvaluedStoredPrice(state));
+  return { coverage, counts, assetsByState, hasValuedAssets };
 }
 
 export function dashboardHistoryWindow(year: string, now = new Date()) {
