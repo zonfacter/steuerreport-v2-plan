@@ -47,7 +47,7 @@ from steuerreport_v2.domain.verified_cex_transfers import (
     has_current_correction_transfer_evidence,
 )
 from steuerreport_v2.domain.v1_fx_cache_evidence import (
-    has_native_bitcoin_evidence, match_original_evidence, read_original,
+    V1_NATIVE_PRICE_IDENTITIES, has_native_v1_evidence, match_original_evidence, read_original,
 )
 from steuerreport_v2.domain.v1_fx_cache_importer import V1FxCacheEvidenceError, V1FxCacheImporter
 from steuerreport_v2.importers.source_history_importer import canonical_json
@@ -801,8 +801,11 @@ class HistoricalPriceService:
             return self.get(request.request_id)
 
     def v1_fx_preview(self, request: V1FxCacheHistoricalPreviewRequest):
-        if request.asset.upper() != "BTC":
+        symbol = request.asset.upper()
+        identity = V1_NATIVE_PRICE_IDENTITIES.get(symbol)
+        if identity is None:
             fail("historical_price_v1_asset_unsupported")
+        network, plan_provider_id, yahoo_ticker = identity
         try:
             asset = read_original(request.asset_original_base64, "asset")
             fx = read_original(request.fx_original_base64, "fx")
@@ -815,7 +818,7 @@ class HistoricalPriceService:
             "schema": "v1-fx-cache-historical-price-preview-v1",
             "db_path": request.db_path,
             "binding": request.binding.model_dump(mode="json"),
-            "asset": request.asset.upper(),
+            "asset": symbol,
             "price_date": request.price_date.isoformat(),
             "asset_sha256": asset[2],
             "fx_sha256": fx[2],
@@ -829,7 +832,7 @@ class HistoricalPriceService:
                 if not (directory / "preview.json").exists():
                     fail("historical_price_incomplete_request")
                 return self.get(request.request_id)
-            query = HistoricalPriceQuery(assets=["BTC"], scope="all_observed", provider="coingecko")
+            query = HistoricalPriceQuery(assets=[symbol], scope="all_observed", provider="coingecko")
             plan = self._full_plan(query)
             try:
                 match = match_original_evidence(self.store, request, asset, fx)
@@ -840,9 +843,9 @@ class HistoricalPriceService:
             if len(matches) != 1 or matches[0]["status"] != "planned":
                 fail("historical_price_v1_need_not_open")
             need = matches[0]
-            if (need.get("asset_identity") or need.get("mints") or need["provider_id"] != "bitcoin"
-                    or match.asset_original.provider_id != "BTC-USD"
-                    or not has_native_bitcoin_evidence(self.store, day)):
+            if (need.get("asset_identity") or need.get("mints") or need["provider_id"] != plan_provider_id
+                    or match.asset_original.provider_id != yahoo_ticker
+                    or not has_native_v1_evidence(self.store, symbol, network, day)):
                 fail("historical_price_v1_identity_unproved")
 
             proof = match.model_dump(mode="json", exclude={"import_allowed"})

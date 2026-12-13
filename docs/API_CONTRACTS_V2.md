@@ -1673,12 +1673,17 @@ berechnet den Pruefwert fuer die Antwort.
 `POST /api/v1/prices/historical/v1-fx-previews`
 
 Erstellt aus dem Belegabgleich eine bestaetigungsfaehige Preisvorschau fuer
-genau einen BTC/USD-Tagesclose und die passende Frankfurter-USD/EUR-Referenz.
+genau einen nativen BTC/USD- oder ETH/USD-Tagesclose und die passende
+Frankfurter-USD/EUR-Referenz.
 Zusaetzlich zum Belegabgleich erwartet der Aufruf `request_id`,
 `expected_asset_sha256` und `expected_fx_sha256` aus dessen Ergebnis. Jede
-beobachtete BTC-Rolle am betroffenen UTC-Tag muss im Originalobjekt das
-Netzwerk Bitcoin belegen. Widerspruechliche Identitaeten, bereits abgedeckte
-Tage und andere Asset-/Anbieterkombinationen bleiben zur Pruefung offen.
+beobachtete Handels-, Gegen- und Gebuehrenrolle des Assets muss am
+betroffenen UTC-Tag im Originalobjekt das native Netzwerk Bitcoin bzw.
+Ethereum-Mainnet belegen. Angaben zu fremden Netzwerken, Contract- oder
+Mint-Adressen sowie widerspruechliche Originalsymbole bleiben zur Pruefung
+offen. Mehrere Buchungsrollen duerfen denselben belegten Tageskurs teilen.
+Widerspruechliche Cache-Zeilen, bereits abgedeckte Tage und andere
+Asset-/Anbieterkombinationen werden abgewiesen.
 
 Die Preis- und FX-Datei bleiben getrennt im privaten Vorschauarchiv erhalten.
 Der lokale SQLite-Pfad wird ausschliesslich intern fuer die erneute Pruefung

@@ -16,8 +16,16 @@ from steuerreport_v2.contracts.prices import (
     V1FxCacheEvidencePreviewRequest,
     V1FxCacheFxOriginalMatch,
 )
+from steuerreport_v2.domain.asset_identity import network_name
 from steuerreport_v2.domain.historical_fx import select_fx_reference
 from steuerreport_v2.domain.v1_fx_cache_importer import V1FxCacheEvidenceError, V1FxCacheImporter
+
+
+# Jeweils natives Netzwerk, CoinGecko-ID der Bedarfsplanung und Yahoo-USD-Paar.
+V1_NATIVE_PRICE_IDENTITIES = {
+    "BTC": ("bitcoin", "bitcoin", "BTC-USD"),
+    "ETH": ("ethereum", "ethereum", "ETH-USD"),
+}
 
 
 def _unique_json_object(pairs):
@@ -134,26 +142,54 @@ def match_original_evidence(store, request, asset_original, fx_original) -> V1Fx
     )
 
 
-def has_native_bitcoin_evidence(store, price_date: date) -> bool:
-    # Der erste Uebernahmeweg gilt fuer originale Bitcoin-Angaben in allen
-    # betroffenen Rollen des UTC-Tages. Ein freies Symbol reicht hier nicht.
+def _native_role_evidence(raw: str | None, prefix: str, asset: str, network: str) -> bool:
+    try:
+        payload = json.loads(raw, object_pairs_hook=_unique_json_object)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+
+    networks = [payload[prefix + field] for field in ("network", "chain")
+                if payload.get(prefix + field) not in (None, "")]
+    if not networks or any(not isinstance(value, str) or network_name(value) != network for value in networks):
+        return False
+
+    if any(payload.get(prefix + field) not in (None, "") for field in (
+        "mint", "mint_address", "contract_address", "token_address", "asset_address",
+        "contractAddress", "tokenAddress", "assetAddress",
+    )):
+        return False
+    wrapped = payload.get(prefix + "is_wrapped")
+    native = payload.get(prefix + "is_native")
+    standard = payload.get(prefix + "token_standard")
+    if (wrapped is not None and wrapped is not False or native is not None and native is not True
+            or standard not in (None, "") and (not isinstance(standard, str) or standard.strip().lower() != "native")):
+        return False
+    for field in ("chain_id", "chainId"):
+        value = payload.get(prefix + field)
+        if value not in (None, "") and (
+            network != "ethereum" or type(value) not in (int, str)
+            or str(value).strip().lower() not in ("1", "0x1", "eip155:1")
+        ):
+            return False
+    return all(isinstance(value, str) and value.strip().upper() == asset
+               for field in ("asset", "symbol", "currency")
+               if (value := payload.get(prefix + field)) not in (None, ""))
+
+
+def has_native_v1_evidence(store, asset: str, network: str, price_date: date) -> bool:
+    # Alle Rollen am UTC-Tag brauchen ein Original, das die native Einheit belegt.
     with store.connect() as con:
-        found, = con.execute("""
-            with observed as (
-                select
-                    nullif(lower(trim(json_extract_string(try_cast(r.payload_json as json), token.network_key))), '') as network,
-                    nullif(lower(trim(json_extract_string(try_cast(r.payload_json as json), token.chain_key))), '') as chain
-                from canonical_events e
-                left join raw_objects r on r.raw_object_id = e.raw_object_id
-                cross join lateral (values
-                    (e.asset, e.quantity, '$.network', '$.chain'),
-                    (e.quote_asset, e.quote_quantity, '$.quote_network', '$.quote_chain'),
-                    (e.fee_asset, e.fee_quantity, '$.fee_network', '$.fee_chain')
-                ) token(asset, quantity, network_key, chain_key)
-                where cast(e.event_time as date) = ? and upper(token.asset) = 'BTC' and token.quantity <> 0
-            )
-            select coalesce(bool_and(coalesce(network, chain, '') = 'bitcoin'
-                and coalesce(network, 'bitcoin') = 'bitcoin' and coalesce(chain, 'bitcoin') = 'bitcoin'), false)
-            from observed
-        """, [price_date]).fetchone()
-    return found
+        observed = con.execute("""
+            select r.payload_json, token.prefix
+            from canonical_events e
+            left join raw_objects r on r.raw_object_id = e.raw_object_id
+            cross join lateral (values
+                (e.asset, e.quantity, ''),
+                (e.quote_asset, e.quote_quantity, 'quote_'),
+                (e.fee_asset, e.fee_quantity, 'fee_')
+            ) token(asset, quantity, prefix)
+            where cast(e.event_time as date) = ? and upper(token.asset) = ? and token.quantity <> 0
+        """, [price_date, asset]).fetchall()
+    return bool(observed) and all(_native_role_evidence(raw, prefix, asset, network) for raw, prefix in observed)
