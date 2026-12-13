@@ -6421,6 +6421,50 @@
         "title": "ApiResponse[LocalAiYearPackageQaStatus]",
         "type": "object"
       },
+      "ApiResponse_MarketObservationSnapshot_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketObservationSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[MarketObservationSnapshot]",
+        "type": "object"
+      },
       "ApiResponse_MobileConnectorPairing_": {
         "properties": {
           "data": {
@@ -41360,6 +41404,175 @@
           "content_base64"
         ],
         "title": "ManualPriceEvidenceFile",
+        "type": "object"
+      },
+      "MarketObservation": {
+        "properties": {
+          "asset": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Asset",
+            "type": "string"
+          },
+          "fetched_at": {
+            "format": "date-time",
+            "title": "Fetched At",
+            "type": "string"
+          },
+          "fx_date": {
+            "format": "date",
+            "title": "Fx Date",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "price_eur": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Price Eur",
+            "type": "string"
+          },
+          "price_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Price Usd",
+            "type": "string"
+          },
+          "provider": {
+            "const": "defillama",
+            "default": "defillama",
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_id": {
+            "maxLength": 110,
+            "minLength": 1,
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "source": {
+            "const": "defillama:frankfurter",
+            "default": "defillama:frankfurter",
+            "title": "Source",
+            "type": "string"
+          },
+          "usd_eur": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Usd Eur",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "price_eur",
+          "price_usd",
+          "provider_id",
+          "observed_at",
+          "fetched_at",
+          "fx_date",
+          "usd_eur"
+        ],
+        "title": "MarketObservation",
+        "type": "object"
+      },
+      "MarketObservationRefresh": {
+        "additionalProperties": false,
+        "properties": {
+          "assets": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Assets",
+            "type": "array"
+          },
+          "max_requests": {
+            "default": 4,
+            "maximum": 12.0,
+            "minimum": 1.0,
+            "title": "Max Requests",
+            "type": "integer"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "MarketObservationRefresh",
+        "type": "object"
+      },
+      "MarketObservationSnapshot": {
+        "properties": {
+          "attempted_requests": {
+            "default": 0,
+            "title": "Attempted Requests",
+            "type": "integer"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/MarketObservation"
+            },
+            "title": "Observations",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "market_budget_exhausted",
+                  "market_provider_unavailable",
+                  "market_quotes_incomplete",
+                  "market_no_eligible_assets",
+                  "market_run_interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "skipped_assets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped Assets",
+            "type": "array"
+          },
+          "status": {
+            "default": "idle",
+            "enum": [
+              "idle",
+              "running",
+              "complete",
+              "partial",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "MarketObservationSnapshot",
         "type": "object"
       },
       "MexcCandidate": {
@@ -99805,6 +100018,76 @@
         ],
         "x-data-effect": "read-only",
         "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/market-observations": {
+      "get": {
+        "description": "Latest market observations. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "latest_market_observations_api_v1_prices_market_observations_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MarketObservationSnapshot_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Latest Market Observations",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/market-observations/refresh": {
+      "post": {
+        "description": "Refresh market observations. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "refresh_market_observations_api_v1_prices_market_observations_refresh_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketObservationRefresh"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MarketObservationSnapshot_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Refresh Market Observations",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": true,
         "x-mobile-surface": "expert-or-internal"
       }
     },

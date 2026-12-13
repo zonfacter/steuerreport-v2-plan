@@ -4273,3 +4273,27 @@ GET /api/v1/import/batches/{batch_id}/original liefert Originalbytes nach
 SHA256-Pruefung oder 404/409, niemals einen ungeprueften Ersatzbeleg.
 
 Weitere Layouts, Grenzen, Herkunftsregeln und Beispiele: [MEXC_IMPORT.md](MEXC_IMPORT.md).
+
+## Manuelle Marktpreisbeobachtungen für das Portfolio
+
+`GET /api/v1/prices/market-observations` liest die zuletzt gespeicherte, zur aktuellen
+eindeutigen Anbieter-ID passende Beobachtung je Bestandsasset. Der GET startet
+keine Anbieteranfrage. `POST /api/v1/prices/market-observations/refresh` nimmt
+`request_id` (UUID), optional `assets` (bis 50 Symbole) und `max_requests`
+(1 bis 12, Standard 4) entgegen. Ohne Assetfilter plant er bis zu 100 positive
+Bestandspositionen. Die JSON-Antwort enthält `observations`, `attempted_requests`,
+`skipped_assets`, `status`, `request_id` und `reason`.
+
+Beobachtungen unterscheiden Kurszeit beim Anbieter und Abrufzeit in UTC und
+enthalten Anbieter-ID, USD-Kurs, EUR-Kurs sowie FX-Referenztag und Rate.
+Ein künftiger, unbelegter oder mehr als 72 Stunden alter Anbieterzeitpunkt
+erzeugt keine neue Beobachtung. Dieselbe UUID gibt den bereits gespeicherten
+Auftragsstatus zurück. Ein unterbrochener Auftrag behält seine Reservierungen.
+Gleichzeitige Abrufe liefern HTTP 409. Je UTC-Tag sind 60 HTTP-Sendungen
+möglich, einschließlich Wiederholungen und FX-Abrufen. Zusätzlich gelten die
+gemeinsamen Providerlimits. Das private Auftragsjournal hält Aufträge für
+sieben Tage und höchstens 256 Einträge vor.
+
+Der separate Marktpreisbestand enthält ausschließlich Portfolio-Beobachtungen.
+Die Transaktionsbewertung und bestehende Preis- und Archivbelege verwenden
+weiterhin ihre eigenen Preisquellen und Freigabewege.

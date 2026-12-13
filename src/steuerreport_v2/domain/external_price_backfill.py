@@ -800,9 +800,9 @@ class ExternalPriceBackfillService:
 
     def _current_asset_plan(
         self, aliases: dict[str, _PriceAsset], selected: list[str], risks: dict[str, str],
-        *, connection=None,
+        *, connection=None, identity_index: AssetIdentityIndex | None = None,
     ) -> dict[str, tuple[_PriceAsset | None, str | None]]:
-        identities = AssetIdentityIndex(self.store, connection=connection)
+        identities = identity_index if identity_index is not None else AssetIdentityIndex(self.store, connection=connection)
         # A file or operator setting cannot prove the identity of an exchange balance.
         mappings = {
             symbol: {**(asset.operator_mapping.model_dump() if asset.operator_mapping else {}),
