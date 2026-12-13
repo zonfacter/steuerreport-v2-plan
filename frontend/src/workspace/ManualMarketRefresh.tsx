@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { newRequestId } from "../request-id";
-import { ApiReadError, readApi, useResource } from "./resource";
+import { ApiReadError, readApi } from "./resource";
 
 const endpoint = "/api/v1/prices/market-observations";
 const sessionKey = "steuerreport:market-observations-pending";
@@ -72,8 +72,6 @@ export function ManualMarketRefresh() {
   const [result, setResult] = useState<MarketResult>();
   const [error, setError] = useState("");
   const running = useRef(false);
-  const stored = useResource(endpoint, async (signal) => marketResult(await readApi(endpoint, signal)));
-  const visible = result ?? stored.data;
   const symbols = [...new Set(assets.split(",").map((asset) => asset.trim().toUpperCase()).filter(Boolean))];
   const limit = Number(budget);
   const valid = Number.isInteger(limit) && limit >= 1 && limit <= maxBudget &&
@@ -99,12 +97,10 @@ export function ManualMarketRefresh() {
         remember(null);
       }
       window.dispatchEvent(new Event(changeEvent));
-      stored.reload();
     } catch (failure) {
       const code = failure instanceof ApiReadError ? failure.code : undefined;
       setError((code && errors[code] ? errors[code] : "Der Abrufstatus ist offen.") +
         " Beim erneuten Anfragen bleiben Kennung und Budget gleich.");
-      stored.reload();
     } finally {
       running.current = false;
       setBusy(false);
@@ -129,13 +125,12 @@ export function ManualMarketRefresh() {
     </div>
     {!pending && !valid && <p className="wsInlineWarning">Wähle 1 bis {maxBudget} HTTP-Anfragen und höchstens {maxAssets} Asset-Kürzel.</p>}
     {error && <p className="wsInlineWarning" aria-live="polite">{error}</p>}
-    {!error && stored.status === "error" && !visible && <p className="wsInlineWarning">Gespeicherte Marktbeobachtungen sind momentan nicht verfügbar.</p>}
-    {visible && visible.status !== "idle" && <div aria-live="polite">
-      {visible.status === "running" ? <p>Ein manueller Abruf läuft.</p> : <p>
-        {visible.observations.length} Marktbeobachtungen · {visible.attempted_requests} HTTP-Anfragen
-        {visible.reason && reasons[visible.reason] ? ` · ${reasons[visible.reason]}` : ""}
+    {result && <div aria-live="polite">
+      {result.status === "running" ? <p>Ein manueller Abruf läuft.</p> : <p>
+        {result.observations.length} Marktbeobachtungen · {result.attempted_requests} HTTP-Anfragen
+        {result.reason && reasons[result.reason] ? ` · ${reasons[result.reason]}` : ""}
       </p>}
-      {visible.skipped_assets.length > 0 && <p style={{ overflowWrap: "anywhere" }}>Offen: {visible.skipped_assets.join(", ")}</p>}
+      {result.skipped_assets.length > 0 && <p style={{ overflowWrap: "anywhere" }}>Offen: {result.skipped_assets.join(", ")}</p>}
     </div>}
   </section>;
 }
