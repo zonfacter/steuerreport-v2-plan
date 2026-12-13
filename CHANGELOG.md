@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc51 - 2026-12-13 (Releasekandidat)
+
+- Gebühren im erhaltenen Token eines Krypto-Swaps zeigen im Kursnachweis
+  und Jahres-ZIP den belegten EUR-Referenzwert samt Preisquelle. Bei offener
+  Zuordnung fließt der Referenzwert nicht als zusätzlicher Euroabzug ein.
+
 ## 0.2.0rc50 - 2026-12-13 (Releasekandidat)
 
 - Jahres-PDF und ZIP berücksichtigen Änderungen an den privaten

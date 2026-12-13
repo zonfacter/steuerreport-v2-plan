@@ -946,7 +946,13 @@ class TaxService:
             )
             # A sale's received-asset fee is valued in the proceeds calculation.
             if capture == "acquisition" and event.quantity > 0:
-                self._record_valuation(event, "fee", asset, quantity, None, "quantity_only", allocation=allocation)
+                point = self._swap_market_price(event, asset) if is_ordinary_crypto_swap(event) else None
+                # Der Kurs belegt den Gegenwert der Gebuehrenmenge. Die Kostenrolle bleibt offen.
+                self._record_valuation(
+                    event, "fee", asset, quantity, None, "quantity_only", allocation=allocation,
+                    unit_price=point.price_eur if point else None, point=point,
+                    reference_amount=quantity * point.price_eur if point else None,
+                )
             return _TradeFeeAccounting(
                 asset, quantity, None, False, allocation,
             )
@@ -1440,15 +1446,19 @@ class TaxService:
     def _asset_value_eur(self, asset: str, quantity: Decimal, at: datetime) -> Decimal | None:
         return self._valued_asset(asset, quantity, at)
 
+    def _swap_market_price(self, event: CanonicalEvent, asset: str) -> PricePoint | None:
+        return self.price_lookup.at_or_before(
+            asset, event.event_time, allow_derived=event.source.strip().lower() != "solana_rpc",
+        )
+
     def _swap_tax_values(self, event: CanonicalEvent) -> _SwapTaxValues | None:
         if not is_ordinary_crypto_swap(event) or event.quote_asset is None or event.quote_quantity is None:
             return None
         base = (event.asset, abs(event.quantity))
         quote = (event.quote_asset, abs(event.quote_quantity))
         given, received = (quote, base) if event.quantity > 0 else (base, quote)
-        allow_derived = event.source.strip().lower() != "solana_rpc"
-        given_price = self.price_lookup.at_or_before(given[0], event.event_time, allow_derived=allow_derived)
-        received_price = self.price_lookup.at_or_before(received[0], event.event_time, allow_derived=allow_derived)
+        given_price = self._swap_market_price(event, given[0])
+        received_price = self._swap_market_price(event, received[0])
         use_fallback = received_price is None and given_price is not None
         proceeds = self._record_swap_value(
             event, "disposal_proceeds", "given_fallback" if use_fallback else "received",
@@ -1511,14 +1521,14 @@ class TaxService:
         self, event: CanonicalEvent, role: str, asset: str, quantity: Decimal,
         amount: Decimal | None, method: str, *, at: datetime | None = None,
         unit_price: Decimal | None = None, allocation: str | None = None,
-        linked_event_id: str | None = None, point=None,
+        linked_event_id: str | None = None, point=None, reference_amount: Decimal | None = None,
     ) -> None:
         if self.valuation_recorder is None:
             return
         transaction_quantity = abs(event.quantity) if role in ("trade_buy", "trade_sell", "swap") else None
         self.valuation_recorder.add(TaxValuationEntry(
             role=role, asset=asset, quantity=quantity, amount_eur=amount, unit_price_eur=unit_price,
-            method=method, valuation_at=self._normalize_datetime(at or event.event_time),
+            reference_amount_eur=reference_amount, method=method, valuation_at=self._normalize_datetime(at or event.event_time),
             source_event_id=event.event_id, linked_event_id=linked_event_id, allocation=allocation,
             transaction_asset=event.asset if transaction_quantity is not None else None,
             transaction_quantity=transaction_quantity,

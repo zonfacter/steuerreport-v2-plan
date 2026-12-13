@@ -87,6 +87,13 @@ def test_rebuild_records_only_applied_trade_prices_and_fee_roles(tmp_path, monke
     assert next(line for line in run.tax_lines if line.source_event_id == swap.event_id).disposal_proceeds_eur == Decimal("27.30")
     assert swapped["fee"]["method"] == "quantity_only"
     assert swapped["fee"]["amount_eur"] is None
+    assert swapped["fee"]["allocation"] == "review_required"
+    assert Decimal(swapped["fee"]["reference_amount_eur"]) == Decimal("0.91")
+    assert swapped["fee"]["price_id"] == proceeds["price_id"] == selected.price_id
+    assert swapped["fee"]["unit_price_eur"] == proceeds["unit_price_eur"]
+    assert swapped["fee"]["price_reference_at"] == proceeds["price_reference_at"]
+    assert next(lot for lot in run.lots if lot.source_event_id == swap.event_id).quantity_total == 29
+    assert [line.asset for line in run.tax_lines if line.source_event_id == swap.event_id] == ["BTC"]
     old = read_tax_valuation(store, swap.event_id)
     orphaned = run.tax_lines[0].model_copy(update={"lot_id": "orphan"})
     with pytest.raises(ValueError, match="Tabellentausch"):
@@ -138,10 +145,13 @@ def test_swap_sale_and_fee_in_received_asset_use_same_price(tmp_path):
 def test_swap_fallback_is_only_for_proceeds(tmp_path, available):
     store = DuckDbStore(tmp_path / "synthetic-swap-fallback.duckdb")
     trade(store, 1, "SOL", "2", "EUR", "100")
-    swap = trade(store, 2, "JUP", "10", "SOL", "1")
+    swap = trade(store, 2, "JUP", "10", "SOL", "1", fee=("JUP", "0.01"))
     point = price(store, 2, 11, "SOL" if available == "given" else "JUP", "30", "synthetic:market")
     TaxService(store).rebuild_fifo()
-    proceeds, basis = read_tax_valuation(store, swap.event_id).entries
+    proceeds, basis, fee = read_tax_valuation(store, swap.event_id).entries
+    assert fee.amount_eur is None and fee.allocation == "review_required"
+    assert fee.reference_amount_eur == (None if available == "given" else Decimal("0.30"))
+    assert fee.price_id == (None if available == "given" else point.price_id)
     assert proceeds.price_id == point.price_id
     assert proceeds.swap_price_basis == ("given_fallback" if available == "given" else "received")
     assert basis.swap_price_basis == "given"

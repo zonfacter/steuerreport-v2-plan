@@ -9,6 +9,7 @@ type ValuationEntry = {
   asset: string;
   quantity: string;
   amount_eur: string | null;
+  reference_amount_eur?: string | null;
   unit_price_eur: string | null;
   transaction_asset: string | null;
   transaction_unit_price_eur: string | null;
@@ -99,47 +100,56 @@ export function TransactionValuation({ eventId }: { eventId: string }) {
     </Empty>}
     {data?.status === "recorded" && <>
       {data.recorded_at && <p>Steuerlauf vom {timestamp(data.recorded_at)}.</p>}
-      {data.entries.map((entry, index) => <details key={index} open={index === 0}>
-        <summary>{entry.swap_effect ? swapEffects[entry.swap_effect] : (roles[entry.role] ?? entry.role)} · {exact(entry.amount_eur, "EUR")}</summary>
-        <dl className="wsFacts">
-          <Fact label="Bewertungsmethode" value={methods[entry.method] ?? entry.method} />
-          {entry.swap_price_basis && <Fact label="Kursseite" value={swapPriceBases[entry.swap_price_basis]} />}
-          <Fact label="Bewertungsgrundlage" value={exact(entry.quantity, entry.asset)} />
-          <Fact label="EUR je Einheit der Bewertungsgrundlage" value={exact(entry.unit_price_eur, `EUR / ${entry.asset}`)} />
-          {entry.transaction_asset && entry.transaction_asset !== entry.asset && <Fact
-            label={entry.swap_effect ? `Rechnerischer EUR-Wert je ${entry.transaction_asset}` : "Rechnerischer EUR-Wert je gehandelter Einheit"}
-            value={exact(entry.transaction_unit_price_eur, `EUR / ${entry.transaction_asset}`)}
-          />}
-          <Fact label="Bewertungszeitpunkt" value={timestamp(entry.valuation_at)} />
-          {entry.allocation && <Fact label="Gebührenbehandlung" value={allocations[entry.allocation] ?? entry.allocation} />}
-          {entry.price_id && <>
-            <Fact label="Kursquelle" value={entry.price_source} />
-            <Fact label="Preis-ID" value={entry.price_id} />
-            <Fact label="Referenzzeit des Kurspunkts" value={entry.price_reference_at && timestamp(entry.price_reference_at)} />
-            <Fact label="Beobachtungszeit laut Kursimport" value={entry.price_observed_at && timestamp(entry.price_observed_at)} />
-            <Fact label="Herkunft der Kursangaben" value={entry.price_origin && origins[entry.price_origin]} />
-            {entry.price_original_currency && <Fact
-              label="Originalkurs"
-              value={exact(entry.price_original_value, `${entry.price_original_currency} / ${entry.asset}`)}
+      {data.entries.map((entry, index) => {
+        const quantityOnly = entry.method === "quantity_only";
+        const feeReference = quantityOnly ? exact(entry.reference_amount_eur ?? null, "EUR", "") : "";
+        return <details key={index} open={index === 0}>
+          <summary>{entry.swap_effect ? swapEffects[entry.swap_effect] : (roles[entry.role] ?? entry.role)} · {quantityOnly ? "Menge erfasst" : exact(entry.amount_eur, "EUR")}</summary>
+          <dl className="wsFacts">
+            <Fact label="Bewertungsmethode" value={methods[entry.method] ?? entry.method} />
+            {entry.swap_price_basis && <Fact label="Kursseite" value={swapPriceBases[entry.swap_price_basis]} />}
+            <Fact label={quantityOnly ? "Gebührenmenge" : "Bewertungsgrundlage"} value={exact(entry.quantity, entry.asset)} />
+            {quantityOnly && <Fact label="EUR-Referenzwert zur Einordnung" value={feeReference || "Kein Referenzwert gespeichert"} />}
+            {(!quantityOnly || feeReference) && <Fact
+              label={quantityOnly ? "Referenzkurs je Einheit" : "EUR je Einheit der Bewertungsgrundlage"}
+              value={exact(entry.unit_price_eur, `EUR / ${entry.asset}`)}
             />}
-            {entry.fx_rate_to_eur && <>
-              <Fact label="Verwendeter Wechselkurs" value={exact(entry.fx_rate_to_eur, `EUR / ${entry.price_original_currency}`)} />
-              <Fact label="FX-Quelle" value={entry.fx_source} />
-              <Fact label="FX-Referenztag" value={entry.fx_date} />
+            {entry.transaction_asset && entry.transaction_asset !== entry.asset && <Fact
+              label={entry.swap_effect ? `Rechnerischer EUR-Wert je ${entry.transaction_asset}` : "Rechnerischer EUR-Wert je gehandelter Einheit"}
+              value={exact(entry.transaction_unit_price_eur, `EUR / ${entry.transaction_asset}`)}
+            />}
+            <Fact label={quantityOnly ? "Buchungszeitpunkt" : "Bewertungszeitpunkt"} value={timestamp(entry.valuation_at)} />
+            {entry.allocation && <Fact label="Gebührenbehandlung" value={allocations[entry.allocation] ?? entry.allocation} />}
+            {entry.price_id && <>
+              <Fact label="Kursquelle" value={entry.price_source} />
+              <Fact label="Preis-ID" value={entry.price_id} />
+              <Fact label="Referenzzeit des Kurspunkts" value={entry.price_reference_at && timestamp(entry.price_reference_at)} />
+              <Fact label="Beobachtungszeit laut Kursimport" value={entry.price_observed_at && timestamp(entry.price_observed_at)} />
+              <Fact label="Herkunft der Kursangaben" value={entry.price_origin && origins[entry.price_origin]} />
+              {entry.price_original_currency && <Fact
+                label="Originalkurs"
+                value={exact(entry.price_original_value, `${entry.price_original_currency} / ${entry.asset}`)}
+              />}
+              {entry.fx_rate_to_eur && <>
+                <Fact label={quantityOnly ? "Wechselkurs der Referenz" : "Verwendeter Wechselkurs"}
+                  value={exact(entry.fx_rate_to_eur, `EUR / ${entry.price_original_currency}`)} />
+                <Fact label="FX-Quelle" value={entry.fx_source} />
+                <Fact label="FX-Referenztag" value={entry.fx_date} />
+              </>}
+              {entry.import_preview_id && <Fact label="Preisimport-ID" value={entry.import_preview_id} />}
+              {entry.import_preview_id && entry.source_sha256.length > 0 && <Fact label="Originalbelege" value={
+                <ul>{entry.source_sha256.map((hash, index) => <li key={hash}>
+                  <a href={`${API_BASE}/api/v1/prices/historical/previews/${encodeURIComponent(entry.import_preview_id!)}/evidence/${encodeURIComponent(hash)}`}
+                    target="_blank" rel="noreferrer">Originalbeleg {index + 1} öffnen</a>
+                  <br /><code>{hash}</code>
+                </li>)}</ul>
+              } />}
             </>}
-            {entry.import_preview_id && <Fact label="Preisimport-ID" value={entry.import_preview_id} />}
-            {entry.import_preview_id && entry.source_sha256.length > 0 && <Fact label="Originalbelege" value={
-              <ul>{entry.source_sha256.map((hash, index) => <li key={hash}>
-                <a href={`${API_BASE}/api/v1/prices/historical/previews/${encodeURIComponent(entry.import_preview_id!)}/evidence/${encodeURIComponent(hash)}`}
-                  target="_blank" rel="noreferrer">Originalbeleg {index + 1} öffnen</a>
-                <br /><code>{hash}</code>
-              </li>)}</ul>
-            } />}
-          </>}
-          {entry.source_event_id !== eventId && <Fact label="Herkunftsereignis" value={entry.source_event_id} />}
-          {entry.linked_event_id && entry.linked_event_id !== eventId && <Fact label="Verknüpftes Ereignis" value={entry.linked_event_id} />}
-        </dl>
-      </details>)}
+            {entry.source_event_id !== eventId && <Fact label="Herkunftsereignis" value={entry.source_event_id} />}
+            {entry.linked_event_id && entry.linked_event_id !== eventId && <Fact label="Verknüpftes Ereignis" value={entry.linked_event_id} />}
+          </dl>
+        </details>;
+      })}
     </>}
   </section>;
 }
