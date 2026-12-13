@@ -31,8 +31,7 @@ def encode(original):
     return base64.b64encode(json.dumps(original).encode()).decode()
 
 
-@pytest.fixture
-def v1_fx_case(tmp_path, monkeypatch):
+def _v1_fx_case(tmp_path, monkeypatch, symbol, payload):
     def no_network(*args, **kwargs):
         raise AssertionError("the original preview must use only supplied files")
 
@@ -40,16 +39,16 @@ def v1_fx_case(tmp_path, monkeypatch):
     store = DuckDbStore(tmp_path / "synthetic.duckdb")
     day = datetime(2024, 1, 1, tzinfo=UTC)
     batch = store.create_import_batch(ImportBatchCreate(source="synthetic"))
-    raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json='{"network":"bitcoin"}'))
+    raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(payload)))
     income = store.add_canonical_event(CanonicalEventCreate(
         source="synthetic", source_ref="first", event_type="reward",
-        asset="BTC", quantity="1", event_time=day.replace(hour=12), raw_object_id=raw.raw_object_id,
+        asset=symbol, quantity="1", event_time=day.replace(hour=12), raw_object_id=raw.raw_object_id,
     ))
     cache = tmp_path / "synthetic.sqlite"
     with closing(sqlite3.connect(cache)) as con:
         con.execute("create table fx_cache (rate_date, base_ccy, quote_ccy, rate, source, source_rate_date)")
         con.executemany("insert into fx_cache values (?, ?, ?, ?, ?, ?)", [
-            ("2024-01-01", "BTC", "USD", "100", "yahoo_finance_history:BTC-USD", "2024-01-01"),
+            ("2024-01-01", symbol, "USD", "100", f"yahoo_finance_history:{symbol}-USD", "2024-01-01"),
             ("2023-12-29", "USD", "EUR", "0.900", "frankfurter_timeseries", "2023-12-29"),
         ])
         con.commit()
@@ -59,7 +58,7 @@ def v1_fx_case(tmp_path, monkeypatch):
         "chart": {
             "error": None,
             "result": [{
-                "meta": {"symbol": "BTC-USD", "currency": "USD", "dataGranularity": "1d", "exchangeTimezoneName": "UTC"},
+                "meta": {"symbol": f"{symbol}-USD", "currency": "USD", "dataGranularity": "1d", "exchangeTimezoneName": "UTC"},
                 "timestamp": [int(day.timestamp())],
                 "indicators": {"quote": [{"close": [100]}]},
             }],
@@ -72,12 +71,17 @@ def v1_fx_case(tmp_path, monkeypatch):
     request = {
         "db_path": str(cache),
         "binding": candidate["binding"],
-        "asset": "BTC",
+        "asset": symbol,
         "price_date": day.date().isoformat(),
         "asset_original_base64": encode(asset),
         "fx_original_base64": encode(fx),
     }
     return client, store, day, cache, income, asset, fx, request
+
+
+@pytest.fixture
+def v1_fx_case(tmp_path, monkeypatch):
+    return _v1_fx_case(tmp_path, monkeypatch, "BTC", {"network": "bitcoin"})
 
 
 def test_v1_fx_original_preview_binds_both_originals_without_applying(v1_fx_case):
@@ -170,8 +174,12 @@ def _confirmed_input(client, request):
     }
 
 
-def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(v1_fx_case):
-    client, store, day, cache, income, _, fx, request = v1_fx_case
+@pytest.mark.parametrize(("symbol", "payload"), [
+    ("BTC", {"network": "bitcoin"}),
+    ("ETH", {"network": "ethereum", "chain": "eip155:1", "chain_id": 1, "asset": "ETH"}),
+], ids=["btc", "eth"])
+def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(tmp_path, monkeypatch, symbol, payload):
+    client, store, day, cache, income, _, fx, request = _v1_fx_case(tmp_path, monkeypatch, symbol, payload)
     snapshots = TaxFilingSnapshotService(store)
     package = _package(2023)
     saved = snapshots.capture_package(year=2023, package_bytes=package,
@@ -189,6 +197,8 @@ def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(v1_
     checks = preview["v1_fx_evidence"]
     assert preview["status"] == "ready" and preview["requests_started"] == 0
     assert not preview["writes_financial_data"] and not store.list_price_points()
+    assert checks["asset_original"]["provider_id"] == f"{symbol}-USD"
+    assert preview["rows"][0]["asset"] == symbol
     assert str(cache) not in response.text and submit["asset_original_base64"] not in response.text
     assert checks["asset_original"]["price_observed_at"] is checks["fx_original"]["fx_observed_at"] is None
     assert preview["rows"][0]["valuation_origin"]["price_observed_at"] is None
@@ -231,7 +241,7 @@ def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(v1_
 
     original_cache = cache.read_bytes()
     with closing(sqlite3.connect(cache)) as con:
-        con.execute("update fx_cache set rate = '102' where base_ccy = 'BTC'")
+        con.execute("update fx_cache set rate = '102' where base_ccy = ?", [symbol])
         con.commit()
     response = client.post(preview_route + "/apply", json=apply)
     assert response.status_code == 409 and not store.list_price_points()
@@ -254,16 +264,16 @@ def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(v1_
     })
     assert duplicate.status_code == 409
     price, = store.list_price_points()
-    assert price.price_eur == Decimal("90") and len(store.list_review_decisions()) == 1
+    assert price.asset == symbol and price.price_eur == Decimal("90") and len(store.list_review_decisions()) == 1
     acquired, = read_tax_valuation(store, income.event_id).entries
     assert acquired.price_id == price.price_id and acquired.amount_eur == Decimal("90")
     assert acquired.price_observed_at is None and acquired.price_original_currency == "USD"
     assert acquired.fx_rate_to_eur == Decimal("0.9")
     assert acquired.source_sha256 == [submit["expected_asset_sha256"], submit["expected_fx_sha256"]]
     gate = AsOfPriceGateService(store).report(as_of=day.replace(hour=13))
-    btc, = [candidate for candidate in gate.candidates if candidate.asset == "BTC"]
-    assert not gate.strict_ready and not btc.price_time.strict_eligible
-    assert btc.price_time.reference_kind == "daily_reference_candidate"
+    candidate, = [row for row in gate.candidates if row.asset == symbol]
+    assert not gate.strict_ready and not candidate.price_time.strict_eligible
+    assert candidate.price_time.reference_kind == "daily_reference_candidate"
     assert snapshots.get(saved.snapshot_id) == before_snapshot
     assert snapshots.read_package(saved.snapshot_id) == package
     assert cache.read_bytes() == original_cache
@@ -291,4 +301,68 @@ def test_v1_fx_confirmed_preview_rejects_unproven_asset_and_changed_need(v1_fx_c
     })
     assert response.status_code == 409
     assert response.json()["errors"][0]["code"] == "historical_price_v1_identity_unproved"
+    assert not store.list_price_points()
+
+
+@pytest.mark.parametrize("payload", [
+    {"network": "ethereum", "asset": "WETH"},
+    {"network": "ethereum", "contract_address": "0x" + "e" * 40},
+    {"network": "polygon"},
+    {"network": "ethereum", "chain": "polygon"},
+    {"network": "ethereum", "chain_id": 137},
+    {"network": "ethereum", "token_standard": "ERC-20"},
+    {"asset": "ETH"},
+], ids=["wrapped-symbol", "contract", "wrong-network", "conflict", "foreign-chain-id", "token-standard", "missing-network"])
+def test_v1_fx_eth_rejects_ambiguous_or_nonnative_original(tmp_path, monkeypatch, payload):
+    client, store, _, _, _, _, _, request = _v1_fx_case(tmp_path, monkeypatch, "ETH", payload)
+    submit = _confirmed_input(client, request)
+    response = client.post(HISTORY_ROUTE + "/v1-fx-previews", json=submit)
+    assert response.status_code == 409, response.text
+    assert response.json()["errors"][0]["code"] in {
+        "historical_price_v1_identity_unproved", "historical_price_v1_need_not_open",
+    }
+    wrapped = client.post(HISTORY_ROUTE + "/v1-fx-previews", json={**submit, "asset": "WETH"})
+    assert wrapped.status_code == 409
+    assert wrapped.json()["errors"][0]["code"] == "historical_price_v1_asset_unsupported"
+    assert not store.list_price_points() and not store.list_review_decisions()
+
+
+@pytest.mark.parametrize("fee_symbol", ["ETH", "WETH"], ids=["same-native-fee", "wrapped-fee"])
+def test_v1_fx_eth_checks_quote_and_fee_originals_for_same_day(tmp_path, monkeypatch, fee_symbol):
+    client, store, day, _, _, _, _, request = _v1_fx_case(tmp_path, monkeypatch, "ETH", {"network": "ethereum"})
+    batch = store.create_import_batch(ImportBatchCreate(source="synthetic", filename="eth-rollen"))
+    raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps({
+        "quote_network": "eth", "quote_asset": "ETH", "fee_network": "ethereum",
+        "fee_asset": fee_symbol, "network": "bitcoin",
+    })))
+    store.add_canonical_event(CanonicalEventCreate(
+        source="synthetic", source_ref="quote-and-fee", event_type="trade",
+        asset="BTC", quantity="-0.01", quote_asset="ETH", quote_quantity="1",
+        fee_asset="ETH", fee_quantity="0.05", event_time=day.replace(hour=13), raw_object_id=raw.raw_object_id,
+    ))
+    candidate = client.post(CACHE_ROUTE + "/preview", json={"db_path": request["db_path"]}).json()["data"]
+    assert sum(row["asset"] == "ETH" for row in candidate["importable"]) > 1
+    submit = _confirmed_input(client, {**request, "binding": candidate["binding"]})
+    response = client.post(HISTORY_ROUTE + "/v1-fx-previews", json=submit)
+    if fee_symbol == "ETH":
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["prices_count"] == 1
+    else:
+        assert response.status_code == 409, response.text
+        assert response.json()["errors"][0]["code"] == "historical_price_v1_identity_unproved"
+    assert not store.list_price_points() and not store.list_review_decisions()
+
+
+def test_v1_fx_different_eth_cache_rates_still_require_review(tmp_path, monkeypatch):
+    client, store, _, cache, _, _, _, request = _v1_fx_case(tmp_path, monkeypatch, "ETH", {"network": "ethereum"})
+    with closing(sqlite3.connect(cache)) as con:
+        con.execute("insert into fx_cache values (?, ?, ?, ?, ?, ?)",
+                    ("2024-01-01", "ETH", "USD", "101", "yahoo_finance_history:ETH-USD", "2024-01-01"))
+        con.commit()
+    candidate = client.post(CACHE_ROUTE + "/preview", json={"db_path": str(cache)}).json()["data"]
+    assert candidate["importable_count"] == 0
+    assert candidate["missing"][0]["reason"] == "asset_usd_ambiguous"
+    response = client.post(CACHE_ROUTE + "/evidence-preview", json={**request, "binding": candidate["binding"]})
+    assert response.status_code == 409
+    assert response.json()["errors"][0]["code"] == "v1_fx_cache_evidence_candidate_missing"
     assert not store.list_price_points()

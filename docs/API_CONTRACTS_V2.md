@@ -27,6 +27,12 @@ maximal 3600 Sekunden vom urspruenglichen Zielzeitpunkt entfernt; Such-
 alternativen verschieben dieses Fenster nicht. Suchversuche und erfolgreich
 aufgeloeste Provider-ID bleiben in der Vorschau nachvollziehbar.
 
+Die Vorschau bezieht die Solana-Mint der Haupt-, Gegen- und Gebührenbuchung
+aus deren jeweiligen Rohdatenfeldern `mint`, `quote_mint` und `fee_mint`.
+Unterschiedliche Mints mit gleichem Buchungssymbol sperren den Kursabruf zur
+Prüfung über Jahresfilter hinweg. Ein DefiLlama-Quote für einen SPL-Token muss
+unter dem exakten Netzwerk-/Mint-Schlüssel in der Anbieterantwort stehen.
+
 Gespeicherte Legacy-Zuordnungen rekonstruieren keine Original-Mint aus einem
 grossgeschriebenen Asset-Alias. Explizite Original-Mints beziehungsweise die
 erhaltene Schreibweise einer exakten `solana:`-Provider-ID bleiben nutzbar;
@@ -1673,12 +1679,17 @@ berechnet den Pruefwert fuer die Antwort.
 `POST /api/v1/prices/historical/v1-fx-previews`
 
 Erstellt aus dem Belegabgleich eine bestaetigungsfaehige Preisvorschau fuer
-genau einen BTC/USD-Tagesclose und die passende Frankfurter-USD/EUR-Referenz.
+genau einen nativen BTC/USD- oder ETH/USD-Tagesclose und die passende
+Frankfurter-USD/EUR-Referenz.
 Zusaetzlich zum Belegabgleich erwartet der Aufruf `request_id`,
 `expected_asset_sha256` und `expected_fx_sha256` aus dessen Ergebnis. Jede
-beobachtete BTC-Rolle am betroffenen UTC-Tag muss im Originalobjekt das
-Netzwerk Bitcoin belegen. Widerspruechliche Identitaeten, bereits abgedeckte
-Tage und andere Asset-/Anbieterkombinationen bleiben zur Pruefung offen.
+beobachtete Handels-, Gegen- und Gebuehrenrolle des Assets muss am
+betroffenen UTC-Tag im Originalobjekt das native Netzwerk Bitcoin bzw.
+Ethereum-Mainnet belegen. Angaben zu fremden Netzwerken, Contract- oder
+Mint-Adressen sowie widerspruechliche Originalsymbole bleiben zur Pruefung
+offen. Mehrere Buchungsrollen duerfen denselben belegten Tageskurs teilen.
+Widerspruechliche Cache-Zeilen, bereits abgedeckte Tage und andere
+Asset-/Anbieterkombinationen werden abgewiesen.
 
 Die Preis- und FX-Datei bleiben getrennt im privaten Vorschauarchiv erhalten.
 Der lokale SQLite-Pfad wird ausschliesslich intern fuer die erneute Pruefung

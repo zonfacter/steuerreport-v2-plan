@@ -114,7 +114,8 @@ class V1FxCacheImporter:
         if preview.binding != binding:
             raise V1FxCacheEvidenceError("v1_fx_cache_evidence_basis_changed")
         candidates = [row for row in rows if row.asset == asset.upper() and row.price_date == price_date]
-        if len(candidates) != 1:
+        # Mehrere Bedarfsrollen koennen dieselbe bereits gepruefte Kurszeile projizieren.
+        if not candidates or any(candidate != candidates[0] for candidate in candidates[1:]):
             raise V1FxCacheEvidenceError("v1_fx_cache_evidence_candidate_missing")
         return candidates[0]
 

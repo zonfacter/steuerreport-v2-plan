@@ -67,7 +67,7 @@ PURPOSE_OVERRIDES = {
     ("POST", "/api/v1/prices/import/v1-fx-cache"): "Blockiert direkte V1-Cache-Uebernahme ohne geprueften Vertrag",
     ("POST", "/api/v1/prices/historical/plan"): "Plant historische Tagespreise lokal mit Jahresuebersicht und reiner Listenpagination",
     ("POST", "/api/v1/prices/historical/manual-previews"): "Prueft einen einzelnen manuellen EUR- oder USD/FX-Originalbeleg in einer isolierten Vorschau ohne Anbieterabruf",
-    ("POST", "/api/v1/prices/historical/v1-fx-previews"): "Berechnet die isolierte Kursvorschau fuer einen gebundenen BTC-Tageskurs aus getrennten Originalen",
+    ("POST", "/api/v1/prices/historical/v1-fx-previews"): "Berechnet die isolierte Kursvorschau fuer einen nativen BTC- oder ETH-Tageskurs aus getrennten Originalen",
     ("POST", "/api/v1/prices/historical/previews"): "Sammelt bestaetigte Preisbelege und berechnet eine isolierte Vorschau",
     ("POST", "/api/v1/prices/historical/previews/{request_id}/continue"): "Ergaenzt eine kumulative Preisvorschau nach erneuter externer Bestaetigung",
     ("POST", "/api/v1/prices/historical/previews/{request_id}/apply"): "Uebernimmt bestaetigte Preise und Neuberechnung bei unveraenderten Quellen",

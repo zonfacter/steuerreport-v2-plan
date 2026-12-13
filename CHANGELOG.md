@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Historische Kurse für Solana-Tokens berücksichtigen die Original-Mint
+  der Haupt-, Gegen- und Gebührenbuchung und prüfen Konflikte über Jahresgrenzen.
+
 - Für Contract-Preise aus einer individuellen Börsenzuordnung verlangt die
   historische Kursvorschau Originalbelege zu Netzwerk und Contract.
   Sie weist unklare Fälle zur Prüfung aus.
@@ -24,9 +27,10 @@
 - Die V1-Kursprüfung vergleicht Yahoo-Tageskurse und Frankfurter-
   Wechselkurswerte aus getrennten Originaldateien mit einem gebundenen
   Kandidaten. Der Prüfwert verweist auf beide Original-Hashes.
-- Ein belegter nativer Bitcoin-Tageskurs aus V1 kann mit beiden Originalen
-  über die historische Preisvorschau bestätigt und neu berechnet werden.
-  Preis- und FX-Quelltag bleiben als Tagesreferenzen nachvollziehbar.
+- Belegte native Tageskurse aus V1 für Bitcoin und Ether können mit
+  beiden Originalen über die historische Preisvorschau bestätigt und neu
+  berechnet werden. Preis- und FX-Quelltag bleiben als Tagesreferenzen
+  nachvollziehbar. Fremde Netzwerke und Contract-Token bleiben zur Prüfung.
 
 - Der Jahres-PDF-Export hält die Datenbanksperre beim Rendern und Aufteilen
   nicht mehr. Ändert sich der Berechnungsstand währenddessen, fordert der
