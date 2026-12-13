@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { externalPriceBackfillError } from "./external-price-backfill-error";
 import { newRequestId } from "./request-id";
-import { CurrentPriceRequestStatus, rememberCurrentPriceRequest, rememberHistoricalPriceRequest } from "./workspace/CurrentPriceRequestStatus";
+import { CurrentPriceRequestStatus, rememberHistoricalPriceRequest } from "./workspace/CurrentPriceRequestStatus";
 import type { PriceTimeAssessment } from "./workspace/PriceTimeEvidence";
 import { PriceAdmissionEvidence } from "./workspace/PriceAdmissionEvidence";
 import type { PriceAdmissionReport } from "./workspace/PriceAdmission";
@@ -23,6 +23,7 @@ import { ReviewWorkspace } from "./workspace/ReviewWorkspace";
 import { YearWorkspace } from "./workspace/YearWorkspace";
 import { ExportConfirmation, exportWarningMessages } from "./workspace/ExportWarnings";
 import { PriceWorkspace } from "./workspace/PriceWorkspace";
+import { ManualMarketRefresh } from "./workspace/ManualMarketRefresh";
 import { LotOriginDetails, LOT_CLASS_LABELS, LOT_LINEAGE_LABELS } from "./workspace/LotOriginDetails";
 import { navigateView, useViewState } from "./workspace/view-state";
 import {
@@ -3303,7 +3304,6 @@ function App() {
     return HELP_TOPICS.some((topic) => topic.id === requested) ? requested! : "all";
   });
   const refreshRunId = useRef(0);
-  const currentBackfillInFlight = useRef(false);
   const historicalBackfillInFlight = useRef(false);
   const [sourceRefreshLoading, setSourceRefreshLoading] = useState(false);
   const [sourceRegistryRunLoading, setSourceRegistryRunLoading] = useState(false);
@@ -4909,55 +4909,6 @@ function App() {
     }
   }
 
-  async function backfillCurrentPortfolioPrices(maxRequests: string, dryRun: boolean, assets: string) {
-    if (currentBackfillInFlight.current) return;
-    if (!dryRun && !window.confirm("Kurse extern abrufen, neue Preiszeilen speichern und die Pipeline neu berechnen? Keine Jahresfreigabe. Vor einer Wiederholung Preisbestand und Pipelinefolgen pruefen. Anbieterlimits und moegliche Tarifkosten beachten.")) return;
-    currentBackfillInFlight.current = true;
-    setLoading(true);
-    setError(null);
-    try {
-      const requestId = dryRun ? null : newRequestId();
-      if (requestId) rememberCurrentPriceRequest(requestId);
-      const assetFilter = assets
-        .split(",")
-        .map((asset) => asset.trim().toUpperCase())
-        .filter((asset) => asset.length > 0);
-      const response = await postApiResponse<Record<string, unknown>>(
-        "/api/v1/prices/backfill/current-portfolio",
-        {
-          provider: "coingecko",
-          assets: assetFilter,
-          max_requests: Number(maxRequests),
-          dry_run: dryRun,
-          request_id: requestId,
-          confidence: "0.95"
-        },
-        180_000
-      );
-      const result = response.data;
-      const warning = response.warnings.map((item) => item.message).join(" ");
-      const resultNotice = (
-        (dryRun
-          ? `Aktuelle Portfolio-Preise geplant: ${String(result.planned_jobs ?? 0)} Jobs`
-          : `Aktuelle Portfolio-Preise importiert: ${String(result.imported_prices ?? 0)} Preise`) + (warning ? ` ${warning}` : "")
-      );
-      setNotice(resultNotice);
-      const partial = result.pipeline_status === "failed"
-        ? `Pipeline fehlgeschlagen; Folgen unbekannt oder teilweise. Bestaetigte Preis-IDs: ${Array.isArray(result.stored_price_ids) ? result.stored_price_ids.join(", ") : "unbekannt"}. Vor Wiederholung Zustand pruefen.`
-        : null;
-      if (partial) setError(partial);
-      try { await refresh(true, true); } finally {
-        setNotice(resultNotice);
-        if (partial) setError((current) => current?.includes(partial) ? current : current ? `${partial} ${current}` : partial);
-      }
-    } catch (caught) {
-      setError("Aktueller Preisbackfill fehlgeschlagen oder Antwort ausgeblieben. Speicher- und Pipelinezustand koennen unbekannt sein. Vor Wiederholung Preisbestand und abgeleitete Daten pruefen.");
-      setLoading(false);
-    } finally {
-      currentBackfillInFlight.current = false;
-    }
-  }
-
   async function addPriceGapDecision(scope: string, decisionStatus: string) {
     if (!scope.trim()) {
       return;
@@ -5693,7 +5644,6 @@ function App() {
           onAddPrice={addPrice}
           onImportPriceCsv={importPriceCsv}
           onBackfillExternalPrices={backfillExternalPrices}
-          onBackfillCurrentPortfolioPrices={backfillCurrentPortfolioPrices}
           onAddPriceGapDecision={addPriceGapDecision}
           onAddPriceQualityDecision={addPriceQualityDecision}
           onAddStablecoinFxAnchorDecision={addStablecoinFxAnchorDecision}
@@ -5895,7 +5845,6 @@ function Content({
   onAddPrice,
   onImportPriceCsv,
   onBackfillExternalPrices,
-  onBackfillCurrentPortfolioPrices,
   onAddPriceGapDecision,
   onAddPriceQualityDecision,
   onAddStablecoinFxAnchorDecision,
@@ -6019,7 +5968,6 @@ function Content({
   onAddPrice: (asset: string, priceEur: string, pricedAt: string, source: string, confidence: string) => void;
   onImportPriceCsv: (content: string, defaultSource: string) => void;
   onBackfillExternalPrices: (maxRequests: string, provider: string, dryRun: boolean, assets: string) => void;
-  onBackfillCurrentPortfolioPrices: (maxRequests: string, dryRun: boolean, assets: string) => void;
   onAddPriceGapDecision: (scope: string, decisionStatus: string) => void;
   onAddPriceQualityDecision: (row: Record<string, unknown>, decisionStatus: string) => void;
   onAddStablecoinFxAnchorDecision: (row: Record<string, unknown>, action: string) => void;
@@ -6179,7 +6127,7 @@ function Content({
   if (active === "portfolio") {
     if (portfolioViewMode === "prices") return <Stack>
       <div className="wsActionFooter"><button type="button" onClick={() => onPortfolioViewModeChange("overview")}>Portfolio-Übersicht</button><button type="button" onClick={() => onPortfolioViewModeChange("expert")}>Preisbelege / CSV im Expertenmodus</button></div>
-      <PriceWorkspace onCurrentPrices={onBackfillCurrentPortfolioPrices} />
+      <PriceWorkspace />
       <details><summary>Historische Direktabrufe (Experten)</summary><CurrentPriceRequestStatus kind="historical" /></details>
     </Stack>;
     return (
@@ -6257,7 +6205,7 @@ function Content({
             <PriceCsvImportForm onImportPriceCsv={onImportPriceCsv} />
             <V1FxCacheImportForm />
             <button type="button" onClick={() => onPortfolioViewModeChange("prices")}>Historische EUR-Preise planen und prüfen</button>
-            <CurrentPortfolioPriceBackfillForm onBackfillCurrentPortfolioPrices={onBackfillCurrentPortfolioPrices} />
+            <ManualMarketRefresh />
             <PriceCoveragePanel
               coverage={snapshot.priceCoverage}
               requirements={snapshot.priceRequirements}
@@ -20333,40 +20281,6 @@ function ExternalPriceBackfillForm({
         <label>
           Assets
           <input value={assets} onChange={(event) => setAssets(event.target.value)} />
-        </label>
-        <label className="checkboxLabel">
-          <input type="checkbox" checked={dryRun} onChange={(event) => setDryRun(event.target.checked)} />
-          Dry Run
-        </label>
-      </div>
-    </div>
-  );
-}
-
-function CurrentPortfolioPriceBackfillForm({
-  onBackfillCurrentPortfolioPrices
-}: {
-  onBackfillCurrentPortfolioPrices: (maxRequests: string, dryRun: boolean, assets: string) => void;
-}) {
-  const [maxRequests, setMaxRequests] = useState("50");
-  const [assets, setAssets] = useState("");
-  const [dryRun, setDryRun] = useState(false);
-  return (
-    <div className="panel formPanel">
-      <div className="panelToolbar">
-        <strong>Aktuelle Portfolio-Marktpreise</strong>
-        <button type="button" onClick={() => onBackfillCurrentPortfolioPrices(maxRequests, dryRun, assets)}>
-          {dryRun ? "Planen" : "Importieren"}
-        </button>
-      </div>
-      <div className="formGrid">
-        <label>
-          Assets
-          <input value={assets} onChange={(event) => setAssets(event.target.value)} />
-        </label>
-        <label>
-          Max. Requests
-          <input value={maxRequests} onChange={(event) => setMaxRequests(event.target.value)} />
         </label>
         <label className="checkboxLabel">
           <input type="checkbox" checked={dryRun} onChange={(event) => setDryRun(event.target.checked)} />

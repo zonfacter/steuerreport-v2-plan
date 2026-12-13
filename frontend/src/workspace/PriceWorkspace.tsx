@@ -5,6 +5,7 @@ import { API_BASE } from "../api-base";
 import { ManualHistoricalPriceEvidence } from "./ManualHistoricalPriceEvidence";
 import { PriceImportEvidence, type PreparedPriceBinding } from "./PriceImportEvidence";
 import { CurrentPriceRequestStatus } from "./CurrentPriceRequestStatus";
+import { ManualMarketRefresh } from "./ManualMarketRefresh";
 import { ApiReadError, readApi, timestamp } from "./resource";
 import { ExactQuantity } from "./Ui";
 import { listenView, useViewState } from "./view-state";
@@ -148,7 +149,7 @@ function uuid() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests: string, dryRun: boolean, assets: string) => void }) {
+export function PriceWorkspace() {
   const { view, set } = useViewState("portfolio");
   const { year, asset } = view;
   const [provider, setProvider] = useState<HistoricalPriceQuery["provider"]>("defillama"), [limit, setLimit] = useState("50");
@@ -528,7 +529,7 @@ export function PriceWorkspace({ onCurrentPrices }: { onCurrentPrices: (requests
         <button type="submit" disabled={!mappingAsset.trim() || (!coinId.trim() && !mintId.trim())}><Save size={16} /> Preiszuordnung speichern</button>
       </fieldset></form>
     </details>
-    <section><h3>Manueller Portfolio-Kursabruf</h3><p>Nur für bereits importierte positive Ledger-Bestände. Der Anbieter-Kurszeitpunkt wird in diesem Abrufweg nicht geprüft: Ein heutiger Abruf belegt keinen heutigen Kurs.</p><p className="wsInlineWarning">Der Abruf speichert Preise im gemeinsamen Preis-Ledger und startet die Neuberechnung. Eine fachliche Jahresfreigabe erfolgt dadurch nicht.</p><button type="button" disabled={!!busy || !!recoveryId || !validLimit} onClick={() => onCurrentPrices(limit, true, asset)}>Kursabruf planen</button><button type="button" disabled={!!busy || !!recoveryId || !validLimit} onClick={() => onCurrentPrices(limit, false, asset)}><Download size={16} /> Kurse abrufen und neu berechnen</button></section>
+    <ManualMarketRefresh />
     <CurrentPriceRequestStatus />
     <p>Fehlende Historie oder nicht unterstützte Token: Preisbelege als CSV im Expertenmodus importieren. Keine geschätzten Preise eintragen.</p>
   </section>;
