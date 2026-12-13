@@ -12,6 +12,7 @@ from steuerreport_v2.api.updates import build_updates_router
 from steuerreport_v2.api.history import build_history_router
 from steuerreport_v2.api.historical_prices import build_historical_prices_router
 from steuerreport_v2.api.request_limits import build_request_limits_router
+from steuerreport_v2.api.market_observations import build_market_observations_router
 from steuerreport_v2.domain.external_http import outbound_scope
 
 import csv
@@ -870,6 +871,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     app.include_router(build_history_router(db, lambda: clear_response_cache()))
     app.include_router(build_historical_prices_router(db, lambda: clear_response_cache()))
     app.include_router(build_request_limits_router())
+    app.include_router(build_market_observations_router(db))
     workspace_operation_lock = Lock()
     filing_readiness_snapshot_refresh_lock = Lock()
     installation = InstallationSettingsService(db)

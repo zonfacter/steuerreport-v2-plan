@@ -28,6 +28,7 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     const requests = [];
     const blocked = [];
     let portfolioMode = "empty";
+    let observedPrice = "6.125";
     await page.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -50,11 +51,20 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
         const assets = portfolioMode === "empty" ? [] : [
           row("RECENT", "20", "fresh", portfolioMode === "future" ? 1 : -1),
           row("OLDER", "10", "stale", -5), row("MISSING", "0", "missing", null),
+          row("REJECTED", "0", "missing", null),
         ];
         data = { total_value_eur: assets.length ? "30" : "0", positions: assets,
           asset_summary: assets, account_summary: [], excluded_account_summary: [],
-          valuation_coverage_status: assets.length ? "partial" : "empty", missing_price_assets: assets.length ? ["MISSING"] : [],
+          valuation_coverage_status: assets.length ? "partial" : "empty", missing_price_assets: assets.length ? ["MISSING", "REJECTED"] : [],
+          price_selection_diagnostics: assets.length ? [{ asset: "REJECTED", candidate_count: 1, future_count: 1 }] : [],
         };
+      }
+      if (url.pathname === "/api/v1/prices/market-observations") {
+        const observation = (asset, price_eur, ageDays) => ({
+          asset, price_eur, observed_at: new Date(Date.now() - ageDays * 86400000).toISOString(),
+          fetched_at: new Date().toISOString(), source: "synthetic", provider_id: "test:" + asset,
+        });
+        data = { observations: [observation("RECENT", observedPrice, 1), observation("OLDER", "2.75", 5)] };
       }
       if (url.pathname === "/api/v1/prices/coverage") data = { missing_count: 0, missing_assets: [], missing: [] };
       if (url.pathname === "/api/v1/workspace/sources") data = { sources: [] };
@@ -108,6 +118,22 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     assert.equal(await page.getByLabel("Gemeinsames Steuerjahr").inputValue(), "2024");
 
     portfolioMode = "stored";
+    await page.goto(`${origin}/#dashboard?tab=holdings&year=2024`);
+    await page.reload();
+    const holding = (symbol) => page.getByRole("row").filter({ has: page.getByRole("button", { name: symbol, exact: true }) });
+    await page.getByRole("heading", { name: "30,00 EUR" }).waitFor();
+    await page.getByText("Fehlende Kurse: MISSING", { exact: true }).waitFor();
+    await page.getByText("Keine verwendbare Preiszeile: REJECTED", { exact: true }).waitFor();
+    await holding("REJECTED").getByText("Kurszeitpunkt liegt in der Zukunft", { exact: true }).waitFor();
+    await holding("OLDER").getByText("Marktkurs veraltet", { exact: true }).waitFor();
+    await holding("MISSING").getByText("Keine Marktbeobachtung gespeichert", { exact: true }).waitFor();
+    await holding("RECENT").getByText("6,125", { exact: true }).waitFor();
+    const statusReads = requests.filter((url) => url.pathname === "/api/v1/workspace/status").length;
+    observedPrice = "7.375";
+    await page.evaluate(() => window.dispatchEvent(new Event("steuerreport:market-observations-refresh")));
+    await holding("RECENT").getByText("7,375", { exact: true }).waitFor();
+    assert.equal(requests.filter((url) => url.pathname === "/api/v1/workspace/status").length, statusReads);
+    assert.equal(await page.getByRole("heading", { name: "30,00 EUR" }).count(), 1);
     await page.goto(`${origin}/#portfolio?tab=overview&year=2024`);
     const savedValue = page.locator("section.portfolioDecision");
     await savedValue.getByRole("heading", { name: "30,00 EUR" }).waitFor();

@@ -10,7 +10,7 @@ automatischen Tagesabruf.
 | --- | --- | --- |
 | Yahoo-Tageshistorie | `src/tax_engine/fx/yahoo_prices.py` liest Tages-Schlusskurse in USD; `scripts/yahoo_price_backfill_usd.py` startet den Backfill. | `configs/crypto_price_sources.json` enthaelt fuer manche Assets Yahoo-Ticker; ein Yahoo-Abruf ist dadurch nicht implementiert. |
 | Historische Preise | Der Yahoo-Backfill verwendet konfiguriertes Symbolmapping und schreibt in den nativen FX-Store. | `HistoricalPriceService` und `historical_price_collection.py` planen historische CoinGecko-/DefiLlama-Referenzen mit separater Vorschau, Belegen und ausdruecklicher Uebernahme. |
-| Aktuelle Preise | Ein vorhandener Historien-Backfill belegt keinen taeglich laufenden Job. | Der vorhandene Portfolio-Backfill ruft Quellen nur nach expliziter Aktion ab, schreibt ins gemeinsame Preis-Ledger und startet die Berechnungspipeline. Er ist kein steuerneutraler automatischer Marktpreisjob. |
+| Aktuelle Preise | Ein vorhandener Historien-Backfill belegt keinen taeglich laufenden Job. | Der manuelle Marktpreisabruf nutzt eine eigene Ablage. Der ältere Portfolio-Backfill schreibt ins gemeinsame Preis-Ledger und startet die Berechnungspipeline. |
 
 Die reine Existenz eines Connectors beweist weder Anbieterzugang noch
 vollstaendige Daten oder steuerliche Eignung. Eine EUR-Bewertung aus USD
@@ -37,29 +37,23 @@ erstellt eine Vorschau. Die Uebernahme und Neuberechnung sind separate,
 ausdruecklich zu bestaetigende Schritte. Fehlende Identitaeten und Daten
 bleiben offen; eine Vorschau ist keine steuerliche Jahresfreigabe.
 
-Der dort vorhandene Knopf fuer aktuelle Portfolio-Marktpreise hat eine andere
-Wirkung: Er speichert Preise im gemeinsamen Preis-Ledger und berechnet die
-Pipeline neu. Er erzeugt derzeit keinen unabhängigen Tagesverlauf und darf
-nicht als rein lesende Aktualisierung verstanden werden.
+Der manuelle Marktpreisabruf speichert beobachtete Kurse privat unter
+`STEUERREPORT_STATE_DIR/market-observations`. Er verwendet die gemeinsamen
+Anbieterlimits und das persistente Tagesbudget. Der ältere Endpunkt
+`/api/v1/prices/backfill/current-portfolio` führt weiterhin die dort
+dokumentierte Preisübernahme und Neuberechnung aus. Der neue Marktpreisabruf
+verwendet `/api/v1/prices/market-observations/refresh`.
 
 ## Noch umzusetzen
 
 1. Bestandsquelle, Bestandszeit und Identitaet pro Position nachvollziehbar
    unterscheiden: native Coins, boersenspezifische Assets und Token mit
    Netzwerk/Contract. Symbolgleichheit allein ist kein Identitaetsnachweis.
-2. Eine gesonderte, begrenzte Ablage fuer aktuelle Preisbeobachtungen schaffen,
-   ohne Steuer-DuckDB, historische Preisbelege oder archivierte Snapshots zu
-   veraendern. Anbieter-Kurszeit, Abrufzeit, Waehrung und ggf. FX belegen.
-3. Einen einrichtbaren taeglichen Abruf mit expliziter Aktivierung, Budget,
-   Status, Fehleranzeige und manueller Aktualisierung anbinden. Kein Abruf
-   allein beim Oeffnen der Seite. Ein ausgefallener Anbieter, ein gestoppter
-   Container oder ein nicht unterstuetzter Token kann einen Tageswert
-   verhindern; der fehlende Wert muss sichtbar bleiben.
-4. Fuer fruehere Tage echte vorhandene historische Quellen nach Zeit, Asset und
+2. Einen einrichtbaren taeglichen Abruf mit expliziter Aktivierung,
+   Zeitplan und kontrolliertem Wiederanlauf anbinden.
+3. Fuer fruehere Tage echte vorhandene historische Quellen nach Zeit, Asset und
    Tarifgrenzen abrufen; keine Tage durch Fortschreiben oder Schaetzen fuellen.
    Portfolio-Verlauf und steuerliche Ereignisbewertung getrennt kennzeichnen.
-5. Einstellungen, Bedienung, Mock-Provider-, Neustart-, Speichergrenzen- und
-   Nichtveraenderungs-Tests vor produktiver Inbetriebnahme nachweisen.
 
 ## Yahoo und freie Quellen
 

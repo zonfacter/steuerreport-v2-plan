@@ -38,12 +38,21 @@ test("dashboard labels synthetic missing, old and future prices and stored live 
   });
   globals.dashboardFixtures = {
     "dashboard-status": { year: 2024, balance_entries: 1, events_count: 1, dimensions: {}, next_section: "sources" },
-    "dashboard-portfolio": { total_value_eur: "20", positions: [{}], valuation_coverage_status: "partial", missing_price_assets: ["MISSING", "CONFLICT"], price_selection_diagnostics: [{ asset: "RECENT", latest_timestamp_quote_count: 2 }], asset_summary: [
+    "dashboard-portfolio": { total_value_eur: "20", positions: [{}], valuation_coverage_status: "partial", missing_price_assets: ["MISSING", "CONFLICT", "REJECTED"], price_selection_diagnostics: [
+      { asset: "RECENT", latest_timestamp_quote_count: 2 },
+      { asset: "REJECTED", candidate_count: 1, event_quote_count: 1 },
+    ], asset_summary: [
       row("MISSING", "missing", null), row("OLD", "fresh", new Date(now - 5 * 86400000).toISOString()),
+      row("REJECTED", "missing", null), row("UNKNOWN", "fresh", null),
       row("FUTURE", "fresh", new Date(now + 86400000).toISOString()),
       row("RECENT", "fresh", new Date(now - 60000).toISOString()),
       { ...row("CONFLICT", "missing", null), price_conflict: true, value_eur: "0" },
       { ...row("EUR", "fiat", "1970-01-01T00:00:00Z"), price_sources: ["fiat:EUR"] }
+    ] },
+    "dashboard-market-observations": { observations: [
+      { asset: "RECENT", price_eur: "11.125", observed_at: new Date(now - 86400000).toISOString(), fetched_at: new Date(now).toISOString(), source: "Fixture", provider_id: "test:recent", fx_date: "2026-10-30" },
+      { asset: "OLD", price_eur: "0.001", observed_at: new Date(now - 5 * 86400000).toISOString(), fetched_at: new Date(now).toISOString(), source: "Fixture", provider_id: "test:old" },
+      { asset: "UNKNOWN", price_eur: "1", observed_at: null, fetched_at: new Date(now).toISOString(), source: "Fixture", provider_id: "test:unknown" },
     ] },
     "dashboard-sources": { sources: [{ ref: "fixture", label: "Fixture", live_balance_status: "available", live_value_eur: "10", live_assets_count: 1, live_unpriced_assets_count: 0 }] }
   };
@@ -55,6 +64,18 @@ test("dashboard labels synthetic missing, old and future prices and stored live 
     assert.match(html, /Kurszeitpunkt liegt in der Zukunft/);
     assert.match(html, /Nicht bewertet/);
     assert.match(html, /Widersprüchliche Kurse: CONFLICT/);
+    assert.match(html, /Fehlende Kurse: MISSING/);
+    assert.match(html, /Veraltete gespeicherte Kurse: OLD/);
+    assert.match(html, /Keine verwendbare Preiszeile: REJECTED/);
+    assert.match(html, /Kurs aus einer einzelnen Buchung abgeleitet/);
+    assert.match(html, /Unklarer gespeicherter Kursstand: UNKNOWN/);
+    assert.match(html, /Marktkurs veraltet/);
+    assert.match(html, /Anbieter-Kurszeit unbekannt/);
+    assert.match(html, /Keine Marktbeobachtung gespeichert/);
+    assert.match(html, /Kurszeit beim Anbieter:/);
+    assert.match(html, /Abrufzeit:/);
+    assert.match(html, /11,125/);
+    assert.match(html, /20,00 EUR/);
     assert.match(html, /CONFLICT<\/button>(?:(?!<\/tr>).)*Nicht bewertet(?:(?!<\/tr>).)*Widersprüchliche Kurse zum selben Zeitpunkt/);
     assert.match(html, /2 übereinstimmende Preiszeilen zu diesem Zeitpunkt/);
     assert.match(html, /gespeicherte Live-Anker/);

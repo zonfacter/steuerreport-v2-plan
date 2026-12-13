@@ -17,6 +17,7 @@ import zipfile
 from threading import Thread
 from unittest.mock import patch
 from urllib.parse import urlparse
+from uuid import UUID
 
 
 def main():
@@ -46,7 +47,6 @@ def main():
         from steuerreport_v2.db.duckdb_store import DuckDbStore
         from steuerreport_v2.domain import historical_prices as module
         from steuerreport_v2.domain.external_http import managed_client
-        from steuerreport_v2.domain.external_price_backfill import FX_REFERENCE_INVALID, FX_REFERENCE_INVALID_MESSAGE
         from steuerreport_v2.domain.historical_prices import HistoricalPriceService
         from steuerreport_v2.domain.request_limits import RequestLimiter
         from ux_workspace_fixtures import WorkspaceFixture
@@ -139,12 +139,18 @@ def main():
                     assert response.status_code == 200, response.text
                     collected.append(response.json()["data"])
                 route.fulfill(status=response.status_code, body=response.content, content_type="application/json")
-            elif parsed.path == "/api/v1/prices/backfill/current-portfolio" and request.method == "POST":
-                calls.append({"method": request.method, "path": parsed.path, "body": json.loads(request.post_data)})
-                route.fulfill(status=200, content_type="application/json", body=json.dumps({
-                    "status": "warning", "data": {"imported_prices": 0, "planned_jobs": 0}, "errors": [],
-                    "warnings": [{"code": FX_REFERENCE_INVALID, "message": FX_REFERENCE_INVALID_MESSAGE}],
-                }))
+            elif parsed.path in {"/api/v1/prices/market-observations", "/api/v1/prices/market-observations/refresh"}:
+                body = json.loads(request.post_data) if request.post_data else None
+                calls.append({"method": request.method, "path": parsed.path, "body": body})
+                outcome = {"observations": [], "attempted_requests": 0, "skipped_assets": [],
+                           "status": "idle", "request_id": None, "reason": None}
+                if request.method == "POST":
+                    assert parsed.path.endswith("/refresh")
+                    assert body["max_requests"] == 1 and body["assets"] == ["BTC"]
+                    assert UUID(body["request_id"]).version == 4
+                    outcome.update(status="partial", request_id=body["request_id"], attempted_requests=1,
+                                   skipped_assets=["BTC"], reason="market_budget_exhausted")
+                route.fulfill(status=200, json={"status": "ok", "data": outcome, "errors": [], "warnings": []})
             elif parsed.path.startswith("/api/"):
                 if not fixture.handle(route):
                     fixture.send(route, {})
@@ -173,12 +179,21 @@ def main():
             page.goto(origin + "/#portfolio?tab=prices&year=all", wait_until="domcontentloaded")
             region = page.get_by_role("region", name="EUR-Preise ermitteln", exact=True)
             expect(region).to_be_visible()
-            expect(region.get_by_role("heading", name="Manueller Portfolio-Kursabruf", exact=True)).to_be_visible()
-            expect(region.get_by_text("Ein heutiger Abruf belegt keinen heutigen Kurs.", exact=False)).to_be_visible()
-            expect(region.get_by_text("Der Abruf speichert Preise im gemeinsamen Preis-Ledger", exact=False)).to_be_visible()
-            page.once("dialog", lambda dialog: dialog.accept())
-            region.get_by_role("button", name="Kurse abrufen und neu berechnen", exact=True).click()
-            expect(page.locator(".notice").filter(has_text=FX_REFERENCE_INVALID_MESSAGE)).to_be_visible()
+            market = region.get_by_role("region", name="Manueller Portfolio-Kursabruf", exact=True)
+            expect(market.get_by_role("heading", name="Manueller Portfolio-Kursabruf", exact=True)).to_be_visible()
+            expect(market.get_by_text("Die Steuerbewertung behält ihre belegten Kurse.", exact=False)).to_be_visible()
+            assert not [call for call in calls if call["method"] == "POST" and "market-observations" in call["path"]]
+            market_budget = market.get_by_label("HTTP-Budget für Marktbeobachtung", exact=True)
+            market_action = market.get_by_role("button", name="Marktkurse abrufen", exact=True)
+            market_budget.fill("13")
+            expect(market_action).to_be_disabled()
+            market_budget.fill("1")
+            market.get_by_label("Asset-Kürzel für Marktbeobachtung (optional)", exact=True).fill("BTC")
+            market_action.click()
+            expect(market.get_by_text("Das HTTP-Budget ist ausgeschöpft.", exact=False)).to_be_visible()
+            assert len([call for call in calls if call["method"] == "POST" and call["path"].endswith("/refresh")]) == 1
+            assert not [call for call in fixture.calls
+                        if call[0] == "POST" and call[1] in {"/api/v1/prices/backfill/current-portfolio", "/api/v1/pipeline/rebuild"}]
             assert not provider_calls and service._revision() == before
             expect(region.get_by_role("combobox", name="Preisumfang", exact=True)).to_have_value("all_observed")
             region.get_by_label("HTTP-Anfragen pro Abschnitt", exact=True).fill("2")

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Dashboard und Portfolio weisen fehlende, verworfene oder veraltete Kurse aus.
+  Aktuelle Marktbeobachtungen werden mit Anbieter- und Abrufzeit separat angezeigt.
+- Der manuelle Marktpreisabruf nutzt ein begrenztes HTTP-Budget und speichert
+  Beobachtungen ausserhalb des Steuerledgers. Er startet keine Steuerberechnung.
+
 - Historische Kurse für Solana-Tokens berücksichtigen die Original-Mint
   der Haupt-, Gegen- und Gebührenbuchung und prüfen Konflikte über Jahresgrenzen.
 - Der aktuelle Portfolio-Kursabruf unterscheidet natives SOL von wSOL.

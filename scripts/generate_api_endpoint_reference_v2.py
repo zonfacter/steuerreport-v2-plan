@@ -60,6 +60,8 @@ SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 PURPOSE_OVERRIDES = {
+    ("GET", "/api/v1/prices/market-observations"): "Liest gespeicherte Marktpreise mit Anbieter- und Abrufzeit",
+    ("POST", "/api/v1/prices/market-observations/refresh"): "Ruft Marktpreisbeobachtungen mit gemeinsamem Anbieterlimit und Auftragsbudget ab",
     ("POST", "/api/v1/prices/backfill/current-portfolio/status"): "Liest dokumentiertes Ergebnis oder unklaren Ausgang eines Preisauftrags ohne Anbieterabruf, Preisspeicherung oder Neuberechnung",
     ("POST", "/api/v1/prices/backfill/external/status"): "Liest Ergebnis oder Speicherbeleg eines historischen Direktabrufs ohne Anbieterabruf, Preisspeicherung oder Neuberechnung",
     ("POST", "/api/v1/prices/import/v1-fx-cache/evidence-preview"): "Vergleicht getrennte Kurs- und FX-Originale mit einem gebundenen V1-Kandidaten",
@@ -267,6 +269,8 @@ def default_purpose(route: Route) -> str:
 
 
 def default_effect(route: Route) -> str:
+    if route.path == "/api/v1/prices/market-observations/refresh":
+        return "externer Abruf und private Marktpreisablage; kein Preis-Ledger und keine Steuerpipeline"
     if route.method == "POST" and route.path in {
         "/api/v1/prices/backfill/current-portfolio/status", "/api/v1/prices/backfill/external/status",
     }:

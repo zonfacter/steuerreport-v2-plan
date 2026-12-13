@@ -17,6 +17,22 @@ geeigneten Zeitpunkt liegen und eindeutig sein. Bei einem Konflikt dort
 entfallen Vergleichskurs und Deltas. Die Reihenfolge für übereinstimmende
 Preise dient der reproduzierbaren Darstellung ihrer Herkunft.
 
+## Anzeige im Dashboard
+
+Fehlende Preiszeilen, verworfene Preiszeilen und widersprüchliche Kurse
+werden getrennt ausgewiesen. Verworfene Kandidaten zeigen verfügbare Gründe
+wie einen zukünftigen Zeitpunkt, einen ungültigen Wert oder die Ableitung aus
+einer Einzelbuchung. Bei einem vollständig unbewerteten Bestand zeigt die
+Oberfläche die fehlende Bewertungsgrundlage an. Die API-Summe bleibt die
+Summe der bewertbaren Positionen.
+
+Die zusätzliche Spalte für Marktbeobachtungen zeigt den gespeicherten EUR-Kurs
+je Einheit mit Anbieter-Kurszeit, Abrufzeit und verfügbarer EUR-FX-Referenz.
+Beobachtungen mit belegter Kurszeit sind nach mehr als 72 Stunden veraltet.
+Der angezeigte Bewertungswert und die Ledger-Historie verwenden weiterhin ihre
+bisherigen Preisquellen. Das Dashboard ruft Marktbeobachtungen lesend ab.
+Der manuelle Kursabruf befindet sich im Preisbereich.
+
 ## Bewertungsabdeckung und Frische
 
 Der Snapshot behaelt `total_value_eur` als Summe bewerteter Positionen. Bei
