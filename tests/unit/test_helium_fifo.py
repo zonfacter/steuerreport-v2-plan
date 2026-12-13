@@ -212,8 +212,9 @@ def test_full_rebuild_keeps_sealed_principal_and_only_a_proven_swap_mirror(
             actual = {event.event_id: event for event in store.list_canonical_events()}
             assert set(actual) == {event.event_id for event in (deposit, withdrawal, receipt, other)}
             assert actual[deposit.event_id].event_type == actual[withdrawal.event_id].event_type == "transfer"
-            assert actual[deposit.event_id].quantity == -actual[withdrawal.event_id].quantity == Decimal("2.500001")
+            assert -actual[deposit.event_id].quantity == actual[withdrawal.event_id].quantity == Decimal("2.500001")
             assert actual[receipt.event_id].event_type == "unknown" and actual[receipt.event_id].quantity == 0
+            assert actual[receipt.event_id].fee_asset == "SOL" and actual[receipt.event_id].fee_quantity is None
             assert load_helium_fifo_positions(store, actual.values(), expected_binding=before_binding[0])
     else:
         with pytest.raises(HeliumFifoEvidenceError, match="helium_fifo_evidence_invalid"):
