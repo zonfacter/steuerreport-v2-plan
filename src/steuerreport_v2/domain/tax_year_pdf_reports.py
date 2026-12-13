@@ -575,6 +575,11 @@ def _render_year_report_pdf(
         ["Reward-/Income-Events ohne Wert", str(income_report.missing_value_count)],
         ["Derivate-Zeilen ohne Preis", str(sum(1 for line in derivative_lines if line.price_source is None))],
     ]
+    if income_report.confirmed_passive_staking_events_count:
+        summary_rows.append([
+            "Bestätigtes passives Staking (Brutto)",
+            _summary_eur(income_report.confirmed_passive_staking_gross_eur),
+        ])
     story.append(_summary_table(summary_rows, styles))
     if filing_lines:
         story.append(Spacer(1, 3 * mm))

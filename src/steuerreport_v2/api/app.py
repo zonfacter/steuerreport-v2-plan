@@ -231,6 +231,7 @@ from steuerreport_v2.contracts.jupiter import (
     JupiterTokenSearchResult,
 )
 from steuerreport_v2.contracts.ledger import BalanceLedgerEntry, BalancePosition
+from steuerreport_v2.contracts.passive_staking import PassiveStakingDecision, PassiveStakingReview
 from steuerreport_v2.contracts.parity import (
     HntFifoProvenanceReport,
     HntWalletBridgeReport,
@@ -586,6 +587,12 @@ from steuerreport_v2.domain.pionex_reconciliation import (
     PionexHntReconciliationService,
 )
 from steuerreport_v2.domain.product_readiness import ProductReadinessService
+from steuerreport_v2.domain.passive_staking import (
+    PASSIVE_STAKING_CLASSIFICATION,
+    PASSIVE_STAKING_DECISION_TYPE,
+    PassiveStakingReviewError,
+    PassiveStakingReviewService,
+)
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.reports import ReportCenterService
@@ -4032,6 +4039,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             code = "price_admission_dedicated_workflow_required"
             return JSONResponse(status_code=409, content={"detail": code, "status": "error", "data": None,
                 "errors": [{"code": code, "message": code}]})
+        if payload.decision_type == PASSIVE_STAKING_DECISION_TYPE:
+            code = "passive_staking_dedicated_workflow_required"
+            return JSONResponse(status_code=409, content={"detail": code, "status": "error", "data": None,
+                "errors": [{"code": code, "message": code}]})
         decision = db.add_review_decision(payload)
         clear_response_cache()
         return ApiResponse(data=decision)
@@ -6708,6 +6719,29 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             )
         )
 
+    @app.get("/api/v1/tax/passive-staking/{event_id}")
+    def preview_private_passive_staking(event_id: str) -> ApiResponse[PassiveStakingReview]:
+        try:
+            return ApiResponse(data=PassiveStakingReviewService(db).preview(event_id))
+        except PassiveStakingReviewError as exc:
+            return passive_staking_error(exc)
+
+    @app.post("/api/v1/tax/passive-staking/{event_id}")
+    def record_private_passive_staking(
+        event_id: str, payload: PassiveStakingDecision,
+    ) -> ApiResponse[PassiveStakingReview]:
+        try:
+            decision = PassiveStakingReviewService(db).record(event_id, payload)
+        except PassiveStakingReviewError as exc:
+            return passive_staking_error(exc)
+        clear_response_cache()
+        return ApiResponse(data=decision)
+
+    def passive_staking_error(exc: PassiveStakingReviewError) -> JSONResponse:
+        code = str(exc)
+        return JSONResponse(status_code=409, content={"detail": code, "status": "error",
+            "data": None, "errors": [{"code": code, "message": code}]})
+
     @app.get("/api/v1/tax-years/{year}/income-guide")
     def tax_year_income_guide(year: int) -> ApiResponse[TaxIncomeReport]:
         return ApiResponse(
@@ -7688,6 +7722,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                         "Steuerliche_Behandlung": (
                             "eintragen_reward_mining"
                             if row.classification == "reward_income_candidate"
+                            else "bestaetigter_bruttozufluss_paragraf_22_nummer_3"
+                            if row.classification == PASSIVE_STAKING_CLASSIFICATION
                             else "review_only_nicht_automatisch_eintragen"
                         ),
                         "Fehlende_Bewertungen": row.missing_value_count,
@@ -8887,6 +8923,9 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             project_root / "src/steuerreport_v2/domain/tax_methodology.py",
             project_root / "src/steuerreport_v2/domain/tax_years.py",
             project_root / "src/steuerreport_v2/domain/tax_valuation.py",
+            project_root / "src/steuerreport_v2/contracts/passive_staking.py",
+            project_root / "src/steuerreport_v2/domain/passive_staking.py",
+            project_root / "src/steuerreport_v2/domain/bmf_transfer_provenance.py",
             project_root / "src/steuerreport_v2/domain/tax_wallet_fifo.py",
             project_root / "src/steuerreport_v2/domain/tax_time.py",
             project_root / "src/steuerreport_v2/domain/valuation.py",
@@ -9451,6 +9490,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                         "decisions": [
                             decision.model_dump(mode="json")
                             for decision in filing_summary.review_decisions
+                        ],
+                        "confirmed_private_passive_staking": [
+                            item.model_dump(mode="json")
+                            for item in tax_year_service.passive_staking_evidence(year)
                         ],
                         "source_endpoint": "/api/v1/export/review-decisions.csv",
                         "methodology": (

@@ -41,6 +41,8 @@ class TaxYearStatus(BaseModel):
     tax_free_lines_count: int = 0
     rewards_income_eur: Decimal = Decimal("0")
     rewards_events_count: int = 0
+    confirmed_passive_staking_gross_eur: Decimal = Decimal("0")
+    confirmed_passive_staking_events_count: int = 0
     derivative_pnl_eur: Decimal = Decimal("0")
     derivative_lines_count: int = 0
     fees_eur: Decimal = Decimal("0")
@@ -177,6 +179,7 @@ class TaxYearFilingSummary(BaseModel):
     taxable_disposal_proceeds_eur: Decimal = Decimal("0")
     acquisition_cost_eur: Decimal = Decimal("0")
     rewards_mining_staking_income_eur: Decimal = Decimal("0")
+    confirmed_passive_staking_gross_eur: Decimal = Decimal("0")
     derivative_pnl_eur: Decimal = Decimal("0")
     tax_free_private_disposals_eur: Decimal = Decimal("0")
     tax_free_lines_count: int = 0
@@ -340,6 +343,8 @@ class TaxIncomeReport(BaseModel):
     generic_income_eur: Decimal = Decimal("0")
     declaration_income_eur: Decimal = Decimal("0")
     review_only_income_eur: Decimal = Decimal("0")
+    confirmed_passive_staking_gross_eur: Decimal = Decimal("0")
+    confirmed_passive_staking_events_count: int = 0
     taxable_reward_events_count: int = 0
     review_only_events_count: int = 0
     events_count: int = 0

@@ -3453,6 +3453,29 @@ Ergaenzt dieselben Brutto-/Abgleichsfelder um Binance-Import-Batches,
 Produkt-Historienbedarf, Event-Aggregate und getrennte Live-Komponenten. Der
 Endpunkt bleibt read-only.
 
+## Belegtes privates passives Staking
+
+`GET /api/v1/tax/passive-staking/{event_id}` zeigt den gebuchten
+Bruttozufluss, die ID und den SHA-256 der importierten Originalzeile sowie
+`input_sha256` für die Bestätigung. Der Pfad setzt ein positives
+Staking-Ereignis mit EUR-Quote und ein passendes eindeutiges Anschaffungslos
+mit gleichem Zeitpunkt, gleicher Menge und gleichem EUR-Wert voraus.
+
+Nach Prüfung des Originalbelegs erfasst der Anwender mit
+`POST /api/v1/tax/passive-staking/{event_id}` die Entscheidung
+`{"action":"confirm","input_sha256":"…","rationale":"…"}`. Die Begründung
+benennt den privaten passiven Staking-Zufluss und den bestätigten EUR-Wert
+bei Zugang. Dieselbe Route kann die Entscheidung mit `action="revoke"`
+zurücknehmen. Geänderte Eingaben benötigen eine neue Prüfung.
+
+Bestätigte Zuflüsse erscheinen in der Jahresauswertung, in der PDF-Vorschau
+und in der Einkommen-CSV des Belegpakets. Der Bruttobetrag ist eine
+Prüfposition nach § 22 Nr. 3 EStG. Der vollständige Jahresbetrag setzt
+weitere Einkünfte aus Leistungen und Werbungskosten voraus.
+Der Pfad verwendet keine Anbieteranfragen und ändert weder Originaldaten
+noch FIFO-Lose. Fälle mit ungeclaimten Rewards zum Jahreswechsel oder
+anderen Einkunftsarten brauchen einen eigenen Prüfpfad.
+
 ## Reward-Ursprung und Steuersphaere
 
 ### `GET /api/v1/tax-years/business-reward-inventory-review`

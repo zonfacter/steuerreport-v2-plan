@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
+from steuerreport_v2.contracts.passive_staking import PassiveStakingReview
 from steuerreport_v2.contracts.tax_years import (
     TaxDeclarationGuide,
     TaxDeclarationGuideEntry,
@@ -97,6 +98,11 @@ from steuerreport_v2.contracts.tax_years import (
 from steuerreport_v2.contracts.tax_filing_snapshots import TaxFilingValues
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.derivatives import DerivativesManager
+from steuerreport_v2.domain.passive_staking import (
+    PASSIVE_STAKING_CLASSIFICATION,
+    STAKING_GROSS_NOTE,
+    PassiveStakingReviewService,
+)
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
@@ -159,6 +165,7 @@ class TaxYearService:
         self._payment_unmatched_disposals_cache: dict[int, int] | None = None
         self._income_reports_cache: dict[int, TaxIncomeReport] | None = None
         self._moonpay_onramp_event_ids_cache: set[str] | None = None
+        self._confirmed_passive_staking_cache: dict[str, PassiveStakingReview] | None = None
         self._income_asset_breakdown_from_lots_cache: dict[
             int, list[TaxIncomeAssetBreakdown]
         ] = {}
@@ -352,6 +359,7 @@ class TaxYearService:
                 int(tax.get("tax_lines_count", 0) or 0),
                 int(tax.get("tax_free_lines_count", 0) or 0),
                 int(income.get("events", 0) or 0),
+                int(income.get("passive_staking_events", 0)),
                 int(derivatives.get("lines", 0) or 0),
                 missing_count,
                 unmatched_count,
@@ -388,6 +396,8 @@ class TaxYearService:
             tax_free_lines_count=int(tax.get("tax_free_lines_count", 0) or 0),
             rewards_income_eur=income.get("income_eur", Decimal("0")),
             rewards_events_count=int(income.get("events", 0) or 0),
+            confirmed_passive_staking_gross_eur=income.get("passive_staking_gross_eur", Decimal("0")),
+            confirmed_passive_staking_events_count=int(income.get("passive_staking_events", 0)),
             derivative_pnl_eur=derivatives.get("pnl", Decimal("0")),
             derivative_lines_count=int(derivatives.get("lines", 0) or 0),
             fees_eur=self._fees_by_year().get(year, Decimal("0")),
@@ -777,6 +787,7 @@ class TaxYearService:
         if (
             status.realized_gain_loss_eur > 0
             or status.rewards_income_eur > 0
+            or status.confirmed_passive_staking_gross_eur > 0
             or status.derivative_pnl_eur
         ):
             return "Betrag in Steuererklaerung uebernehmen und Exportpaket als Beleg bereithalten."
@@ -1103,6 +1114,21 @@ class TaxYearService:
             )
             order += 1
 
+        if status.confirmed_passive_staking_events_count:
+            lines.append(
+                TaxYearFilingSummaryLine(
+                    order=order,
+                    topic="review",
+                    label="Bestätigtes passives Staking (Brutto)",
+                    amount_eur=status.confirmed_passive_staking_gross_eur,
+                    tax_treatment="Jahreseinkünfte aus Leistungen ermitteln",
+                    declaration_target="Anlage SO · § 22 Nr. 3 EStG",
+                    evidence_ref="/api/v1/export/tax-income-guide.csv",
+                    note=STAKING_GROSS_NOTE,
+                )
+            )
+            order += 1
+
         if status.derivative_pnl_eur:
             lines.append(
                 TaxYearFilingSummaryLine(
@@ -1265,6 +1291,7 @@ class TaxYearService:
             export_ready=not status.export_blocked,
             status_label=status.label,
             plain_language_summary=self._filing_plain_language_summary(status),
+            confirmed_passive_staking_gross_eur=status.confirmed_passive_staking_gross_eur,
             taxable_private_disposals_eur=status.realized_gain_loss_eur,
             taxable_disposal_proceeds_eur=status.taxable_disposal_proceeds_eur,
             acquisition_cost_eur=status.acquisition_cost_eur,
@@ -1305,6 +1332,8 @@ class TaxYearService:
             parts.append(
                 f"einzutragende Rewards/Mining/Staking {self._fmt_eur(status.rewards_income_eur)}"
             )
+        if status.confirmed_passive_staking_events_count:
+            parts.append(f"passives Staking brutto {self._fmt_eur(status.confirmed_passive_staking_gross_eur)}")
         if status.derivative_pnl_eur:
             parts.append(f"Derivate {self._fmt_eur(status.derivative_pnl_eur)}")
         if status.tax_free_lines_count:
@@ -4035,6 +4064,7 @@ class TaxYearService:
                 [year],
             ).fetchall()
         tx_context = self._income_tx_context()
+        confirmed_staking = self._confirmed_passive_staking()
         grouped: dict[str, TaxIncomeAssetBreakdown] = {}
         for (
             event_id,
@@ -4061,6 +4091,9 @@ class TaxYearService:
                 tx_id=tx_id,
                 tx_context=tx_context,
             )
+            if str(event_id) in confirmed_staking:
+                classification = PASSIVE_STAKING_CLASSIFICATION
+                value_eur = confirmed_staking[str(event_id)].gross_eur
             asset_key = f"{asset.upper()}::{event_type}::{classification}"
             item = grouped.setdefault(
                 asset_key,
@@ -6162,13 +6195,13 @@ class TaxYearService:
             TaxYearEvidenceItem(
                 evidence_id="tax-income-guide",
                 category="eintragen" if status.rewards_events_count else "beleg",
-                label="Einzutragende Rewards / Mining / Staking",
+                label="Rewards, Mining und Staking-Nachweise",
                 endpoint="/api/v1/export/tax-income-guide.csv",
                 file_format="csv",
-                record_count=status.rewards_events_count,
-                amount_eur=status.rewards_income_eur,
-                status=self._evidence_item_status(status.rewards_events_count),
-                required=bool(status.rewards_events_count),
+                record_count=status.rewards_events_count + status.confirmed_passive_staking_events_count,
+                amount_eur=status.rewards_income_eur + status.confirmed_passive_staking_gross_eur,
+                status=self._evidence_item_status(status.rewards_events_count + status.confirmed_passive_staking_events_count),
+                required=bool(status.rewards_events_count or status.confirmed_passive_staking_events_count),
                 note=(
                     "Belegt einzutragende Reward-/Mining-/Staking-Einkuenfte. "
                     "Review-only Income ist in derselben CSV getrennt markiert."
@@ -6952,6 +6985,7 @@ class TaxYearService:
                 int(tax.get("tax_lines_count", 0) or 0),
                 int(tax.get("tax_free_lines_count", 0) or 0),
                 int(income.get("events", 0) or 0),
+                int(income.get("passive_staking_events", 0)),
                 int(derivatives.get("lines", 0) or 0),
                 missing,
                 unmatched,
@@ -6989,6 +7023,8 @@ class TaxYearService:
             tax_free_lines_count=int(tax.get("tax_free_lines_count", 0) or 0),
             rewards_income_eur=income.get("income_eur", Decimal("0")),
             rewards_events_count=int(income.get("events", 0) or 0),
+            confirmed_passive_staking_gross_eur=income.get("passive_staking_gross_eur", Decimal("0")),
+            confirmed_passive_staking_events_count=int(income.get("passive_staking_events", 0)),
             derivative_pnl_eur=derivatives.get("pnl", Decimal("0")),
             derivative_lines_count=int(derivatives.get("lines", 0) or 0),
             fees_eur=self._fees_by_year().get(year, Decimal("0")),
@@ -7140,7 +7176,10 @@ class TaxYearService:
         if self._income_totals_cache is not None:
             return self._income_totals_cache
         totals: dict[int, dict[str, Decimal | int]] = defaultdict(
-            lambda: {"income_eur": Decimal("0"), "events": 0}
+            lambda: {
+                "income_eur": Decimal("0"), "events": 0,
+                "passive_staking_gross_eur": Decimal("0"), "passive_staking_events": 0,
+            }
         )
         with self.store.connect() as con:
             rows = con.execute(
@@ -7159,12 +7198,26 @@ class TaxYearService:
                 """
             ).fetchall()
         for year, events, income_eur in rows:
-            totals[int(year)] = {
-                "income_eur": income_eur or Decimal("0"),
-                "events": int(events or 0),
-            }
+            totals[int(year)].update(
+                income_eur=income_eur or Decimal("0"),
+                events=int(events or 0),
+            )
+        for item in self._confirmed_passive_staking().values():
+            totals[item.year]["passive_staking_gross_eur"] += item.gross_eur
+            totals[item.year]["passive_staking_events"] += 1
         self._income_totals_cache = totals
         return totals
+
+    def passive_staking_evidence(self, year: int) -> list[PassiveStakingReview]:
+        return sorted(
+            (item for item in self._confirmed_passive_staking().values() if item.year == year),
+            key=lambda item: (item.event_time_utc, item.event_id),
+        )
+
+    def _confirmed_passive_staking(self) -> dict[str, PassiveStakingReview]:
+        if self._confirmed_passive_staking_cache is None:
+            self._confirmed_passive_staking_cache = PassiveStakingReviewService(self.store).confirmed()
+        return self._confirmed_passive_staking_cache
 
     def _income_reports_by_year(self) -> dict[int, TaxIncomeReport]:
         if self._income_reports_cache is not None:
@@ -7174,6 +7227,8 @@ class TaxYearService:
                 "total": Decimal("0"),
                 "reward_total": Decimal("0"),
                 "generic_total": Decimal("0"),
+                "passive_staking_gross": Decimal("0"),
+                "passive_staking_events": 0,
                 "reward_events": 0,
                 "review_only_events": 0,
                 "events": 0,
@@ -7187,6 +7242,7 @@ class TaxYearService:
             }
         )
         rows = self._income_event_rows(event_types=tuple(sorted(INCOME_EVENT_TYPES)))
+        confirmed_staking = self._confirmed_passive_staking()
         tx_context = self._income_tx_context()
         reward_tx_ids = self._taxable_reward_tx_ids_by_asset()
         income_price_lookup = self._income_price_lookup(
@@ -7261,15 +7317,18 @@ class TaxYearService:
                 tx_id=tx_id,
                 tx_context=tx_context,
             )
+            is_passive_staking = str(event_id) in confirmed_staking
+            if is_passive_staking:
+                classification = PASSIVE_STAKING_CLASSIFICATION
+                value_eur = confirmed_staking[str(event_id)].gross_eur
+                price_source = "confirmed_event_quote:EUR"
+            is_reward = classification == "reward_income_candidate"
             classifications = bucket["classifications"]  # type: ignore[assignment]
             classifications[classification] += 1  # type: ignore[index]
             if quantity > 0:
-                if self._is_taxable_reward_income(
-                    event_type=event_type,
-                    source=source,
-                    asset=asset,
-                    quantity=quantity,
-                ):
+                if is_passive_staking:
+                    bucket["passive_staking_events"] = int(bucket["passive_staking_events"]) + 1
+                elif is_reward:
                     bucket["reward_events"] = int(bucket["reward_events"]) + 1
                 else:
                     bucket["review_only_events"] = int(bucket["review_only_events"]) + 1
@@ -7299,12 +7358,9 @@ class TaxYearService:
             else:
                 bucket["valued"] = int(bucket["valued"]) + 1
                 bucket["total"] = bucket["total"] + value_eur  # type: ignore[operator]
-                if self._is_taxable_reward_income(
-                    event_type=event_type,
-                    source=source,
-                    asset=asset,
-                    quantity=quantity,
-                ):
+                if is_passive_staking:
+                    bucket["passive_staking_gross"] = bucket["passive_staking_gross"] + value_eur  # type: ignore[operator]
+                elif is_reward:
                     bucket["reward_total"] = bucket["reward_total"] + value_eur  # type: ignore[operator]
                 else:
                     bucket["generic_total"] = bucket["generic_total"] + value_eur  # type: ignore[operator]
@@ -7343,6 +7399,8 @@ class TaxYearService:
                 generic_income_eur=bucket["generic_total"],  # type: ignore[arg-type]
                 declaration_income_eur=bucket["reward_total"],  # type: ignore[arg-type]
                 review_only_income_eur=bucket["generic_total"],  # type: ignore[arg-type]
+                confirmed_passive_staking_gross_eur=bucket["passive_staking_gross"],  # type: ignore[arg-type]
+                confirmed_passive_staking_events_count=int(bucket["passive_staking_events"]),
                 taxable_reward_events_count=int(bucket["reward_events"]),
                 review_only_events_count=int(bucket["review_only_events"]),
                 events_count=int(bucket["events"]),
@@ -7362,7 +7420,8 @@ class TaxYearService:
                     "werden ausgewiesen und nicht geschaetzt. EÜR-nahe Reward-Summe "
                     "enthaelt nur fachlich bestaetigte Helium-HNT/IOT/MOBILE-"
                     "Mining-/Reward-Zufluesse. Exchange-Earn, Wrapper- und "
-                    "Distribution-Events werden separat als Review-Kontext gezeigt."
+                    "Distribution-Events werden separat als Review-Kontext gezeigt. "
+                    "Bestaetigtes privates passives Staking wird als Brutto-Zufluss separat ausgewiesen."
                 ),
             )
         self._income_reports_cache = reports
