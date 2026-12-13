@@ -51,6 +51,15 @@ PRICE_OUT_OF_RANGE = "price_out_of_range"
 FX_SOURCE_UNREADABLE = "usd_eur_source_unreadable"
 PRICE_PROVIDER_ERROR = "price_provider_error"
 CURRENT_PRICE_IDENTITY_UNPROVED = "current_price_identity_unproved"
+CURRENT_PRICE_IDENTITY_DETAILS = frozenset({
+    "asset_contract_invalid", "asset_network_missing", "asset_identity_conflict",
+    "asset_decimals_invalid", "asset_decimals_missing_for_raw_amount",
+    "asset_raw_amount_invalid", "asset_quantity_decimals_mismatch",
+    "solscan_asset_identity_evidence_mismatch", "asset_decimals_conflict",
+    "price_mapping_identity_mismatch", "price_mapping_exchange_evidence_missing",
+    "price_mapping_provider_id_conflict", "price_mapping_identity_unbound",
+    "current_price_identity_changed",
+})
 HISTORICAL_PRICE_IDENTITY_MISMATCH = "historical_price_identity_mismatch"
 HISTORICAL_PRICE_TIMESTAMP_MISMATCH = "historical_price_timestamp_mismatch"
 FX_REFERENCE_INVALID_MESSAGE = (
@@ -970,6 +979,12 @@ class ExternalPriceBackfillService:
                    PRICE_OUT_OF_RANGE, FX_SOURCE_UNREADABLE, PRICE_PROVIDER_ERROR, HISTORICAL_PRICE_IDENTITY_MISMATCH,
                    "asset_not_configured", "token_risk_spam_review", "asset_usd_missing", "asset_eur_missing"}
         for job in result.jobs:
+            if isinstance(result, CurrentPortfolioPriceBackfillResult) and job.reason == CURRENT_PRICE_IDENTITY_UNPROVED:
+                if (job.status != "skipped" or job.provider_id is not None or job.price_eur is not None
+                        or job.source is not None or len(job.additional_reasons) != 1
+                        or job.additional_reasons[0] not in CURRENT_PRICE_IDENTITY_DETAILS):
+                    raise ValueError("operation_job_status_invalid")
+                continue
             if (job.status not in {"planned", "imported", "skipped", "failed"}
                     or job.reason is not None and job.reason not in reasons
                     or any(reason not in reasons for reason in getattr(job, "additional_reasons", []))):

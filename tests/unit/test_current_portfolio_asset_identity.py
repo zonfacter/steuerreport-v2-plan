@@ -73,9 +73,9 @@ def current(tmp_path, monkeypatch):
     return env
 
 
-def request_current(env, assets, *, dry_run=False, config=None):
+def request_current(env, assets, *, dry_run=False, config=None, request_id=None):
     BalanceLedgerBuilder(env.store).rebuild()
-    payload = {"assets": assets, "dry_run": dry_run, "request_id": str(uuid4())}
+    payload = {"assets": assets, "dry_run": dry_run, "request_id": request_id or str(uuid4())}
     if config is not None:
         payload["config_path"] = str(config)
     response = env.client.post(ENDPOINT, json=payload)
@@ -141,6 +141,32 @@ def test_ambiguous_current_asset_never_reaches_a_provider(current, tmp_path, sce
     )
     assert "current_price_identity_unproved" in {warning["code"] for warning in result["warnings"]}
     assert not current.calls and not current.store.list_price_points() and not current.rebuilds
+
+
+def test_current_status_round_trips_identity_skip_and_rejects_unknown_detail(current):
+    observe(current.store, "WSOL", original={"mint": WSOL})
+    observe(current.store, "WSOL", source="bitget", original={"asset": "WSOL"})
+    request_id = str(uuid4())
+    response = request_current(current, ["WSOL"], request_id=request_id)
+    result = response["data"]
+    job, = result["jobs"]
+    assert job["reason"] == "current_price_identity_unproved"
+    assert job["additional_reasons"] == ["price_mapping_exchange_evidence_missing"]
+
+    lookup = {"request_id": request_id}
+    stored = current.client.post(f"{ENDPOINT}/status", json=lookup)
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["data"]["status"] == "recorded"
+    assert stored.json()["data"]["result"] == result
+    assert {warning["code"] for warning in stored.json()["warnings"]} == {"current_price_identity_unproved"}
+
+    job["additional_reasons"] = ["UNEXPECTED_PRIVATE_DETAIL"]
+    with current.store.connect() as con:
+        con.execute("update current_price_backfill_requests set result_json = ?", [json.dumps(result)])
+    corrupt = current.client.post(f"{ENDPOINT}/status", json=lookup)
+    assert corrupt.status_code == 500
+    assert corrupt.json()["data"]["status"] == "unknown"
+    assert "UNEXPECTED_PRIVATE_DETAIL" not in corrupt.text
 
 
 def test_current_apply_rechecks_identity_changed_during_provider_call(current):
