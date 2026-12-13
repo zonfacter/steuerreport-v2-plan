@@ -542,7 +542,8 @@ async function fetchMapping(body: unknown) {
 function PriceTime({ row }: { row: Row }) {
   let time = "Nicht belegt";
   if (row.price_eur != null) {
-    if (row.source?.startsWith("historical:v2:coingecko:")) {
+    if (row.source?.startsWith("historical:v2:coingecko:") ||
+        row.source?.startsWith("historical:v2:yahoo:daily:v1-cache:")) {
       time = "UTC-Tagesreferenz · Uhrzeit unbelegt";
     } else if (row.valuation_origin?.price_observed_at) {
       time = "Zeitpunkt laut Beleg · " + timestamp(row.valuation_origin.price_observed_at);

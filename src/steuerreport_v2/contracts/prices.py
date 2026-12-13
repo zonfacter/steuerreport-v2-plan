@@ -146,6 +146,12 @@ class V1FxCacheEvidencePreviewRequest(BaseModel):
     fx_original_base64: str = Field(min_length=4, max_length=2_796_204)
 
 
+class V1FxCacheHistoricalPreviewRequest(V1FxCacheEvidencePreviewRequest):
+    request_id: UUID
+    expected_asset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_fx_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class V1FxCacheAssetOriginalMatch(BaseModel):
     provider: Literal["yahoo_finance_history"] = "yahoo_finance_history"
     provider_id: str

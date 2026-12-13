@@ -75461,6 +75461,71 @@
         "title": "V1FxCacheFxOriginalMatch",
         "type": "object"
       },
+      "V1FxCacheHistoricalPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_:./-]+$",
+            "title": "Asset",
+            "type": "string"
+          },
+          "asset_original_base64": {
+            "maxLength": 2796204,
+            "minLength": 4,
+            "title": "Asset Original Base64",
+            "type": "string"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/V1FxCachePreviewBinding"
+          },
+          "db_path": {
+            "default": "/var/lib/steuerreport/imports/reference/legacy-prices.db",
+            "maxLength": 4096,
+            "title": "Db Path",
+            "type": "string"
+          },
+          "expected_asset_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Asset Sha256",
+            "type": "string"
+          },
+          "expected_fx_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Fx Sha256",
+            "type": "string"
+          },
+          "fx_original_base64": {
+            "maxLength": 2796204,
+            "minLength": 4,
+            "title": "Fx Original Base64",
+            "type": "string"
+          },
+          "price_date": {
+            "format": "date",
+            "title": "Price Date",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding",
+          "asset",
+          "price_date",
+          "asset_original_base64",
+          "fx_original_base64",
+          "request_id",
+          "expected_asset_sha256",
+          "expected_fx_sha256"
+        ],
+        "title": "V1FxCacheHistoricalPreviewRequest",
+        "type": "object"
+      },
       "V1FxCacheImportPreview": {
         "properties": {
           "binding": {
@@ -99424,6 +99489,51 @@
           "Prices"
         ],
         "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/historical/v1-fx-previews": {
+      "post": {
+        "description": "Bindet gepruefte V1-Originale an eine isolierte historische Preisvorschau.",
+        "operationId": "v1_fx_preview_api_v1_prices_historical_v1_fx_previews_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/V1FxCacheHistoricalPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "V1 Fx Preview",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
         "x-long-running": false,
         "x-mobile-surface": "expert-or-internal"
       }

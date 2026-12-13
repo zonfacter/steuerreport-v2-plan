@@ -13,6 +13,7 @@ from steuerreport_v2.contracts.price_admissions import (
 )
 from steuerreport_v2.contracts.price_evidence import EvidenceDatetime
 from steuerreport_v2.contracts.price_import_evidence import PriceImportEvidenceReport
+from steuerreport_v2.contracts.prices import V1FxCacheHistoricalPreviewRequest
 from steuerreport_v2.contracts.historical_prices import (
     HistoricalPriceApply,
     HistoricalPriceContinue,
@@ -187,6 +188,11 @@ def build_historical_prices_router(store, on_apply):
     def manual_preview(request: ManualHistoricalPricePreviewRequest) -> ApiResponse[dict]:
         """Speichert manuelle EUR-/FX-Belege und berechnet eine isolierte Vorschau ohne Anbieterabruf."""
         return ApiResponse(data=service.manual_preview(request))
+
+    @router.post("/v1-fx-previews")
+    def v1_fx_preview(request: V1FxCacheHistoricalPreviewRequest) -> ApiResponse[dict]:
+        """Bindet gepruefte V1-Originale an eine isolierte historische Preisvorschau."""
+        return ApiResponse(data=service.v1_fx_preview(request))
 
     @router.post("/previews/{request_id}/apply")
     def apply(request_id: UUID, request: HistoricalPriceApply) -> ApiResponse[dict]:

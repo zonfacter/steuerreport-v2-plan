@@ -1,8 +1,4 @@
-"""Historische EUR-Tagespreise: lokaler Plan, belegter Abruf, atomare Freigabe.
-
-Keine V1-Datenbank, keine Fortschreibung spaeterer Kurse, keine automatische
-Token-, Quellen- oder Jahresfreigabe. Originalantworten bleiben privat erhalten.
-"""
+"""Historische EUR-Tagespreise mit belegter Vorschau und atomarer Uebernahme."""
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
@@ -29,7 +25,9 @@ from steuerreport_v2.contracts.historical_prices import (
     ManualHistoricalPricePreviewRequest,
     PriceMapping,
 )
-from steuerreport_v2.contracts.prices import PricePoint, PricePointCreate
+from steuerreport_v2.contracts.prices import (
+    PricePoint, PricePointCreate, V1FxCacheHistoricalPreviewRequest, V1FxCachePreviewBinding,
+)
 from steuerreport_v2.contracts.review import ReviewDecision
 from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.db.duckdb_store import DuckDbStore
@@ -48,6 +46,10 @@ from steuerreport_v2.domain.verified_cex_transfers import (
     TRANSFER_EVIDENCE_INVALID_MARKER, correction_calculation_store, correction_transfer_evidence,
     has_current_correction_transfer_evidence,
 )
+from steuerreport_v2.domain.v1_fx_cache_evidence import (
+    has_native_bitcoin_evidence, match_original_evidence, read_original,
+)
+from steuerreport_v2.domain.v1_fx_cache_importer import V1FxCacheEvidenceError, V1FxCacheImporter
 from steuerreport_v2.importers.source_history_importer import canonical_json
 
 MAPPING_PREFIX = "price.mapping."
@@ -798,6 +800,115 @@ class HistoricalPriceService:
             self._write(preview_path, canonical_json(preview).encode())
             return self.get(request.request_id)
 
+    def v1_fx_preview(self, request: V1FxCacheHistoricalPreviewRequest):
+        if request.asset.upper() != "BTC":
+            fail("historical_price_v1_asset_unsupported")
+        try:
+            asset = read_original(request.asset_original_base64, "asset")
+            fx = read_original(request.fx_original_base64, "fx")
+        except V1FxCacheEvidenceError as exc:
+            fail(str(exc))
+        if (asset[2], fx[2]) != (request.expected_asset_sha256, request.expected_fx_sha256):
+            fail("historical_price_v1_originals_changed")
+
+        request_doc = {
+            "schema": "v1-fx-cache-historical-price-preview-v1",
+            "db_path": request.db_path,
+            "binding": request.binding.model_dump(mode="json"),
+            "asset": request.asset.upper(),
+            "price_date": request.price_date.isoformat(),
+            "asset_sha256": asset[2],
+            "fx_sha256": fx[2],
+        }
+        directory = self._directory(request.request_id)
+        with self._lock(self._path("collection")), self._lock(directory):
+            request_path = directory / "request.json"
+            if request_path.exists():
+                if self._json(request_path) != request_doc:
+                    fail("historical_price_request_conflict")
+                if not (directory / "preview.json").exists():
+                    fail("historical_price_incomplete_request")
+                return self.get(request.request_id)
+            query = HistoricalPriceQuery(assets=["BTC"], scope="all_observed", provider="coingecko")
+            plan = self._full_plan(query)
+            try:
+                match = match_original_evidence(self.store, request, asset, fx)
+            except V1FxCacheEvidenceError as exc:
+                fail(str(exc))
+            day = match.asset_original.price_date
+            matches = [row for row in plan["rows"] if row["price_date"] == day.isoformat()]
+            if len(matches) != 1 or matches[0]["status"] != "planned":
+                fail("historical_price_v1_need_not_open")
+            need = matches[0]
+            if (need.get("asset_identity") or need.get("mints") or need["provider_id"] != "bitcoin"
+                    or match.asset_original.provider_id != "BTC-USD"
+                    or not has_native_bitcoin_evidence(self.store, day)):
+                fail("historical_price_v1_identity_unproved")
+
+            proof = match.model_dump(mode="json", exclude={"import_allowed"})
+            source = "historical:v2:yahoo:daily:v1-cache:" + digest(proof)
+            anchor = datetime.combine(day, time.min, tzinfo=timezone.utc)
+            price = PricePointCreate(asset=match.asset, price_eur=match.price_eur, priced_at=anchor,
+                                     source=source, confidence=Decimal("0.95"))
+            evidence = [
+                {"kind": "v1_asset_original", "filename": "yahoo-chart.json", "media_type": "application/json",
+                 "sha256": asset[2], "byte_length": len(asset[0])},
+                {"kind": "v1_fx_original", "filename": "frankfurter-rates.json", "media_type": "application/json",
+                 "sha256": fx[2], "byte_length": len(fx[0])},
+            ]
+            row = {
+                **need, "provider_id": match.asset_original.provider_id, "status": "fetched",
+                "price_eur": str(price.price_eur), "priced_at": anchor.isoformat(), "source": source,
+                "fx_date": match.fx_original.reference_date.isoformat(),
+                "evidence_sha256": [asset[2], fx[2]],
+                "valuation_origin": TaxPriceOrigin(
+                    price_original_currency="USD",
+                    price_original_value=match.asset_original.price_usd,
+                    fx_rate_to_eur=match.fx_original.usd_eur,
+                    fx_source=match.fx_original.provider,
+                    fx_date=match.fx_original.reference_date,
+                ).model_dump(mode="json"),
+            }
+            preview = {
+                "id": str(request.request_id), "software_version": __version__,
+                "methodology": "v1-yahoo-frankfurter-utc-daily-v1",
+                "time_basis": "Belegter UTC-Handelstag und FX-Quelltag ohne belegte Uhrzeit. Der Ledger-Anker ist eine Tagesreferenz.",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "plan_sha256": plan["plan_sha256"], "database_revision": plan["database_revision"],
+                "query": query.model_dump(mode="json"), "v1_fx_request_sha256": digest(request_doc),
+                "v1_fx_evidence": proof,
+                "rows": [row], "evidence": evidence, "prices": [price.model_dump(mode="json")], "prices_count": 1,
+                "requests_started": 0, "requirements_count": 1, "total_rows": 1, "pending_count": 0,
+                "open_count": 0, "collection_complete": True, "source_events_count": need["event_count"],
+                "source_event_types": {}, "year_summary": self._year_summary(
+                    [row], years=need["years"], include_coverage_split=True,
+                ),
+                "status": "ready", "writes_financial_data": False,
+            }
+            self._write(directory / "plan.json", canonical_json(plan).encode())
+            for content, _, sha256 in (asset, fx):
+                self._write(self._path("evidence", sha256 + ".body"), content)
+            self._prepare(directory, preview, [price])
+            self._write(request_path, canonical_json(request_doc).encode())
+            preview["preview_sha256"] = digest(preview)
+            self._write(directory / "preview.json", canonical_json(preview).encode())
+            return self.get(request.request_id)
+
+    def _check_v1_fx_basis(self, directory, preview):
+        try:
+            request_doc = self._json(directory / "request.json")
+        except (ValueError, OSError):
+            fail("historical_price_evidence_changed")
+        if digest(request_doc) != preview["v1_fx_request_sha256"]:
+            fail("historical_price_evidence_changed")
+        try:
+            V1FxCacheImporter(self.store).bound_candidate(
+                request_doc["db_path"], V1FxCachePreviewBinding.model_validate(request_doc["binding"]),
+                request_doc["asset"], date.fromisoformat(request_doc["price_date"]),
+            )
+        except V1FxCacheEvidenceError as exc:
+            fail(str(exc))
+
     def _fetch_tax_required(self, request):
         from steuerreport_v2.domain.historical_price_collection import bind_evidence
 
@@ -1315,6 +1426,8 @@ class HistoricalPriceService:
                 fail("historical_price_preview_stale")
             if self._uses_collection(preview["query"]) and preview.get("pending_count", 0):
                 fail("historical_price_collection_incomplete")
+            if "v1_fx_evidence" in preview:
+                self._check_v1_fx_basis(directory, preview)
             prepared = directory / "calculation.prepared"
             if prepared.is_symlink():
                 fail("historical_price_evidence_changed")
@@ -1331,7 +1444,7 @@ class HistoricalPriceService:
                     fail("historical_price_preview_stale")
                 if not preview.get("canonical_events_unchanged") or self._source_digest(con) != preview.get("frozen_source_sha256"):
                     fail("historical_price_source_changed")
-                if not preview.get("manual"):
+                if not preview.get("manual") and "v1_fx_evidence" not in preview:
                     provider = preview["query"]["provider"]
                     fetched_rows = [row for row in preview["rows"] if row["status"] == "fetched"]
                     resolved_ids = {
