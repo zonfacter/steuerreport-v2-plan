@@ -6,7 +6,7 @@ import logging
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
@@ -733,11 +733,14 @@ class ExternalPriceBackfillService:
         pipeline_effects = "not_started"
         if request_hash is not None:
             try:
-                with self.store.exclusive_access():
+                # Keep the identity read and durable prepare under the same store lock.
+                # The pipeline gate is entered separately, after the checkpoint exists.
+                with (self.store.connect() if prices else nullcontext()) as connection:
                     if prices:
                         refreshed = self._current_asset_plan(
                             self._alias_map(self._load_assets(config_path)),
                             [price.asset for price in prices], self._token_risk_statuses(),
+                            connection=connection,
                         )
                         changed = {price.asset for price in prices
                                    if refreshed[price.asset] != (configured[price.asset], None)}
@@ -788,8 +791,9 @@ class ExternalPriceBackfillService:
 
     def _current_asset_plan(
         self, aliases: dict[str, _PriceAsset], selected: list[str], risks: dict[str, str],
+        *, connection=None,
     ) -> dict[str, tuple[_PriceAsset | None, str | None]]:
-        identities = AssetIdentityIndex(self.store)
+        identities = AssetIdentityIndex(self.store, connection=connection)
         # A file or operator setting cannot prove the identity of an exchange balance.
         mappings = {
             symbol: {**(asset.operator_mapping.model_dump() if asset.operator_mapping else {}),
