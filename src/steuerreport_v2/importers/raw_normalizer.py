@@ -18,6 +18,7 @@ from steuerreport_v2.contracts.imports import ImportBatch
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.derivative_cash import BITGET_NEUTRAL_ACTIONS, bitget_financial_row
+from steuerreport_v2.domain.helium_fifo import helium_fifo_replay_anchors, solana_helium_replay_plan
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
 from steuerreport_v2.importers.bitget_cross_margin import refresh_cross_margin_account
 from steuerreport_v2.importers.bitget_trade_evidence import (
@@ -113,7 +114,7 @@ class RawNormalizer:
                 if current is None:
                     raise ValueError(f"unknown import batch: {batch_id}")
                 return self._normalize_loaded_batch(current)
-        if is_cross_margin:
+        if is_cross_margin or batch.source == "solana_rpc":
             with self.store.exclusive_access():
                 return self._normalize_loaded_batch(batch, keep_cross_margin_ids=is_cross_margin)
         return self._normalize_loaded_batch(batch)
@@ -122,7 +123,8 @@ class RawNormalizer:
         self, batch: ImportBatch, *, keep_cross_margin_ids: bool = False,
     ) -> tuple[list[CanonicalEvent], NormalizationReport]:
         batch_id = batch.batch_id
-        if batch.source != "helium":
+        anchors = helium_fifo_replay_anchors(self.store, batch_id) if batch.source == "solana_rpc" else {}
+        if batch.source != "helium" and not anchors:
             with self.store.connect() as con:
                 con.execute(
                     "update raw_import_batches set status = 'loaded' where batch_id = ? and status = 'normalized'",
@@ -222,6 +224,7 @@ class RawNormalizer:
             batch.file_hash,
             event_rows,
         )
+        raw_events = {event.raw_object_id: event for event, _row in event_rows} if anchors else {}
         event_rows = self._merge_solana_rpc_swap_quotes(batch.source, event_rows)
         event_rows = self._reconcile_solana_rpc_native_wallet_effects(batch.source, event_rows)
         event_rows = self._split_documented_solana_staking_reward(
@@ -234,10 +237,16 @@ class RawNormalizer:
                 event_rows, bitget_raw_rows, product_scope=batch.import_context.get("product_scope"),
                 margin_pair=batch.import_context.get("margin_pair"),
             )
+        payloads = [event for event, _row in event_rows]
         if batch.source == "helium":
             events = self._replace_helium_batch(batch_id, event_rows)
+        elif anchors:
+            keep_rows = solana_helium_replay_plan(
+                self.store.list_canonical_events(batch_id), anchors, raw_events, payloads,
+            )
+            events = self._replace_solana_helium_batch(batch_id, payloads, keep_rows)
         else:
-            events = self.store.add_canonical_events([event for event, _row in event_rows])
+            events = self.store.add_canonical_events(payloads)
         if keep_cross_margin_ids:
             refresh_cross_margin_account(self.store, str(batch.connection_id))
             events = self.store.list_canonical_events(batch_id)
@@ -2140,6 +2149,34 @@ class RawNormalizer:
         ):
             return None
         return fee
+
+    def _replace_solana_helium_batch(
+        self, batch_id: str, payloads: list[CanonicalEventCreate], keep_rows: dict[int, CanonicalEvent],
+    ) -> list[CanonicalEvent]:
+        with self.store.connect() as con:
+            con.execute("begin transaction")
+            try:
+                # Keep the exact IDs already bound by the position manifest
+                # and any references to the original normalized rows.
+                if con.execute(
+                    "update raw_import_batches set status='loaded' where batch_id=? returning batch_id", [batch_id],
+                ).fetchone() is None:
+                    raise ValueError(f"unknown import batch: {batch_id}")
+                con.execute(
+                    """delete from canonical_events
+                       where raw_object_id in (select raw_object_id from raw_objects where batch_id=?)
+                         and event_id not in (select unnest(?))""",
+                    [batch_id, [event.event_id for event in keep_rows.values()]],
+                )
+                inserted = self.store._insert_canonical_events(
+                    con, [event for index, event in enumerate(payloads) if index not in keep_rows],
+                )
+                con.execute("commit")
+            except Exception:
+                con.execute("rollback")
+                raise
+        rows = iter(inserted)
+        return [keep_rows[index] if index in keep_rows else next(rows) for index in range(len(payloads))]
 
     def _replace_helium_batch(
         self,
