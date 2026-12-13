@@ -101,6 +101,30 @@ def test_raw_mint_is_only_asset_role_and_never_quote_or_fee_identity(store):
         assert rows[asset]["reason"] == "solana_mint_missing"
 
 
+def test_original_mints_bind_to_each_observed_role(store):
+    event(store, mint=MINT_A, quote_asset="IOT", quote_quantity=Decimal("2"),
+          fee_asset="WSOL", fee_quantity=Decimal("0.01"),
+          payload={"quote_mint": MINT_B, "fee_mint": SOL_MINT})
+    rows = {row["asset"]: row for row in plan(store)}
+    for asset, mint in (("HNT", MINT_A), ("IOT", MINT_B), ("WSOL", SOL_MINT)):
+        row = rows[asset]
+        assert row["status"] == "planned"
+        assert row["identity_basis"] == "original_mint"
+        assert row["mints"] == [mint]
+        assert row["provider_id"] == "solana:" + mint
+
+
+def test_same_symbol_quote_and_fee_mints_conflict_across_years(store):
+    event(store, asset="EUR", quote_asset="TOKEN", quote_quantity=Decimal("2"),
+          payload={"quote_mint": MINT_A})
+    event(store, asset="EUR", at="2023-01-02T12:00:00+00:00",
+          fee_asset="TOKEN", fee_quantity=Decimal("0.01"),
+          payload={"fee_mint": MINT_B})
+    row, = plan(store, year=2024, assets=["TOKEN"])
+    assert row["status"] == "blocked" and row["reason"] == "asset_mint_conflict"
+    assert row["mints"] == [MINT_A, MINT_B]
+
+
 def test_unknown_hash_can_only_use_exact_original_mint(store):
     event(store, asset=UNKNOWN, mint=MINT_A)
     row, = plan(store)

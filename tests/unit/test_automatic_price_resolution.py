@@ -131,18 +131,22 @@ def continue_automatic(env, preview):
     ))
 
 
-def add_observation(env, *, asset="SOL", at=AT, kind="reward", mint=None, source="synthetic"):
+def add_observation(env, *, asset="SOL", at=AT, kind="reward", mint=None,
+                    source="synthetic", payload=None, **roles):
     raw_id = None
     if mint is not None:
+        payload = {"mint": mint, **(payload or {})}
+    if payload is not None:
+        source = "solana_rpc"
         batch = env.store.create_import_batch(ImportBatchCreate(source="solana_rpc"))
         raw = env.store.add_raw_object(batch.batch_id, RawObjectCreate(
-            payload_json=json.dumps({"mint": mint, "history_mapper_version": "2"}),
+            payload_json=json.dumps({"history_mapper_version": "2", **payload}),
         ))
         raw_id = raw.raw_object_id
     return env.store.add_canonical_event(CanonicalEventCreate(
-        source="solana_rpc" if mint is not None else source,
+        source=source,
         source_ref=f"automatic-{uuid4()}", asset=asset, quantity=Decimal("1"),
-        event_time=at, event_type=kind, raw_object_id=raw_id,
+        event_time=at, event_type=kind, raw_object_id=raw_id, **roles,
     ))
 
 
@@ -544,6 +548,64 @@ def test_sol_symbol_with_foreign_raw_mint_is_blocked_before_any_request(automati
     _, preview = automatic_fetch(env)
     row, = preview["rows"]
     assert row["status"] == "blocked" and row["reason"] == "solana_mint_identity_mismatch"
+    assert preview["prices_count"] == 0 and not env.calls
+
+
+@pytest.mark.parametrize("role", ["quote", "fee"])
+@pytest.mark.parametrize("has_exact_quote", [False, True])
+def test_wallet_role_mint_requires_exact_provider_response_key(automatic_workflow, role, has_exact_quote):
+    env = automatic_workflow
+    add_observation(env, asset="EUR", kind="trade", payload={role + "_mint": WSOL},
+                    **{role + "_asset": "WSOL", role + "_quantity": Decimal("0.01")})
+
+    def payload(coins, number):
+        instant = next(iter(coins.values()))[0]
+        response = {"coingecko:solana": {"symbol": "SOL", "prices": [quote(instant, "114.01")]}}
+        if has_exact_quote:
+            response[SOL_PROVIDER] = {"symbol": "SOL", "prices": [quote(instant, "114.19")]}
+        return {"coins": response}
+
+    env.batch_payload = payload
+    before = source_snapshot(env)
+    query = {"scope": "all_observed", "strategy": "automatic", "assets": ["WSOL"]}
+    plan = data(env.client.post(BASE + "/plan", json=query))
+    planned, = plan["rows"]
+    assert planned["status"] == "planned"
+    assert planned["identity_basis"] == "original_mint" and planned["mints"] == [WSOL]
+    assert planned["asset_identity"] == {"network": "solana", "contract_address": WSOL,
+                                         "decimals": None, "basis": "original_raw_object"}
+    assert planned["provider_id"] == SOL_PROVIDER
+    assert not env.calls and source_snapshot(env) == before
+
+    _, preview = automatic_fetch(env, assets=["WSOL"])
+    row, = preview["rows"]
+    assert all(set(points(request)) == {SOL_PROVIDER} for request in batches(env))
+    assert source_snapshot(env) == before
+    if has_exact_quote:
+        assert row["status"] == "fetched"
+        assert Decimal(row["valuation_origin"]["price_original_value"]) == Decimal("114.19")
+        assert_provenance(env, preview, row, SOL_PROVIDER)
+        applied = data(env.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)))
+        assert applied["applied"] and applied["prices_count"] == 1
+        point, = [point for point in env.store.list_price_points() if point.source == row["source"]]
+        assert point.asset == "WSOL"
+        assert point.price_eur == Decimal("114.19") * Decimal("0.92")
+        assert source_snapshot(env) == before
+    else:
+        assert row["status"] == "open" and not row.get("resolved_provider_id")
+        assert preview["prices_count"] == 0 and not env.store.list_price_points()
+
+
+@pytest.mark.parametrize("scope", ["all_observed", "tax_required"])
+def test_foreign_fee_mint_named_sol_never_uses_native_sol_fallback(automatic_workflow, scope):
+    env = automatic_workflow
+    env.mappings["SOL"] = {"asset": "SOL", "coingecko_id": "solana", "origin": "operator"}
+    add_observation(env, asset="EUR", kind="trade", payload={"fee_mint": MINT},
+                    fee_asset="SOL", fee_quantity=Decimal("0.01"))
+    _, preview = automatic_fetch(env, scope=scope, assets=["SOL"])
+    row, = preview["rows"]
+    assert row["status"] == "blocked" and row["reason"] == "solana_mint_identity_mismatch"
+    assert row["mints"] == [MINT]
     assert preview["prices_count"] == 0 and not env.calls
 
 

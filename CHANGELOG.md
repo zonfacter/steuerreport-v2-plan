@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Historische Kurse für Solana-Tokens berücksichtigen die Original-Mint
+  der Haupt-, Gegen- und Gebührenbuchung und prüfen Konflikte über Jahresgrenzen.
+
 - Für Contract-Preise aus einer individuellen Börsenzuordnung verlangt die
   historische Kursvorschau Originalbelege zu Netzwerk und Contract.
   Sie weist unklare Fälle zur Prüfung aus.

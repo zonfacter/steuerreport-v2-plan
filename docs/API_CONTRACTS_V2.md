@@ -27,6 +27,12 @@ maximal 3600 Sekunden vom urspruenglichen Zielzeitpunkt entfernt; Such-
 alternativen verschieben dieses Fenster nicht. Suchversuche und erfolgreich
 aufgeloeste Provider-ID bleiben in der Vorschau nachvollziehbar.
 
+Die Vorschau bezieht die Solana-Mint der Haupt-, Gegen- und Gebührenbuchung
+aus deren jeweiligen Rohdatenfeldern `mint`, `quote_mint` und `fee_mint`.
+Unterschiedliche Mints mit gleichem Buchungssymbol sperren den Kursabruf zur
+Prüfung über Jahresfilter hinweg. Ein DefiLlama-Quote für einen SPL-Token muss
+unter dem exakten Netzwerk-/Mint-Schlüssel in der Anbieterantwort stehen.
+
 Gespeicherte Legacy-Zuordnungen rekonstruieren keine Original-Mint aus einem
 grossgeschriebenen Asset-Alias. Explizite Original-Mints beziehungsweise die
 erhaltene Schreibweise einer exakten `solana:`-Provider-ID bleiben nutzbar;

@@ -19,20 +19,18 @@ _OBSERVED_SQL = f"""
         select e.event_id, e.event_time, e.event_type, e.source,
                upper(tokens.asset) as asset,
                {event_reporting_year_sql('e', 'r')} as event_year,
-               case when tokens.role = 'asset'
-                    then json_extract_string(r.payload_json, '$.mint') end as mint,
-               case when tokens.role = 'asset'
-                    then json_type(r.payload_json, '$.mint') end as mint_type
+               json_extract_string(r.payload_json, tokens.mint_path) as mint,
+               json_type(r.payload_json, tokens.mint_path) as mint_type
         from canonical_events e
         left join (
             select raw_object_id, try_cast(payload_json as json) as payload_json
             from raw_objects
         ) r on r.raw_object_id = e.raw_object_id
         cross join lateral (values
-            (e.asset, e.quantity, 'asset'),
-            (e.quote_asset, e.quote_quantity, 'quote_asset'),
-            (e.fee_asset, e.fee_quantity, 'fee_asset')
-        ) tokens(asset, quantity, role)
+            (e.asset, e.quantity, '$.mint'),
+            (e.quote_asset, e.quote_quantity, '$.quote_mint'),
+            (e.fee_asset, e.fee_quantity, '$.fee_mint')
+        ) tokens(asset, quantity, mint_path)
         where tokens.asset is not null and trim(tokens.asset) <> ''
           and tokens.quantity is not null and tokens.quantity <> 0
     ), identities as (
