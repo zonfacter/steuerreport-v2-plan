@@ -242,6 +242,21 @@ class WalletFifoReplayState:
     year_deltas: list[WalletFifoYearDelta]
 
 
+def raw_backed_fifo_event_ids(store: DuckDbStore) -> set[str]:
+    with store.connect() as con:
+        return {
+            str(event_id) for (event_id,) in con.execute(
+                """
+                select e.event_id from canonical_events e
+                join raw_objects r using (raw_object_id)
+                join raw_import_batches b on b.batch_id = r.batch_id
+                where trim(b.file_hash) <> '' and trim(b.filename) <> ''
+                    and json_type(try_cast(r.payload_json as json)) = 'OBJECT'
+                """
+            ).fetchall()
+        }
+
+
 class WalletFifoPreviewService:
     METHOD_VERSION = "wallet_asset_preview_v50_verified_cex_transfer"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
@@ -930,6 +945,11 @@ class WalletFifoPreviewService:
                 for event in events
                 if self._is_at_or_before(event.event_time, normalized_as_of)
             ]
+        original_events = (
+            raw_backed_fifo_event_ids(self.store)
+            if verified_transfers or any(event.event_type == "transfer" for event in events)
+            else set()
+        )
         clawback_reward_event_ids = locked_redemption_clawback_reward_event_ids(
             self.store, events
         )
@@ -1102,6 +1122,7 @@ class WalletFifoPreviewService:
                         status=("cross_cex_transfer_evidence_partial_with_lot_gap" if incomplete
                                 else "cross_cex_transfer_evidence_complete"),
                         source_event_id=source.event_id, target_event_id=target.event_id,
+                        **self._documented_transfer_basis(moved, target.quantity, original_events),
                     ))
                 processed_transfer_event_ids.add(event.event_id)
                 continue
@@ -1406,7 +1427,8 @@ class WalletFifoPreviewService:
                     and item.event_id not in processed_transfer_event_ids
                 ]
                 moved, missing = self._process_transfer_group(
-                    tx_events, lots_by_pool_asset, hnt_daily_reward_ids=hnt_daily_reward_ids
+                    tx_events, lots_by_pool_asset, hnt_daily_reward_ids=hnt_daily_reward_ids,
+                    original_events=original_events,
                 )
                 transfers.extend(moved)
                 unmatched.extend(missing)
@@ -12885,6 +12907,7 @@ class WalletFifoPreviewService:
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
         *,
         hnt_daily_reward_ids: frozenset[str] = frozenset(),
+        original_events: set[str],
     ) -> tuple[list[WalletFifoTransferTrace], list[WalletFifoPreviewUnmatched]]:
         traces: list[WalletFifoTransferTrace] = []
         unmatched: list[WalletFifoPreviewUnmatched] = []
@@ -12960,6 +12983,7 @@ class WalletFifoPreviewService:
                     status="ok" if not missing else "partial",
                     source_event_id=source_event.event_id,
                     target_event_id=target_event.event_id,
+                    **self._documented_transfer_basis(moved_lots, quantity, original_events),
                 )
             )
         return traces, unmatched
@@ -13174,6 +13198,21 @@ class WalletFifoPreviewService:
             if source_lot.quantity_remaining == 0:
                 source_lots.popleft()
         return moved, unmatched
+
+    @staticmethod
+    def _documented_transfer_basis(
+        lots: list[WalletFifoPreviewLot], quantity: Decimal, original_events: set[str],
+    ) -> dict[str, int | Decimal]:
+        documented = [
+            lot for lot in lots
+            if lot.source_event_id in original_events and lot.cost_basis_eur_total > 0
+        ]
+        covered = sum((lot.quantity_total for lot in documented), Decimal("0"))
+        return {
+            "basis_lots_count": len(documented),
+            "basis_covered_quantity": covered,
+            "basis_missing_quantity": quantity - covered,
+        }
 
     @staticmethod
     def _fifo_basis_preview(

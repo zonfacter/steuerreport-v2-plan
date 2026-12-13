@@ -25,6 +25,7 @@ from steuerreport_v2.domain.bitget_strategy_basis_decisions import (
 from steuerreport_v2.domain.legal_research import LegalResearchService
 from steuerreport_v2.domain.bmf_event_evidence import BmfFifoEventEvidenceService
 from steuerreport_v2.domain.bmf_fifo_staging import BmfCombinedFifoStagingService
+from steuerreport_v2.domain.bmf_transfer_provenance import assess_transfer_provenance
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.tax_filing_snapshots import TaxFilingSnapshotService
 from steuerreport_v2.domain.swap_valuation import CryptoSwapValuationReviewService
@@ -94,9 +95,18 @@ class BmfComplianceMatrixService:
         wallet_fifo_migration = self._artifact_state(
             self.wallet_fifo_migration_latest
         )
-        wallet_fifo_acceptance = WalletFifoMethodAcceptanceService(
-            self.store
-        ).readiness()
+        with self.store.exclusive_access():
+            wallet_fifo_method = WalletFifoMethodAcceptanceService(self.store)
+            wallet_fifo_acceptance = wallet_fifo_method.readiness()
+            transfer_provenance = assess_transfer_provenance(
+                wallet_fifo_method.run_service, wallet_fifo_acceptance
+            )
+        transfer_status: TaxBmfComplianceStatus = (
+            "not_applicable" if not transfer_provenance.event_count
+            else "blocked" if transfer_provenance.run_status == "invalid"
+            else "satisfied" if not transfer_provenance.open_count and wallet_fifo_acceptance.strict_ready
+            else "review"
+        )
         bitget_basis_decision = BitgetStrategyBasisDecisionService(
             self.store
         ).readiness()
@@ -824,33 +834,66 @@ class BmfComplianceMatrixService:
                     "Umschichtungen zwischen eigenen Wallets und Depots muessen mit Herkunft, Ziel "
                     "und fortgefuehrten Anschaffungsdaten nachweisbar sein."
                 ),
-                implementation_status="partial",
-                evidence_status="review" if counts["transfer_events_count"] else "not_applicable",
-                affected_years=scope_years,
+                implementation_status="implemented",
+                evidence_status=transfer_status,
+                affected_years=transfer_provenance.years,
                 metrics=[
                     self._metric(
                         "transfer_events",
-                        "Transfer-Ereignisse",
-                        counts["transfer_events_count"],
-                        "vollstaendig klassifiziert",
-                        "review" if counts["transfer_events_count"] else "not_applicable",
-                        "Transfers benoetigen Ownership- und Gegenbuchungsbelege.",
+                        "Krypto-Transferbuchungen",
+                        transfer_provenance.event_count,
+                        "vollstaendig belegt",
+                        transfer_status,
+                        f"Belegte Buchungen: {transfer_provenance.documented_count}. "
+                        f"Offene Buchungen: {transfer_provenance.open_count}. "
+                        f"EUR-Bewegungen ausserhalb dieses Krypto-Umfangs: {transfer_provenance.fiat_events_count}.",
                     ),
                     self._metric(
-                        "txid_events",
-                        "Events mit TXID",
-                        counts["txid_events_count"],
-                        "alle On-chain-Vorgaenge",
-                        "review",
-                        "CEX-interne Bewegungen koennen statt TXID einen Ledger-Beleg haben.",
+                        "transfer_open_events",
+                        "Offene Transferbuchungen",
+                        transfer_provenance.open_count,
+                        "0",
+                        "review" if transfer_provenance.open_count else transfer_status,
+                        "Betroffene Steuerjahre: "
+                        + (", ".join(map(str, transfer_provenance.open_years)) or "keine"),
+                    ),
+                    self._metric(
+                        "transfer_fifo_run",
+                        "Gebundener Wallet-FIFO-Lauf",
+                        transfer_provenance.run_status,
+                        "current",
+                        "satisfied" if transfer_provenance.run_status == "current" else transfer_status,
+                        "Originalbelege, Lot-Forttrag und aktuelle Eingaben muessen zusammen nachweisbar sein.",
                     ),
                 ],
                 evidence_refs=[
                     "/api/v1/transfers/candidates",
                     "/api/v1/tax-years/{year}/wallet-fifo-provenance-closure",
+                    "/api/v1/tax/wallet-fifo-runs/latest",
+                    *(
+                        [f"/api/v1/tax/wallet-fifo-runs/{transfer_provenance.run_id}"
+                         "/evidence/wallet_fifo_transfer_traces.csv.gz"]
+                        if transfer_provenance.run_status == "current" else []
+                    ),
                 ],
-                findings=["Transfer-Entscheidungen sind vorhanden, aber noch nicht Teil einer produktiven Wallet-FIFO."],
-                next_action="Transfer-Lot-Carry in den versionierten Wallet-FIFO-Run uebernehmen und belegen.",
+                findings=[
+                    "Nachgewiesene Buchungen verbinden zwei eigene Konten mit Originalbelegen "
+                    "und einem mengen- und kostenbelegten Lot-Forttrag."
+                    if transfer_provenance.documented_count
+                    else "Im aktuellen Umfang liegt kein verifizierter Lot-Forttrag zwischen zwei Originalbuchungen vor."
+                ] + (
+                    ["Der Wallet-FIFO-Methodenstand ist noch nicht fachlich abgenommen und aktiv gebunden."]
+                    if transfer_provenance.event_count and not wallet_fifo_acceptance.strict_ready else []
+                ),
+                next_action=(
+                    "Originale und Besitz belegen, Lot-Herkunft vervollstaendigen und einen aktuellen Wallet-FIFO-Lauf erzeugen."
+                    if transfer_provenance.open_count
+                    else "Die Methodenabnahme und aktive Bindung pruefen."
+                    if transfer_provenance.event_count and not wallet_fifo_acceptance.strict_ready
+                    else "Transferbelege und Lot-Forttrag mit dem Jahresstand archivieren."
+                    if transfer_provenance.event_count
+                    else "Keine Krypto-Transferbuchungen im vorhandenen Datenumfang."
+                ),
             ),
             self._requirement(
                 requirement_id="price_consistency",
@@ -1348,7 +1391,6 @@ class BmfComplianceMatrixService:
                     (select count(distinct source) from canonical_events),
                     (select count(*) from canonical_events where tx_id is not null and trim(tx_id) <> ''),
                     (select count(*) from canonical_events where fee_quantity is not null and fee_quantity <> 0),
-                    (select count(*) from canonical_events where event_type = 'transfer'),
                     (select count(*) from canonical_events where event_type in ('income', 'reward', 'mining', 'staking')),
                     (select count(*) from price_ledger),
                     (select count(*) from price_ledger where price_eur <= 0),
@@ -1371,7 +1413,6 @@ class BmfComplianceMatrixService:
             "sources_count",
             "txid_events_count",
             "fee_events_count",
-            "transfer_events_count",
             "income_events_count",
             "price_points_count",
             "invalid_prices_count",
