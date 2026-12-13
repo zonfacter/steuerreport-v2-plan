@@ -26,7 +26,9 @@
   belegte Beobachtungszeiten und den separaten FX-Quelltag.
 - Die V1-Kursprüfung vergleicht Yahoo-Tageskurse und Frankfurter-
   Wechselkurswerte aus getrennten Originaldateien mit einem gebundenen
-  Kandidaten. Der Prüfwert verweist auf beide Original-Hashes.
+  Kandidaten. Der Prüfwert verweist auf beide Original-Hashes. Für den V1-
+  Einzeltagsabruf zählt auch die ursprüngliche Frankfurter-Einzeltagsantwort
+  mit ihrem tatsächlichen FX-Quelltag.
 - Belegte native Tageskurse aus V1 für Bitcoin und Ether können mit
   beiden Originalen über die historische Preisvorschau bestätigt und neu
   berechnet werden. Preis- und FX-Quelltag bleiben als Tagesreferenzen

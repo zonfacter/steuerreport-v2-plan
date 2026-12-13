@@ -1667,8 +1667,11 @@ Vergleicht fuer genau einen Kandidaten die ausgewiesenen Kurswerte mit zwei
 eingereichten Original-JSON-Dateien. Der Aufruf erwartet das `binding` der
 Kandidatenvorschau, Asset, UTC-Kurstag und die beiden Base64-kodierten Originale
 (Yahoo Chart-Tagesclose fuer das konfigurierte Asset/USD-Paar und Frankfurter-v1-
-Zeitreihe in USD/EUR). Die Antwort weist Original-SHA-256, Asset-Tag und FX-Quelltag
-getrennt aus. Beide inhaltlich passenden Dateien bleiben Tagesreferenzen ohne
+Zeitreihe in USD/EUR). Fuer Cachezeilen des V1-Einzeltagsabrufs (`frankfurter`)
+ist auch das urspruengliche Einzeltagsformat zulaessig. Dessen `date` belegt
+den FX-Quelltag und kann an Feiertagen vor dem angefragten Tag liegen.
+Die Antwort weist Original-SHA-256, Asset-Tag und FX-Quelltag getrennt aus.
+Beide inhaltlich passenden Dateien bleiben Tagesreferenzen ohne
 nachgewiesene Kurs- oder Veroeffentlichungsuhrzeit. Der Abgleich prueft den Inhalt
 der eingereichten Dateien. Die Herkunft aus einem echten Anbieterabruf benoetigt
 einen separaten Nachweis. Die Antwort enthaelt `import_allowed=false`.

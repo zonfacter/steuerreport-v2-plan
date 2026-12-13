@@ -25,6 +25,8 @@ from test_tax_filing_snapshots import _package
 
 CACHE_ROUTE = "/api/v1/prices/import/v1-fx-cache"
 HISTORY_ROUTE = "/api/v1/prices/historical"
+# Response to https://api.frankfurter.dev/v1/2024-01-01?base=USD&symbols=EUR
+FRANKFURTER_HOLIDAY_ORIGINAL = b'{"amount":1.0,"base":"USD","date":"2023-12-29","rates":{"EUR":0.90498}}'
 
 
 def encode(original):
@@ -174,12 +176,51 @@ def _confirmed_input(client, request):
     }
 
 
-@pytest.mark.parametrize(("symbol", "payload"), [
-    ("BTC", {"network": "bitcoin"}),
-    ("ETH", {"network": "ethereum", "chain": "eip155:1", "chain_id": 1, "asset": "ETH"}),
-], ids=["btc", "eth"])
-def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(tmp_path, monkeypatch, symbol, payload):
+@pytest.mark.parametrize(("symbol", "network", "single_day"), [
+    ("BTC", "bitcoin", False),
+    ("ETH", "ethereum", False),
+    ("ETH", "ethereum", True),
+], ids=["btc", "eth", "eth-frankfurter-single-day"])
+def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(
+    tmp_path, monkeypatch, symbol, network, single_day,
+):
+    payload = {"network": network}
+    if symbol == "ETH":
+        payload.update(chain="eip155:1", chain_id=1, asset="ETH")
     client, store, day, cache, income, _, fx, request = _v1_fx_case(tmp_path, monkeypatch, symbol, payload)
+    fx_rate = Decimal("0.9")
+    if single_day:
+        encoded_fx = base64.b64encode(FRANKFURTER_HOLIDAY_ORIGINAL).decode()
+        unsupported = client.post(CACHE_ROUTE + "/evidence-preview", json={
+            **request, "fx_original_base64": encoded_fx,
+        })
+        assert unsupported.status_code == 409, unsupported.text
+        assert unsupported.json()["errors"][0]["code"] == "v1_fx_cache_fx_original_unmatched"
+        fx = json.loads(FRANKFURTER_HOLIDAY_ORIGINAL)
+        fx_rate = Decimal("0.90498")
+        with closing(sqlite3.connect(cache)) as con:
+            con.execute(
+                "update fx_cache set rate_date = ?, rate = ?, source = 'frankfurter' where base_ccy = 'USD'",
+                [day.date().isoformat(), str(fx_rate)],
+            )
+            con.commit()
+        candidate = client.post(CACHE_ROUTE + "/preview", json={"db_path": str(cache)}).json()["data"]
+        assert candidate["importable_count"] == 1
+        request["binding"] = candidate["binding"]
+        request["fx_original_base64"] = encoded_fx
+        matched = client.post(CACHE_ROUTE + "/evidence-preview", json=request)
+        assert matched.status_code == 200, matched.text
+        for change, code in (
+            ({"date": "2024-01-02"}, "v1_fx_cache_fx_original_unmatched"),
+            ({"date": "2023-12-28"}, "v1_fx_cache_fx_original_value_changed"),
+            ({"rates": {"EUR": 0.90497}}, "v1_fx_cache_fx_original_value_changed"),
+            ({"start_date": "2023-12-29"}, "v1_fx_cache_fx_original_unmatched"),
+        ):
+            mismatch = client.post(CACHE_ROUTE + "/evidence-preview", json={
+                **request, "fx_original_base64": encode({**fx, **change}),
+            })
+            assert mismatch.status_code == 409, mismatch.text
+            assert mismatch.json()["errors"][0]["code"] == code
     snapshots = TaxFilingSnapshotService(store)
     package = _package(2023)
     saved = snapshots.capture_package(year=2023, package_bytes=package,
@@ -264,11 +305,17 @@ def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(tmp
     })
     assert duplicate.status_code == 409
     price, = store.list_price_points()
-    assert price.asset == symbol and price.price_eur == Decimal("90") and len(store.list_review_decisions()) == 1
+    expected_eur = Decimal(100) * fx_rate
+    assert price.asset == symbol and price.price_eur == expected_eur and len(store.list_review_decisions()) == 1
     acquired, = read_tax_valuation(store, income.event_id).entries
-    assert acquired.price_id == price.price_id and acquired.amount_eur == Decimal("90")
+    assert acquired.price_id == price.price_id and acquired.amount_eur == expected_eur
     assert acquired.price_observed_at is None and acquired.price_original_currency == "USD"
-    assert acquired.fx_rate_to_eur == Decimal("0.9")
+    assert acquired.fx_rate_to_eur == fx_rate
+    if single_day:
+        original_fx = store.path.parent / "historical_prices/evidence" / (submit["expected_fx_sha256"] + ".body")
+        assert original_fx.read_bytes() == FRANKFURTER_HOLIDAY_ORIGINAL
+        reopened, = DuckDbStore(store.path).list_price_points()
+        assert reopened.price_id == price.price_id and reopened.price_eur == expected_eur
     assert acquired.source_sha256 == [submit["expected_asset_sha256"], submit["expected_fx_sha256"]]
     gate = AsOfPriceGateService(store).report(as_of=day.replace(hour=13))
     candidate, = [row for row in gate.candidates if row.asset == symbol]
