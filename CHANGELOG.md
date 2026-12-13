@@ -4,6 +4,9 @@
 
 - Historische Kurse für Solana-Tokens berücksichtigen die Original-Mint
   der Haupt-, Gegen- und Gebührenbuchung und prüfen Konflikte über Jahresgrenzen.
+- Der aktuelle Portfolio-Kursabruf unterscheidet natives SOL von wSOL.
+  Belegte Token nutzen ihre genaue Anbieter-ID. Konflikte aus Originalbuchungen
+  oder Änderungen beim Abruf verhindern die Übernahme des betroffenen Preises.
 
 - Für Contract-Preise aus einer individuellen Börsenzuordnung verlangt die
   historische Kursvorschau Originalbelege zu Netzwerk und Contract.

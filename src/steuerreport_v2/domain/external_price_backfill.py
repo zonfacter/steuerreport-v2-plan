@@ -7,7 +7,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from pathlib import Path
@@ -17,6 +17,7 @@ from uuid import UUID
 import httpx
 from steuerreport_v2.domain.external_http import managed_client
 
+from steuerreport_v2.contracts.historical_prices import PriceMapping
 from steuerreport_v2.contracts.prices import (
     CurrentPortfolioPriceBackfillJob,
     CurrentPortfolioPriceBackfillResult,
@@ -30,6 +31,8 @@ from steuerreport_v2.contracts.prices import (
 from steuerreport_v2.contracts.common import ApiMessage
 from steuerreport_v2.contracts.pipeline import PipelineResult
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.asset_identity import AssetIdentityIndex, TokenIdentity
+from steuerreport_v2.domain.observed_price_requirements import SOL_MINT
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.price_policy import as_utc
 from steuerreport_v2.domain.request_limits import RequestCancelled, RequestDeadlineExceeded
@@ -47,6 +50,7 @@ PRICE_CANDIDATE_OUT_OF_RANGE = "price_candidate_out_of_range"
 PRICE_OUT_OF_RANGE = "price_out_of_range"
 FX_SOURCE_UNREADABLE = "usd_eur_source_unreadable"
 PRICE_PROVIDER_ERROR = "price_provider_error"
+CURRENT_PRICE_IDENTITY_UNPROVED = "current_price_identity_unproved"
 HISTORICAL_PRICE_IDENTITY_MISMATCH = "historical_price_identity_mismatch"
 HISTORICAL_PRICE_TIMESTAMP_MISMATCH = "historical_price_timestamp_mismatch"
 FX_REFERENCE_INVALID_MESSAGE = (
@@ -215,6 +219,11 @@ def fx_reference_warnings(jobs: list) -> list[ApiMessage]:
 
 def backfill_result_warnings(result: Any) -> list[ApiMessage]:
     warnings = fx_reference_warnings(result.jobs)
+    if any(job.reason == CURRENT_PRICE_IDENTITY_UNPROVED for job in result.jobs):
+        warnings.append(ApiMessage(code=CURRENT_PRICE_IDENTITY_UNPROVED, message=(
+            "Kurse fuer Positionen mit unklarer Token-Identitaet wurden uebersprungen. "
+            "Die Preisjobs nennen den Grund."
+        )))
     if result.failed:
         warnings.append(ApiMessage(code="price_backfill_partial_failure", message=(
             f"{result.failed} Preisjobs sind fehlgeschlagen; bereits gespeicherte Preise "
@@ -250,6 +259,7 @@ class _PriceAsset:
     coingecko_id: str | None
     aliases: tuple[str, ...]
     defillama_id: str | None = None
+    operator_mapping: PriceMapping | None = None
 
 
 @dataclass(frozen=True)
@@ -572,31 +582,20 @@ class ExternalPriceBackfillService:
         normalized_provider = provider if provider in {"coingecko"} else "coingecko"
         token_risk_statuses = self._token_risk_statuses()
 
+        plan = self._current_asset_plan(alias_map, selected_assets, token_risk_statuses)
         configured: dict[str, _PriceAsset] = {}
-        for asset_symbol in selected_assets:
-            asset = alias_map.get(asset_symbol)
-            if asset is None:
-                skipped += 1
-                jobs.append(
-                    CurrentPortfolioPriceBackfillJob(
-                        asset=asset_symbol,
-                        status="skipped",
-                        reason="asset_not_configured",
-                    )
-                )
+        for asset_symbol, (asset, reason) in plan.items():
+            if not reason and asset is not None:
+                configured[asset_symbol] = asset
                 continue
-            if token_risk_statuses.get(asset_symbol) == "spam_review":
-                skipped += 1
-                jobs.append(
-                    CurrentPortfolioPriceBackfillJob(
-                        asset=asset_symbol,
-                        provider_id=asset.defillama_id or asset.coingecko_id,
-                        status="skipped",
-                        reason="token_risk_spam_review",
-                    )
-                )
-                continue
-            configured[asset_symbol] = asset
+            skipped += 1
+            if reason in {"token_risk_spam_review", "asset_not_configured"}:
+                jobs.append(CurrentPortfolioPriceBackfillJob(
+                    asset=asset_symbol, status="skipped", reason=reason,
+                    provider_id=(asset.defillama_id or asset.coingecko_id) if asset else None,
+                ))
+            else:
+                jobs.append(self._unproved_current_identity(asset_symbol, reason))
 
         coingecko_prices: dict[str, Decimal] = {}
         defillama_prices_usd: dict[str, Decimal] = {}
@@ -734,7 +733,19 @@ class ExternalPriceBackfillService:
         pipeline_effects = "not_started"
         if request_hash is not None:
             try:
-                stored_price_ids = self._prepare_prices(request_hash, "current_portfolio", prices)
+                with self.store.exclusive_access():
+                    if prices:
+                        refreshed = self._current_asset_plan(
+                            self._alias_map(self._load_assets(config_path)),
+                            [price.asset for price in prices], self._token_risk_statuses(),
+                        )
+                        changed = {price.asset for price in prices
+                                   if refreshed[price.asset] != (configured[price.asset], None)}
+                        prices = [price for price in prices if price.asset not in changed]
+                        jobs = [self._unproved_current_identity(job.asset, "current_price_identity_changed")
+                                if job.asset in changed else job for job in jobs]
+                        skipped += len(changed)
+                    stored_price_ids = self._prepare_prices(request_hash, "current_portfolio", prices)
             except Exception:
                 logger.error("Current portfolio price storage failed; storage state unknown")
                 stored_price_ids = None
@@ -774,6 +785,71 @@ class ExternalPriceBackfillService:
                 logger.error("Current portfolio price result journal failed")
                 result.result_journal_status = "unknown"
         return result
+
+    def _current_asset_plan(
+        self, aliases: dict[str, _PriceAsset], selected: list[str], risks: dict[str, str],
+    ) -> dict[str, tuple[_PriceAsset | None, str | None]]:
+        identities = AssetIdentityIndex(self.store)
+        # A file or operator setting cannot prove the identity of an exchange balance.
+        mappings = {
+            symbol: {**(asset.operator_mapping.model_dump() if asset.operator_mapping else {}),
+                     "coingecko_id": asset.coingecko_id, "defillama_id": asset.defillama_id}
+            for symbol, asset in aliases.items()
+        }
+        # The old bundled SOL config was intentionally a price proxy for the historical
+        # importer. Its SPL mint must not stand in for native SOL in the current request.
+        sol = aliases.get("SOL")
+        if sol and not sol.operator_mapping and (
+            sol.coingecko_id, sol.defillama_id
+        ) == ("wrapped-solana", f"solana:{SOL_MINT}"):
+            mappings["SOL"] = {"coingecko_id": "solana", "defillama_id": "coingecko:solana"}
+        problems = identities.problems_for_mappings(mappings)
+        plan = {}
+        for symbol in selected:
+            configured = aliases.get(symbol)
+            if risks.get(symbol) == "spam_review":
+                plan[symbol] = configured, "token_risk_spam_review"
+            elif symbol in problems:
+                plan[symbol] = None, problems[symbol]
+            else:
+                plan[symbol] = self._current_asset_choice(
+                    symbol, configured, mappings.get(symbol, {}), identities.identities.get(symbol),
+                )
+        return plan
+
+    @staticmethod
+    def _current_asset_choice(
+        symbol: str, configured: _PriceAsset | None, mapping: dict, identity: TokenIdentity | None,
+    ) -> tuple[_PriceAsset | None, str | None]:
+        if symbol == "SOL":
+            if (identity is not None
+                    or mapping.get("coingecko_id") not in {None, "solana"}
+                    or mapping.get("defillama_id") not in {None, "coingecko:solana"}
+                    or mapping.get("solana_mint") or mapping.get("contract_address")
+                    or mapping.get("network") not in {None, "solana", "sol"}):
+                return None, "price_mapping_identity_mismatch"
+            if configured is None:
+                return None, "asset_not_configured"
+            return replace(configured, coingecko_id=mapping.get("coingecko_id"),
+                           defillama_id=mapping.get("defillama_id")), None
+        if identity:
+            # Only pass a public, syntactically valid provider token key. Do not query
+            # arbitrary raw networks, paths or symbol-only aliases.
+            if identity.network == "solana" or (
+                identity.network == "ethereum" and identity.contract.startswith("0x")
+            ):
+                return _PriceAsset(symbol=symbol, coingecko_id=None, aliases=(symbol,),
+                                   defillama_id=identity.provider_id), None
+            return None, "price_mapping_identity_unbound"
+        if symbol == "WSOL":
+            return None, "price_mapping_identity_unbound"
+        return (configured, None) if configured else (None, "asset_not_configured")
+
+    @staticmethod
+    def _unproved_current_identity(symbol: str, reason: str) -> CurrentPortfolioPriceBackfillJob:
+        return CurrentPortfolioPriceBackfillJob(
+            asset=symbol, status="skipped", reason=CURRENT_PRICE_IDENTITY_UNPROVED, additional_reasons=[reason],
+        )
 
     @staticmethod
     def _explicit_current_request_hash(request_id: str) -> str:
@@ -1030,13 +1106,12 @@ class ExternalPriceBackfillService:
                         defillama_id=defillama_id,
                     )
                 )
-        from steuerreport_v2.contracts.historical_prices import PriceMapping
         with self.store.connect() as con:
             configured = con.execute("select value_json from admin_settings where starts_with(key, 'price.mapping.')").fetchall()
         for row in configured:
             mapping = PriceMapping.model_validate_json(row[0], context={"stored_mapping": True})
             result.append(_PriceAsset(symbol=mapping.asset, coingecko_id=mapping.coingecko_id,
-                defillama_id=mapping.defillama_id, aliases=(mapping.asset,)))
+                defillama_id=mapping.defillama_id, aliases=(mapping.asset,), operator_mapping=mapping))
         return result
 
     def _token_risk_statuses(self) -> dict[str, str]:
