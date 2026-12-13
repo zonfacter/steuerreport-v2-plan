@@ -16,7 +16,9 @@ import sqlite3
 import sys
 
 import duckdb
+from pydantic import TypeAdapter
 
+from steuerreport_v2.contracts.tax_valuation import TaxValuationEntry
 from steuerreport_v2.db.offline_snapshot import OfflineDatabaseCloneError, offline_database_stamp
 from steuerreport_v2.domain.tax_time import as_utc, reporting_tax_year
 from steuerreport_v2.paths import PROJECT_ROOT
@@ -29,6 +31,7 @@ _EVENT_FIELDS = (
 _TAX_FIELDS = ("quantity", "acquisition_cost_eur", "disposal_proceeds_eur", "gain_loss_eur")
 _LOT_FIELDS = ("quantity_total", "quantity_remaining", "cost_basis_eur_total")
 _SHA = re.compile(r"[0-9a-f]{64}")
+_VALUATION_ENTRIES = TypeAdapter(list[TaxValuationEntry])
 
 
 class BookingComparisonError(ValueError):
@@ -54,6 +57,7 @@ class BookingSnapshot:
     valuation_evidence_rows: int | None
     backend: str = "duckdb_v2"
     lots_available: bool = True
+    trade_fees: dict[str, dict] | None = None
 
 
 def _encoded(value):
@@ -76,8 +80,8 @@ def _hash_file(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _rows(con, query, required):
-    cursor = con.execute(query)
+def _rows(con, query, required, params=()):
+    cursor = con.execute(query, params)
     names = [col[0] for col in cursor.description]
     if not set(required).issubset(names):
         raise BookingComparisonError("comparison_schema_unsupported")
@@ -85,15 +89,16 @@ def _rows(con, query, required):
         yield from (dict(zip(names, row, strict=True)) for row in batch)
 
 
-def _raw_object(raw):
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate_payload_key")
-        return result
+def _unique_pairs(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate_payload_key")
+    return result
 
+
+def _raw_object(raw):
     try:
-        value = json.loads(raw, parse_float=Decimal, object_pairs_hook=unique)
+        value = json.loads(raw, parse_float=Decimal, object_pairs_hook=_unique_pairs)
     except (ValueError, TypeError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -161,6 +166,69 @@ def _count_optional(con, tables, name, *, run_id=None):
     if run_id is None:
         return con.execute(f"select count(*) from {name}").fetchone()[0]
     return con.execute(f"select count(*) from {name} where run_id=?", [run_id]).fetchone()[0]
+
+
+def _trade_fee_position(event_id, event, entries_json, *, evidence_available):
+    asset = event["fee_asset"]
+    quantity = event["fee_quantity"]
+    event_time = as_utc(event["event_time"])
+    position = {"event_id": event_id, "event_time": event_time, "year": reporting_tax_year(event_time),
+                "asset": asset.upper() if asset else None, "quantity": quantity, "amount_eur": None, "valuation": None}
+    if not asset or not isinstance(quantity, Decimal) or not quantity.is_finite() or not quantity:
+        return {**position, "status": "fee_input_incomplete"}
+    if entries_json is None:
+        status = "fee_valuation_not_recorded" if evidence_available else "fee_valuation_unavailable"
+        return {**position, "status": status}
+    try:
+        raw = json.loads(entries_json, parse_float=Decimal, object_pairs_hook=_unique_pairs)
+        entries = _VALUATION_ENTRIES.validate_python(raw)
+    except (TypeError, ValueError, RecursionError):
+        return {**position, "status": "fee_valuation_conflicting"}
+    unique_entries = {entry.model_dump_json(): entry for entry in entries
+                      if entry.role == "fee" and entry.source_event_id == event_id}
+    if not unique_entries:
+        return {**position, "status": "fee_valuation_not_recorded"}
+    if len(unique_entries) != 1:
+        return {**position, "status": "fee_valuation_conflicting"}
+    entry, = unique_entries.values()
+    if (entry.asset != position["asset"] or entry.quantity != abs(quantity)
+            or as_utc(entry.valuation_at) != event_time):
+        return {**position, "status": "fee_valuation_conflicting"}
+    position["valuation"] = {
+        "method": entry.method, "allocation": entry.allocation, "unit_price_eur": entry.unit_price_eur,
+        "price_id": entry.price_id, "price_source": entry.price_source, "price_reference_at": entry.price_reference_at,
+        "source_sha256": entry.source_sha256, "fx_source": entry.fx_source,
+        "fx_date": entry.fx_date.isoformat() if entry.fx_date else None,
+    }
+    if entry.amount_eur is None and entry.method in {"quantity_only", "missing_price"}:
+        return {**position, "status": entry.method}
+    has_amount = entry.amount_eur is not None and entry.amount_eur > 0
+    eur_identity = (entry.method in {"booked_eur", "eur_identity"} and entry.asset == "EUR"
+                    and entry.amount_eur == abs(quantity) and entry.unit_price_eur == 1)
+    stored_price = (entry.method == "historical_price" and entry.asset != "EUR" and entry.price_id and entry.price_source
+                    and entry.unit_price_eur is not None and entry.unit_price_eur > 0
+                    and entry.price_reference_at is not None and as_utc(entry.price_reference_at) <= event_time)
+    if has_amount and (eur_identity or stored_price):
+        return {**position, "status": "recorded_eur", "amount_eur": entry.amount_eur}
+    return {**position, "status": "fee_valuation_conflicting"}
+
+
+def _read_trade_fees(con, tables, run, events):
+    candidates = {event_id: booking.values for event_id, booking in events.items()
+                  if booking.values["event_type"] == "trade" and (
+                      booking.values["fee_quantity"] not in (None, 0)
+                      or (booking.values["fee_asset"] and booking.values["fee_quantity"] is None)
+                  )}
+    evidence_available = run is not None and "tax_event_valuation_evidence" in tables
+    evidence = {}
+    if candidates and evidence_available:
+        query = """select v.event_id, v.entries_json from tax_event_valuation_evidence v
+            join canonical_events e on e.event_id = v.event_id
+            where v.run_id = ? and e.event_type = 'trade' and (e.fee_asset is not null or e.fee_quantity != 0)"""
+        evidence = {row["event_id"]: row["entries_json"]
+                    for row in _rows(con, query, ("event_id", "entries_json"), [run["run_id"]])}
+    return {event_id: _trade_fee_position(event_id, event, evidence.get(event_id), evidence_available=evidence_available)
+            for event_id, event in candidates.items()}
 
 
 def _lot_origin(lot, lot_index, events):
@@ -240,10 +308,11 @@ def _read_snapshot(path, year):
             raise BookingComparisonError("tax_run_unbound")
         unmatched = _count_optional(con, tables, "tax_unmatched_disposals")
         evidence = _count_optional(con, tables, "tax_event_valuation_evidence", run_id=run["run_id"]) if run is not None else None
+        trade_fees = _read_trade_fees(con, tables, run, events)
         con.rollback()
     if stamp != offline_database_stamp(path) or before != _hash_file(path):
         raise BookingComparisonError("comparison_source_changed")
-    return BookingSnapshot(before, events, lots, tax_lines, run, unmatched, evidence)
+    return BookingSnapshot(before, events, lots, tax_lines, run, unmatched, evidence, trade_fees=trade_fees)
 
 
 def _v1_stamp(path):
@@ -530,6 +599,62 @@ def _annual_reconciliation(left, right, groups):
     return [{"year": year, "asset": asset, "metrics": aggregate[year, asset]} for year, asset in sorted(aggregate)]
 
 
+def _trade_fee_status(before, after, binding):
+    if binding is None:
+        return "no_bound_counterpart"
+    if before is None or after is None:
+        return "fee_recording_changed"
+    if any(before[field] != after[field] for field in ("event_time", "asset", "quantity")):
+        return "fee_basis_changed"
+    if before["amount_eur"] is None or after["amount_eur"] is None:
+        return "fee_eur_unproven"
+    if before["valuation"]["allocation"] != after["valuation"]["allocation"]:
+        return "fee_allocation_changed"
+    return "comparable"
+
+
+def _trade_fee_comparisons(left, right, matches, year):
+    details = []
+
+    def append(before, after, binding):
+        if not any(position is not None and (year is None or position["year"] == year) for position in (before, after)):
+            return
+        status = _trade_fee_status(before, after, binding)
+        details.append({"legacy": before, "docker": after, "binding": binding, "status": status,
+                        "delta_eur": after["amount_eur"] - before["amount_eur"] if status == "comparable" else None})
+
+    for left_id, (right_id, basis) in sorted(matches.items()):
+        append(left.get(left_id), right.get(right_id), basis)
+    for event_id in sorted(left.keys() - matches.keys()):
+        append(left[event_id], None, None)
+    for event_id in sorted(right.keys() - {right_id for right_id, _ in matches.values()}):
+        append(None, right[event_id], None)
+    return details
+
+
+def _annual_trade_fees(details, year):
+    years = defaultdict(list)
+    for row in details:
+        for reporting_year in {position["year"] for position in (row["legacy"], row["docker"]) if position is not None}:
+            if year is None or year == reporting_year:
+                years[reporting_year].append(row)
+
+    result = []
+    for reporting_year, rows in sorted(years.items()):
+        legacy = [row["legacy"] for row in rows if row["legacy"] is not None and row["legacy"]["year"] == reporting_year]
+        docker = [row["docker"] for row in rows if row["docker"] is not None and row["docker"]["year"] == reporting_year]
+        totals = _metrics(legacy, docker, ("amount_eur",))["amount_eur"]
+        comparable = [row for row in rows if row["status"] == "comparable"]
+        delta = sum((row["delta_eur"] for row in comparable), Decimal("0")) if comparable else None
+        if len(comparable) != len(rows):
+            totals["delta"] = None
+        elif totals["delta"] != delta:
+            raise BookingComparisonError("fee_reconciliation_failed")
+        result.append({"year": reporting_year, "amount_eur": totals, "comparable_pairs": len(comparable),
+                       "incomparable_rows": len(rows) - len(comparable), "comparable_delta_eur": delta})
+    return result
+
+
 def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, lineage_evidence=None, legacy_job=None):
     """Vergleicht gespeicherte Ergebnisse. Erstellt keine Preise, Lots oder Freigaben."""
     if legacy_job is not None:
@@ -543,11 +668,15 @@ def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, 
     pairs = _event_changes(left.events, right.events, matches)
     tax_available = left.run is not None and right.run is not None
     lot_available = tax_available and left.lots_available and right.lots_available
+    native_fee_scope = left.trade_fees is not None and right.trade_fees is not None
     with localcontext() as arithmetic:
         arithmetic.prec = 100
         lots = _comparison_groups(left.lots, right.lots, matches, tax=False) if lot_available else []
         tax = _comparison_groups(left.tax_lines, right.tax_lines, matches, tax=True, native_lots=lot_available) if tax_available else []
         annual = _annual_reconciliation(left.tax_lines, right.tax_lines, tax) if tax_available else []
+        fees = _trade_fee_comparisons(left.trade_fees, right.trade_fees, matches, year) if native_fee_scope else []
+        annual_fees = _annual_trade_fees(fees, year)
+    fee_status = dict(Counter(row["status"] for row in fees)) if native_fee_scope else None
     summary = {
         "status": "comparison_completed", "same_method_verified": False, "tax_approval": False, "year": year,
         "legacy_backend": left.backend,
@@ -578,6 +707,7 @@ def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, 
         "legacy_valuation_evidence_rows": left.valuation_evidence_rows,
         "docker_valuation_evidence_rows": right.valuation_evidence_rows,
         "reconciliation": "exact" if tax_available else "unavailable",
+        "trade_fee_comparison_status_counts": fee_status,
     }
     return {
         "version": 1, "summary": summary,
@@ -586,8 +716,10 @@ def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, 
         "lineage_evidence_sha256": lineage_sha,
         "matched_booking_details": pairs, "unresolved_bookings": unresolved,
         "lot_comparisons_all_years": lots, "tax_line_comparisons": tax, "annual_asset_comparisons": annual,
+        "trade_fee_comparisons": fees, "annual_trade_fee_comparisons": annual_fees,
         "comparison_limits": ["stored_results_only", "no_method_equivalence_test", "no_external_archive_comparison",
-                              "no_independent_price_fx_evidence_comparison", "no_income_or_derivatives_comparison"],
+                              "no_independent_price_fx_evidence_comparison", "no_income_or_derivatives_comparison",
+                              "fee_scope_explicit_trade_fields_and_bound_v2_evidence_only"],
     }
 
 
