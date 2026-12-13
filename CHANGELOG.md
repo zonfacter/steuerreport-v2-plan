@@ -17,6 +17,9 @@
   Buchungen ohne belegtes Gegenbein bleiben zur Prüfung offen.
 - Historische Kursvorschauen und Berichte unterscheiden UTC-Tagesreferenzen,
   belegte Beobachtungszeiten und den separaten FX-Quelltag.
+- Die V1-Kursprüfung vergleicht Yahoo-Tageskurse und Frankfurter-
+  Wechselkurswerte aus getrennten Originaldateien mit einem gebundenen
+  Kandidaten. Der Prüfwert verweist auf beide Original-Hashes.
 
 - Der Jahres-PDF-Export hält die Datenbanksperre beim Rendern und Aufteilen
   nicht mehr. Ändert sich der Berechnungsstand währenddessen, fordert der

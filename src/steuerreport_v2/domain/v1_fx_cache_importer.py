@@ -94,6 +94,10 @@ def _asset_evidence_review(asset, day, row, configured_ids) -> dict[str, str]:
     }
 
 
+class V1FxCacheEvidenceError(ValueError):
+    """Fester Fehlercode ohne Inhalte der eingereichten Originale."""
+
+
 class V1FxCacheImporter:
     def __init__(self, store: DuckDbStore) -> None:
         self.store = store
@@ -101,6 +105,18 @@ class V1FxCacheImporter:
     def preview(self, db_path: str) -> V1FxCacheImportPreview:
         preview, _ = self._preview(db_path, configured_ids=_configured_provider_ids())
         return preview
+
+    def bound_candidate(
+        self, db_path: str, binding: V1FxCachePreviewBinding, asset: str, price_date: date
+    ) -> V1FxCacheImportRow:
+        """Prueft den gesamten Kandidatenbestand, auch jenseits der Vorschaugrenze."""
+        preview, rows = self._preview(db_path, configured_ids=_configured_provider_ids())
+        if preview.binding != binding:
+            raise V1FxCacheEvidenceError("v1_fx_cache_evidence_basis_changed")
+        candidates = [row for row in rows if row.asset == asset.upper() and row.price_date == price_date]
+        if len(candidates) != 1:
+            raise V1FxCacheEvidenceError("v1_fx_cache_evidence_candidate_missing")
+        return candidates[0]
 
     def to_price_points(
         self,
@@ -122,11 +138,17 @@ class V1FxCacheImporter:
         return preview, prices
 
     def _preview(self, db_path, *, configured_ids):
-        path = Path(db_path).expanduser()
+        path = Path(db_path)
         report = PriceCoverageService(self.store).requirements()
         requirements = report.requirements
-        if not path.exists():
-            return self._unavailable(path, requirements, "v1_db_missing"), []
+        try:
+            path = path.expanduser()
+            if not path.exists():
+                return self._unavailable(path, requirements, "v1_db_missing"), []
+        except (OSError, RuntimeError):
+            if configured_ids is None:
+                raise
+            return self._unavailable(path, requirements, "v1_db_snapshot_unavailable"), []
 
         binding = None
         try:
