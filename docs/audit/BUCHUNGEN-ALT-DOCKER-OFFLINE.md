@@ -79,12 +79,16 @@ aus. Die V1-Schnittstelle behält ihren auf Originalbelege gebundenen Umfang.
 Zwischen zwei V2-Kopien enthält der private Bericht zusätzlich
 `trade_fee_comparisons` und `annual_trade_fee_comparisons`. Der Vergleich
 bindet den gespeicherten Gebührentoken und die vorzeichenbehaftete Menge
-an die Fee-Bewertung derselben Buchung im ausgewählten Steuerlauf. Er
-unterscheidet bestätigte EUR-Beträge aus dieser Speicherung von reiner
+an die Gebührenbewertung derselben Buchung im ausgewählten Steuerlauf. Er
+unterscheidet gespeicherte EUR-Beträge von reiner
 Mengenbehandlung, fehlendem Preis, fehlender Bewertung und widersprüchlichem
 Bezug. Bei Kryptogebühren nennt er die gespeicherte Preisreferenz, sofern
-deren Asset, Menge und Zeitpunkt zum Ereignis passen. Der Abgleich ruft
-keine externen Preise ab und bewertet keine Gebühr neu.
+deren Asset, Menge und Zeitpunkt zum Ereignis passen. Der gespeicherte
+EUR-Betrag muss zum Produkt aus belegter Menge und gespeichertem Einheitswert
+passen, gegebenenfalls mit der Standardpräzision der bisherigen Berechnung.
+Ein älterer Belegkatalog ohne die nötigen Felder liefert den Status
+`fee_valuation_unavailable`. Der Abgleich ruft keine externen Preise ab und
+bewertet keine Gebühr neu.
 
 Ein Einzel-Delta erfordert eine gebundene Buchung mit gleicher Gebührenbasis
 und Zuordnung sowie einem gespeicherten EUR-Wert auf beiden Seiten. Die

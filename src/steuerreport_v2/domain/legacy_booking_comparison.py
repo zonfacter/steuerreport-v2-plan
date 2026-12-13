@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, DecimalException, ROUND_HALF_EVEN, localcontext
 import hashlib
 import json
 import os
@@ -168,6 +168,25 @@ def _count_optional(con, tables, name, *, run_id=None):
     return con.execute(f"select count(*) from {name} where run_id=?", [run_id]).fetchone()[0]
 
 
+def _valuation_evidence_columns(con):
+    return {row[0] for row in con.execute("""
+        select column_name from information_schema.columns
+        where table_schema='main' and table_name='tax_event_valuation_evidence'
+    """).fetchall()}
+
+
+def _stored_fee_amount_matches(entry):
+    # Check the stored value without replacing it. The calculator multiplies
+    # the recorded quantity by the unit price in the Python Decimal context.
+    try:
+        with localcontext(Context(prec=100, rounding=ROUND_HALF_EVEN)):
+            product = entry.quantity * entry.unit_price_eur
+        with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+            return entry.amount_eur in (product, +product)
+    except DecimalException:
+        return False
+
+
 def _trade_fee_position(event_id, event, entries_json, *, evidence_available):
     asset = event["fee_asset"]
     quantity = event["fee_quantity"]
@@ -207,19 +226,20 @@ def _trade_fee_position(event_id, event, entries_json, *, evidence_available):
                     and entry.amount_eur == abs(quantity) and entry.unit_price_eur == 1)
     stored_price = (entry.method == "historical_price" and entry.asset != "EUR" and entry.price_id and entry.price_source
                     and entry.unit_price_eur is not None and entry.unit_price_eur > 0
-                    and entry.price_reference_at is not None and as_utc(entry.price_reference_at) <= event_time)
+                    and entry.price_reference_at is not None and as_utc(entry.price_reference_at) <= event_time
+                    and _stored_fee_amount_matches(entry))
     if has_amount and (eur_identity or stored_price):
         return {**position, "status": "recorded_eur", "amount_eur": entry.amount_eur}
     return {**position, "status": "fee_valuation_conflicting"}
 
 
-def _read_trade_fees(con, tables, run, events):
+def _read_trade_fees(con, evidence_columns, run, events):
     candidates = {event_id: booking.values for event_id, booking in events.items()
                   if booking.values["event_type"] == "trade" and (
                       booking.values["fee_quantity"] not in (None, 0)
                       or (booking.values["fee_asset"] and booking.values["fee_quantity"] is None)
                   )}
-    evidence_available = run is not None and "tax_event_valuation_evidence" in tables
+    evidence_available = run is not None and {"run_id", "event_id", "entries_json"} <= evidence_columns
     evidence = {}
     if candidates and evidence_available:
         query = """select v.event_id, v.entries_json from tax_event_valuation_evidence v
@@ -307,8 +327,11 @@ def _read_snapshot(path, year):
         if (run is None and (lines_count or lots)) or (run is not None and run["tax_lines_count"] != lines_count):
             raise BookingComparisonError("tax_run_unbound")
         unmatched = _count_optional(con, tables, "tax_unmatched_disposals")
-        evidence = _count_optional(con, tables, "tax_event_valuation_evidence", run_id=run["run_id"]) if run is not None else None
-        trade_fees = _read_trade_fees(con, tables, run, events)
+        evidence_columns = _valuation_evidence_columns(con) if "tax_event_valuation_evidence" in tables else set()
+        evidence = None
+        if run is not None and "run_id" in evidence_columns:
+            evidence = _count_optional(con, tables, "tax_event_valuation_evidence", run_id=run["run_id"])
+        trade_fees = _read_trade_fees(con, evidence_columns, run, events)
         con.rollback()
     if stamp != offline_database_stamp(path) or before != _hash_file(path):
         raise BookingComparisonError("comparison_source_changed")

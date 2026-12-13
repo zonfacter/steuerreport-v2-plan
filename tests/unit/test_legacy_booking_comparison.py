@@ -249,6 +249,38 @@ def test_offline_trade_fees_refuse_changed_evidence_basis_and_absent_old_evidenc
     assert fee["legacy"]["status"] == "fee_valuation_unavailable" and fee["legacy"]["amount_eur"] is None
     assert report["summary"]["reconciliation"] == "exact"
 
+    with legacy.connect() as con:
+        con.execute("create table tax_event_valuation_evidence (run_id varchar, event_id varchar)")
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["legacy"]["status"] == "fee_valuation_unavailable"
+    assert report["summary"]["legacy_valuation_evidence_rows"] == 0
+
+    with legacy.connect() as con:
+        con.execute("alter table tax_event_valuation_evidence drop column run_id")
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["legacy"]["status"] == "fee_valuation_unavailable"
+    assert report["summary"]["legacy_valuation_evidence_rows"] is None
+
+
+def test_offline_trade_fee_does_not_count_an_inconsistent_stored_historical_amount(tmp_path):
+    legacy = _store(tmp_path / "legacy.duckdb", sale_fee=("BNB", "0.1"), fee_price="14.20")
+    docker = copy2(legacy.path, tmp_path / "docker.duckdb")
+    with DuckDbStore(docker).connect() as con:
+        query = "select v.event_id, v.entries_json from tax_event_valuation_evidence v join canonical_events e using(event_id) where e.fee_asset='BNB'"
+        event_id, payload = con.execute(query).fetchone()
+        entries = json.loads(payload)
+        fee, = [entry for entry in entries if entry["role"] == "fee"]
+        fee["amount_eur"] = "4.20"
+        con.execute("update tax_event_valuation_evidence set entries_json=? where event_id=?", [json.dumps(entries), event_id])
+
+    report = compare_bookings(legacy.path, docker, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["legacy"]["amount_eur"] == Decimal("1.42")
+    assert fee["docker"]["status"] == "fee_valuation_conflicting"
+    assert fee["docker"]["amount_eur"] is None and fee["delta_eur"] is None
+
 
 def test_copied_ids_require_bound_lineage_and_unchanged_raw_links(tmp_path):
     legacy = _store(tmp_path / "legacy.duckdb", file_hash=None)
