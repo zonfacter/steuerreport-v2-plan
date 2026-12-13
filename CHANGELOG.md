@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Für Contract-Preise aus einer individuellen Börsenzuordnung verlangt die
+  historische Kursvorschau Originalbelege zu Netzwerk und Contract.
+  Sie weist unklare Fälle zur Prüfung aus.
+
 - Kursvorschau und Review erkennen gemeinsam verwendete CoinGecko-IDs für
   unterschiedliche Netzwerk-/Contract-Identitäten auch über Jahresfilter
   hinweg. Abrufe über den exakt belegten Contract bleiben möglich.

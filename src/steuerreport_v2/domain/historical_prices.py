@@ -1333,16 +1333,20 @@ class HistoricalPriceService:
                     fail("historical_price_source_changed")
                 if not preview.get("manual"):
                     provider = preview["query"]["provider"]
+                    fetched_rows = [row for row in preview["rows"] if row["status"] == "fetched"]
                     resolved_ids = {
-                        row.get("resolved_provider_id") or row.get("provider_id")
-                        for row in preview["rows"] if row["status"] == "fetched"
+                        row.get("resolved_provider_id") or row.get("provider_id") for row in fetched_rows
                     }
                     coingecko_ids = {coin_id for provider_id in resolved_ids
                                      if (coin_id := coingecko_lookup_id(provider, provider_id))}
-                    if coingecko_ids and AssetIdentityIndex(self.store, connection=con).has_conflicting_coingecko_ids(
-                        self.mappings(), coingecko_ids,
-                    ):
-                        fail("historical_price_preview_stale")
+                    if fetched_rows:
+                        mappings = self.mappings()
+                        index = AssetIdentityIndex(self.store, connection=con)
+                        fetched_assets = {row["asset"].upper() for row in fetched_rows}
+                        exchange_conflict = bool(fetched_assets & index.unproven_exchange_mappings(mappings))
+                        provider_id_conflict = coingecko_ids and index.has_conflicting_coingecko_ids(mappings, coingecko_ids)
+                        if exchange_conflict or provider_id_conflict:
+                            fail("historical_price_preview_stale")
                 with DuckDbStore(prepared).read_existing_snapshot() as snapshot:
                     if correction_transfer_evidence(snapshot, approved_store=self.store) != binding:
                         invalid_marker.touch(mode=0o600, exist_ok=False)

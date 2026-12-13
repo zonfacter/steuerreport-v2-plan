@@ -19,10 +19,11 @@ from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.token_conversion import TokenConversionService, event_binding
 
 
-def event(store, ref, asset, quantity, payload, *, day=2, year=2025, kind="transfer", quote=None, quote_quantity=None):
-    batch = store.create_import_batch(ImportBatchCreate(source="synthetic"))
+def event(store, ref, asset, quantity, payload, *, day=2, year=2025, kind="transfer", quote=None,
+          quote_quantity=None, source="synthetic"):
+    batch = store.create_import_batch(ImportBatchCreate(source=source))
     raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(payload, sort_keys=True)))
-    value = store.add_canonical_event(CanonicalEventCreate(source="synthetic", source_ref=ref,
+    value = store.add_canonical_event(CanonicalEventCreate(source=source, source_ref=ref,
         account="isolated", raw_object_id=raw.raw_object_id, event_type=kind, asset=asset,
         quantity=Decimal(quantity), event_time=datetime(year, 1, day, 12, tzinfo=timezone.utc),
         quote_asset=quote, quote_quantity=Decimal(quote_quantity) if quote_quantity else None))
@@ -115,6 +116,39 @@ def test_g18_same_contract_aliases_may_share_the_provider_id(tmp_path):
     assert {(row["asset"], row["status"], row["provider_id"]) for row in plan["rows"]} == {
         ("DEMOMAIN", "planned", "shared-synthetic"), ("DEMOALIAS", "planned", "shared-synthetic"),
     }
+
+
+@pytest.mark.parametrize("scope", ["tax_required", "all_observed"])
+@pytest.mark.parametrize("with_wallet", [False, True])
+def test_exchange_symbol_does_not_inherit_configured_contract(tmp_path, scope, with_wallet):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    service = HistoricalPriceService(store)
+    contract = "0x" + "c" * 40
+    identity = {"network": "ethereum", "contract_address": contract}
+    event(store, "exchange", "DEMO", "1", {"network": "ethereum"}, source="bitget", kind="reward")
+    if with_wallet:
+        event(store, "wallet", "DEMO", "1", identity, year=2024, kind="reward")
+    service.save_mapping(PriceMapping(asset="DEMO", **identity, defillama_id="ethereum:" + contract))
+
+    row, = service.plan(HistoricalPriceQuery(year=2025, scope=scope, assets=["DEMO"]))["rows"]
+    assert (row["status"], row["reason"], row.get("price_eur")) == (
+        "blocked", "price_mapping_exchange_evidence_missing", None,
+    )
+    assert any(issue.code == "price_mapping_exchange_evidence_missing" and issue.scope == "asset_identity:DEMO"
+               for issue in ReviewService(store).gate().issues)
+    assert not store.list_price_points()
+
+
+def test_exchange_contract_quote_requires_matching_raw_evidence(tmp_path):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    service = HistoricalPriceService(store)
+    contract = "0x" + "d" * 40
+    identity = {"network": "ethereum", "contract_address": contract}
+    event(store, "exchange", "DEMO", "1", identity, source="bitget", kind="reward")
+    row, = service.plan(HistoricalPriceQuery(year=2025, scope="all_observed", assets=["DEMO"]))["rows"]
+    assert (row["status"], row["provider_id"]) == ("planned", "ethereum:" + contract)
+    assert row["asset_identity"]["basis"] == "original_raw_object"
+    assert not any(issue.code == "price_mapping_exchange_evidence_missing" for issue in ReviewService(store).gate().issues)
 
 
 def test_g18_defillama_coingecko_fallback_shares_provider_identity_namespace(tmp_path):

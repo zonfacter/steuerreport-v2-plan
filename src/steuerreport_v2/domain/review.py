@@ -77,7 +77,7 @@ class ReviewService:
                 blocks_export=True,
                 message="Fuer eine belegte Helium-Staking-Position fehlt urspruenglicher FIFO-Quellbestand. Anschaffung und Kostenbasis pruefen, da der Fehlbestand spaetere Steuerjahre beeinflussen kann.",
             ))
-        from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
+        from steuerreport_v2.domain.asset_identity import AssetIdentityIndex, EXCHANGE_EVIDENCE_MISSING
         from steuerreport_v2.domain.historical_prices import HistoricalPriceService
         identity_problems = AssetIdentityIndex(self.store).problems_for_mappings(
             HistoricalPriceService(self.store).mappings())
@@ -87,6 +87,9 @@ class ReviewService:
             if reason == "price_mapping_provider_id_conflict":
                 message = (f"Dieselbe Kursanbieter-ID ist fuer {asset} und einen Token mit anderer Chain oder anderem Contract hinterlegt. "
                            "Die Anbieterzuordnung anhand der Originale pruefen.")
+            if reason == EXCHANGE_EVIDENCE_MISSING:
+                message = (f"Fuer {asset} fehlt ein Boersenoriginal, das Netzwerk und Contract der Kurszuordnung belegt. "
+                           "Die Wallet-Identitaet desselben Symbols reicht dafuer nicht aus.")
             issues.append(ReviewIssue(code=reason, severity="high", scope=f"asset_identity:{asset}",
                 blocks_export=True, message=message))
         from steuerreport_v2.domain.token_conversion import TokenConversionService

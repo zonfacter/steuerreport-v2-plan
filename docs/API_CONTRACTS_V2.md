@@ -40,6 +40,15 @@ und Jahre. Er erfasst auch über DefiLlama gewählte `coingecko:`-IDs; der Abruf
 Übernahme prüfen bereits erzeugte Vorschauen die tatsächlich abgerufenen IDs
 erneut. Bei einem Konflikt antwortet die API mit `historical_price_preview_stale`.
 
+Bei Contract-basierten Zuordnungen für Börsenbuchungen weist der historische
+Preisplan fehlende Originalbelege in beiden Scopes mit
+`price_mapping_exchange_evidence_missing` aus. Eine individuelle Contract-
+Zuordnung oder ein Wallet-Beleg desselben Symbols reicht für eine Börsenposition
+allein nicht aus. Ein Netzwerk- und Contract-Beleg aus der Originalbuchung kann
+einen exakten DefiLlama-Preisabruf begründen. Bereits erstellte Vorschauen werden
+bei der Übernahme erneut geprüft. Die gebündelten Kurszuordnungen verwenden
+weiterhin ihren bestehenden Pfad.
+
 Additive Endpunkte: lesendes `GET /previews/{id}/status`, ausdrueckliches
 `POST /previews/{id}/continue` mit neuer UUID, Vorschauhash und externem
 Consent sowie lesende `/report.json`, `/report.md`, `/report.zip`. Bei
