@@ -119,6 +119,7 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
 
     portfolioMode = "stored";
     await page.goto(`${origin}/#dashboard?tab=holdings&year=2024`);
+    await page.reload();
     const holding = (symbol) => page.getByRole("row").filter({ has: page.getByRole("button", { name: symbol, exact: true }) });
     await page.getByRole("heading", { name: "30,00 EUR" }).waitFor();
     await page.getByText("Fehlende Kurse: MISSING", { exact: true }).waitFor();
