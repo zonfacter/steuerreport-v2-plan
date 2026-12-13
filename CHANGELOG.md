@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc50 - 2026-12-13 (Releasekandidat)
+
+- Jahres-PDF und ZIP berücksichtigen Änderungen an den privaten
+  MoonPay-Anschaffungsnachweisen. Ein geänderter Nachweis kann nicht
+  unbemerkt mit einem älteren Export oder Berechnungsstand verbunden werden.
+
 ## 0.2.0rc49 - 2026-12-13 (Releasekandidat)
 
 - Ein erneuter Solana-Import erhält belegte Helium-Positionen, ihre
