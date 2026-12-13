@@ -74,6 +74,35 @@ Haltedauer jeder Steuerzeile. Gleiche EUR-Werte können mit unterschiedlichen
 Haltetagen einhergehen. Der Bericht weist diese Abweichung im Positionsvergleich
 aus. Die V1-Schnittstelle behält ihren auf Originalbelege gebundenen Umfang.
 
+### Gespeicherte Bewertung expliziter Handelsgebühren
+
+Zwischen zwei V2-Kopien enthält der private Bericht zusätzlich
+`trade_fee_comparisons` und `annual_trade_fee_comparisons`. Der Vergleich
+bindet den gespeicherten Gebührentoken und die vorzeichenbehaftete Menge
+an die Gebührenbewertung derselben Buchung im ausgewählten Steuerlauf. Er
+unterscheidet gespeicherte EUR-Beträge von reiner
+Mengenbehandlung, fehlendem Preis, fehlender Bewertung und widersprüchlichem
+Bezug. Bei Kryptogebühren nennt er die gespeicherte Preisreferenz, sofern
+deren Asset, Menge und Zeitpunkt zum Ereignis passen. Der gespeicherte
+EUR-Betrag muss zum Produkt aus belegter Menge und gespeichertem Einheitswert
+passen, gegebenenfalls mit der Standardpräzision der bisherigen Berechnung.
+Ein älterer Belegkatalog ohne die nötigen Felder liefert den Status
+`fee_valuation_unavailable`. Der Abgleich ruft keine externen Preise ab und
+bewertet keine Gebühr neu.
+
+Ein Einzel-Delta erfordert eine gebundene Buchung mit gleicher Gebührenbasis
+und Zuordnung sowie einem gespeicherten EUR-Wert auf beiden Seiten. Die
+Jahressicht zählt beide Seiten nach dem Buchungsdatum in Europe/Berlin. Sie
+weist bekannte Teilsummen und das Delta der vergleichbaren Paare aus. Mit
+fehlenden oder unvergleichbaren Positionen bleibt das vollständige Jahresdelta
+leer. Die EUR-Gebührenwerte sind keine zusätzlichen Steuerzeilen. Ihre
+Auswirkung auf FIFO und Jahresergebnis bleibt im bestehenden Steuervergleich
+sichtbar. Die Konsole gibt nur Anzahlen aus.
+
+Der Umfang umfasst Gebührenfelder von V2-Handelsbuchungen. V1, separate
+Gebührenbuchungen, Service-Swap-Gebühren und unabhängige Kurs- und FX-Belege
+sind in dieser Auswertung unberücksichtigt.
+
 Der Bericht vergleicht gespeicherte Buchungen und FIFO-Ergebnisse. Er
 bestätigt weder dieselben Methoden noch eine vollständige Datenmigration.
 Externe Abgabepakete, Anbieterkursoriginale, Einkunftsgruppen und Derivate

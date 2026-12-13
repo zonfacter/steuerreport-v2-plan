@@ -145,7 +145,7 @@ def _report_row(row):
     if row.get("price_eur") is not None:
         source = row.get("source")
         origin = row.get("valuation_origin")
-        if isinstance(source, str) and source.startswith("historical:v2:coingecko:"):
+        if isinstance(source, str) and source.startswith(("historical:v2:coingecko:", "historical:v2:yahoo:daily:v1-cache:")):
             kind = "utc_daily_reference"
         elif isinstance(origin, Mapping) and (observed := origin.get("price_observed_at")):
             kind = "documented_observation"

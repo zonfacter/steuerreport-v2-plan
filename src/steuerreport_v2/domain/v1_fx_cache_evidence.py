@@ -29,7 +29,7 @@ def _unique_json_object(pairs):
     return result
 
 
-def _read_original(encoded: str, evidence_kind: str) -> tuple[object, str]:
+def read_original(encoded: str, evidence_kind: str) -> tuple[bytes, object, str]:
     try:
         content = base64.b64decode(encoded, validate=True)
         if not content or len(content) > 2 * 1024 * 1024:
@@ -37,7 +37,7 @@ def _read_original(encoded: str, evidence_kind: str) -> tuple[object, str]:
         document = json.loads(content.decode("utf-8"), parse_float=Decimal, object_pairs_hook=_unique_json_object)
     except (binascii.Error, ValueError, RecursionError):
         raise V1FxCacheEvidenceError(f"v1_fx_cache_{evidence_kind}_original_invalid") from None
-    return document, hashlib.sha256(content).hexdigest()
+    return content, document, hashlib.sha256(content).hexdigest()
 
 
 def _positive_number(value: object) -> Decimal:
@@ -95,6 +95,12 @@ def _frankfurter_reference(document, price_date: date, cache_source: str):
 
 
 def preview_original_evidence(store, request: V1FxCacheEvidencePreviewRequest) -> V1FxCacheEvidencePreview:
+    asset_original = read_original(request.asset_original_base64, "asset")
+    fx_original = read_original(request.fx_original_base64, "fx")
+    return match_original_evidence(store, request, asset_original, fx_original)
+
+
+def match_original_evidence(store, request, asset_original, fx_original) -> V1FxCacheEvidencePreview:
     row = V1FxCacheImporter(store).bound_candidate(request.db_path, request.binding, request.asset, request.price_date)
     if row.price_date >= datetime.now(UTC).date():
         raise V1FxCacheEvidenceError("v1_fx_cache_asset_original_period_incomplete")
@@ -107,12 +113,12 @@ def preview_original_evidence(store, request: V1FxCacheEvidencePreviewRequest) -
     if (cache_fx["base"], cache_fx["quote"]) != ("USD", "EUR"):
         raise V1FxCacheEvidenceError("v1_fx_cache_evidence_fx_pair_unsupported")
 
-    original_asset, asset_sha = _read_original(request.asset_original_base64, "asset")
+    _, original_asset, asset_sha = asset_original
     price_usd = _yahoo_day_close(original_asset, provider_id, row.price_date)
     if price_usd != row.price_usd:
         raise V1FxCacheEvidenceError("v1_fx_cache_asset_original_value_changed")
 
-    original_fx, fx_sha = _read_original(request.fx_original_base64, "fx")
+    _, original_fx, fx_sha = fx_original
     reference = _frankfurter_reference(original_fx, row.price_date, fx_cache_source)
     if reference.rate_eur_per_usd != row.usd_eur or reference.reference_date.isoformat() != row.source_rate_date:
         raise V1FxCacheEvidenceError("v1_fx_cache_fx_original_value_changed")
@@ -126,3 +132,28 @@ def preview_original_evidence(store, request: V1FxCacheEvidencePreviewRequest) -
             reference_date=reference.reference_date, usd_eur=reference.rate_eur_per_usd, original_sha256=fx_sha,
         ),
     )
+
+
+def has_native_bitcoin_evidence(store, price_date: date) -> bool:
+    # Der erste Uebernahmeweg gilt fuer originale Bitcoin-Angaben in allen
+    # betroffenen Rollen des UTC-Tages. Ein freies Symbol reicht hier nicht.
+    with store.connect() as con:
+        found, = con.execute("""
+            with observed as (
+                select
+                    nullif(lower(trim(json_extract_string(try_cast(r.payload_json as json), token.network_key))), '') as network,
+                    nullif(lower(trim(json_extract_string(try_cast(r.payload_json as json), token.chain_key))), '') as chain
+                from canonical_events e
+                left join raw_objects r on r.raw_object_id = e.raw_object_id
+                cross join lateral (values
+                    (e.asset, e.quantity, '$.network', '$.chain'),
+                    (e.quote_asset, e.quote_quantity, '$.quote_network', '$.quote_chain'),
+                    (e.fee_asset, e.fee_quantity, '$.fee_network', '$.fee_chain')
+                ) token(asset, quantity, network_key, chain_key)
+                where cast(e.event_time as date) = ? and upper(token.asset) = 'BTC' and token.quantity <> 0
+            )
+            select coalesce(bool_and(coalesce(network, chain, '') = 'bitcoin'
+                and coalesce(network, 'bitcoin') = 'bitcoin' and coalesce(chain, 'bitcoin') = 'bitcoin'), false)
+            from observed
+        """, [price_date]).fetchone()
+    return found

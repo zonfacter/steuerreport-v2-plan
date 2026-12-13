@@ -40,6 +40,15 @@ und Jahre. Er erfasst auch über DefiLlama gewählte `coingecko:`-IDs; der Abruf
 Übernahme prüfen bereits erzeugte Vorschauen die tatsächlich abgerufenen IDs
 erneut. Bei einem Konflikt antwortet die API mit `historical_price_preview_stale`.
 
+Bei Contract-basierten Zuordnungen für Börsenbuchungen weist der historische
+Preisplan fehlende Originalbelege in beiden Scopes mit
+`price_mapping_exchange_evidence_missing` aus. Eine individuelle Contract-
+Zuordnung oder ein Wallet-Beleg desselben Symbols reicht für eine Börsenposition
+allein nicht aus. Ein Netzwerk- und Contract-Beleg aus der Originalbuchung kann
+einen exakten DefiLlama-Preisabruf begründen. Bereits erstellte Vorschauen werden
+bei der Übernahme erneut geprüft. Die gebündelten Kurszuordnungen verwenden
+weiterhin ihren bestehenden Pfad.
+
 Additive Endpunkte: lesendes `GET /previews/{id}/status`, ausdrueckliches
 `POST /previews/{id}/continue` mit neuer UUID, Vorschauhash und externem
 Consent sowie lesende `/report.json`, `/report.md`, `/report.zip`. Bei
@@ -1660,6 +1669,32 @@ einen separaten Nachweis. Die Antwort enthaelt `import_allowed=false`.
 Fehlende, abweichende oder nicht lesbare Originale und eine geaenderte
 Vorschaubasis bleiben zur Pruefung offen. Der Endpunkt arbeitet lesend und
 berechnet den Pruefwert fuer die Antwort.
+
+`POST /api/v1/prices/historical/v1-fx-previews`
+
+Erstellt aus dem Belegabgleich eine bestaetigungsfaehige Preisvorschau fuer
+genau einen BTC/USD-Tagesclose und die passende Frankfurter-USD/EUR-Referenz.
+Zusaetzlich zum Belegabgleich erwartet der Aufruf `request_id`,
+`expected_asset_sha256` und `expected_fx_sha256` aus dessen Ergebnis. Jede
+beobachtete BTC-Rolle am betroffenen UTC-Tag muss im Originalobjekt das
+Netzwerk Bitcoin belegen. Widerspruechliche Identitaeten, bereits abgedeckte
+Tage und andere Asset-/Anbieterkombinationen bleiben zur Pruefung offen.
+
+Die Preis- und FX-Datei bleiben getrennt im privaten Vorschauarchiv erhalten.
+Der lokale SQLite-Pfad wird ausschliesslich intern fuer die erneute Pruefung
+gebunden. Vorschau, Beleg-Export und Preisprovenienz geben die Original-Hashes,
+den UTC-Preisreferenztag und den FX-Quelltag aus. Der technische Ledger-Anker
+belegt keine Kursuhrzeit oder Stichtagszulassung. Anbieter werden nicht aufgerufen.
+
+Die Uebernahme verwendet den bestehenden Aufruf
+`POST /api/v1/prices/historical/previews/{request_id}/apply` mit
+`preview_sha256`, `confirm_prices=true` und `confirm_recalculation=true`.
+Vor der Uebernahme werden Originale, SQLite-Snapshot, Anbieterzuordnung,
+aktueller V2-Preisbedarf und vorbereiteter Rechenstand erneut geprueft.
+Eine veraenderte Basis verlangt eine neue Vorschau. Die Wiederholung derselben
+bestaetigten Vorschau liefert denselben Beleg, ohne Kurs oder Lauf zu duplizieren.
+Archivierte Jahrespakete bleiben erhalten. Die pauschale Cache-Uebernahme
+und die fachliche Stichtagszulassung bleiben eigenstaendige Vorgänge.
 
 `POST /api/v1/prices/import/v1-fx-cache`
 

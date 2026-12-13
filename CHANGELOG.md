@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Für Contract-Preise aus einer individuellen Börsenzuordnung verlangt die
+  historische Kursvorschau Originalbelege zu Netzwerk und Contract.
+  Sie weist unklare Fälle zur Prüfung aus.
+
 - Kursvorschau und Review erkennen gemeinsam verwendete CoinGecko-IDs für
   unterschiedliche Netzwerk-/Contract-Identitäten auch über Jahresfilter
   hinweg. Abrufe über den exakt belegten Contract bleiben möglich.
@@ -20,6 +24,9 @@
 - Die V1-Kursprüfung vergleicht Yahoo-Tageskurse und Frankfurter-
   Wechselkurswerte aus getrennten Originaldateien mit einem gebundenen
   Kandidaten. Der Prüfwert verweist auf beide Original-Hashes.
+- Ein belegter nativer Bitcoin-Tageskurs aus V1 kann mit beiden Originalen
+  über die historische Preisvorschau bestätigt und neu berechnet werden.
+  Preis- und FX-Quelltag bleiben als Tagesreferenzen nachvollziehbar.
 
 - Der Jahres-PDF-Export hält die Datenbanksperre beim Rendern und Aufteilen
   nicht mehr. Ändert sich der Berechnungsstand währenddessen, fordert der
@@ -30,6 +37,8 @@
   für Handels-, Gegen- und Gebühren-Token.
 - Die Jahresübersicht unterscheidet bereits abgedeckte Kurse von Kursen,
   die zuerst in der Vorschau belegt wurden.
+- Der Offlinevergleich bindet explizite V2-Handelsgebühren an ihre
+  gespeicherte EUR-Bewertung und weist vergleichbare Jahressummen separat aus.
 
 ## 0.2.0rc48 - 2026-12-12 (Releasekandidat)
 

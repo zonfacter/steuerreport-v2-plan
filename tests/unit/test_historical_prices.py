@@ -138,6 +138,27 @@ def test_apply_rechecks_provider_id_conflict_for_existing_preview(setup):
     assert service.get(request.request_id)["preview_sha256"] == preview["preview_sha256"] and len(calls) == 1
 
 
+def test_apply_rechecks_exchange_contract_evidence_for_existing_preview(setup):
+    store, service, calls, monkeypatch, _ = setup
+    store.add_canonical_event(CanonicalEventCreate(source="bitget", source_ref="synthetic-cex",
+        asset="SOL", quantity=Decimal("3"), event_type="reward",
+        event_time=datetime(2024, 6, 2, 12, tzinfo=timezone.utc)))
+    monkeypatch.setattr(HistoricalPriceService, "mappings", lambda self: {
+        "SOL": {"asset": "SOL", "coingecko_id": "solana", "network": "solana", "origin": "operator"},
+    })
+    with monkeypatch.context() as legacy:
+        legacy.setattr(module.AssetIdentityIndex, "unproven_exchange_mappings", lambda self, mappings: set())
+        request, preview = fetched(service, year=2024, assets=["SOL"], provider="coingecko")
+    assert preview["status"] == "ready" and preview["prices_count"] == 1
+    before = service._revision()
+
+    with pytest.raises(HistoricalPriceError, match="^historical_price_preview_stale$"):
+        service.apply(request.request_id, HistoricalPriceApply(preview_sha256=preview["preview_sha256"],
+            actor="Synthetische Prüfung", confirm_prices=True, confirm_recalculation=True))
+    assert service._revision() == before and not store.list_price_points() and not store.list_review_decisions()
+    assert service.get(request.request_id)["preview_sha256"] == preview["preview_sha256"] and len(calls) == 1
+
+
 def test_stablecoin_depeg_and_missing_day_are_not_replaced_in_year_preview(setup):
     from steuerreport_v2.contracts.tax_filing_snapshots import TaxFilingSnapshotCaptureRequest
     from steuerreport_v2.domain.tax_filing_snapshots import TaxFilingSnapshotService

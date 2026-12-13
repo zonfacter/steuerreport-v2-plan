@@ -80,6 +80,7 @@ const reasons: Record<string, string> = {
   asset_quantity_decimals_mismatch: "Tokenmenge passt nicht zu Rohmenge und Dezimalstellen",
   price_mapping_identity_mismatch: "Preiszuordnung widerspricht der belegten Chain-/Contractidentität",
   price_mapping_identity_unbound: "CoinGecko-Zuordnung zuerst an Netzwerk und Contractadresse binden",
+  price_mapping_exchange_evidence_missing: "Netzwerk und Contract anhand des Börsenbelegs prüfen",
   asset_mint_conflict: "Mehrere Mint-Adressen für dasselbe Asset: Tokenidentität prüfen",
   solana_mint_invalid: "Solana-Mint-Adresse ist ungültig",
   solana_mint_identity_mismatch: "Solana-Mint stimmt nicht mit der nachgewiesenen Tokenidentität überein",
@@ -541,7 +542,8 @@ async function fetchMapping(body: unknown) {
 function PriceTime({ row }: { row: Row }) {
   let time = "Nicht belegt";
   if (row.price_eur != null) {
-    if (row.source?.startsWith("historical:v2:coingecko:")) {
+    if (row.source?.startsWith("historical:v2:coingecko:") ||
+        row.source?.startsWith("historical:v2:yahoo:daily:v1-cache:")) {
       time = "UTC-Tagesreferenz · Uhrzeit unbelegt";
     } else if (row.valuation_origin?.price_observed_at) {
       time = "Zeitpunkt laut Beleg · " + timestamp(row.valuation_origin.price_observed_at);

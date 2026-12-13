@@ -8,13 +8,17 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import json
 import re
+from typing import get_args
 
+from steuerreport_v2.contracts.connections import Provider
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 
 
 _MINT = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
 _EVM = re.compile(r"0x[0-9a-fA-F]{40}")
 _ALIASES = {"eth": "ethereum", "eip155:1": "ethereum", "sol": "solana"}
+_EXCHANGE_SOURCES = tuple(sorted(set(get_args(Provider)) | {"mexc", "binance_simple_earn_api"}))
+EXCHANGE_EVIDENCE_MISSING = "price_mapping_exchange_evidence_missing"
 
 
 def network_name(value: str) -> str:
@@ -163,22 +167,30 @@ class AssetIdentityIndex:
         self.identities: dict[str, TokenIdentity] = {}
         self.problems: dict[str, str] = {}
         self.verified_legacy_solscan_assets: set[str] = set()
+        self._unidentified_exchange_assets: set[str] = set()
         candidates: dict[str, list[TokenIdentity]] = {}
         with (nullcontext(connection) if connection is not None else store.connect()) as con:
-            predicate = " where upper(e.asset)=? or upper(e.quote_asset)=? or upper(e.fee_asset)=?" if asset else ""
+            params = [list(_EXCHANGE_SOURCES)]
+            asset_filter = ""
+            if asset:
+                asset_filter = " and (upper(e.asset)=? or upper(e.quote_asset)=? or upper(e.fee_asset)=?)"
+                params.extend([asset.upper()] * 3)
             query = """select e.asset,e.quantity,e.quote_asset,e.quote_quantity,
                 e.fee_asset,e.fee_quantity,e.source,r.payload_json,e.event_time,e.tx_id,e.account,b.source
-                from canonical_events e join raw_objects r on r.raw_object_id=e.raw_object_id
-                left join raw_import_batches b on b.batch_id=r.batch_id""" + predicate + " order by e.event_id"
-            cursor = con.execute(query, [asset.upper()] * 3) if asset else con.execute(query)
-            rows = cursor.fetchall()
+                from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id
+                left join raw_import_batches b on b.batch_id=r.batch_id
+                where (r.raw_object_id is not null or lower(e.source) in (select unnest(?)))"""
+            rows = con.execute(query + asset_filter + " order by e.event_id", params).fetchall()
         for asset, quantity, quote, quote_quantity, fee, fee_quantity, source, raw, event_time, tx_id, account, batch_source in rows:
+            is_exchange = source.lower() in _EXCHANGE_SOURCES
             try:
-                payload = json.loads(raw)
+                payload = json.loads(raw) if raw is not None else None
             except (ValueError, TypeError):
-                continue
+                payload = None
             if not isinstance(payload, dict):
-                continue
+                if not is_exchange:
+                    continue
+                payload = {}
             for role, symbol, amount in (("asset", asset, quantity), ("quote_asset", quote, quote_quantity),
                                          ("fee_asset", fee, fee_quantity)):
                 if not symbol or not amount or symbol.upper() == "EUR":
@@ -186,6 +198,8 @@ class AssetIdentityIndex:
                 symbol = symbol.upper()
                 try:
                     identity = identity_from_payload(payload, role=role, source=source, quantity=amount)
+                    if is_exchange and (identity is None or batch_source != source):
+                        self._unidentified_exchange_assets.add(symbol)
                     if (role == "asset" and source == batch_source == "solana_rpc"
                             and payload.get("source") == "solscan_balance_change"
                             and payload.get("event_type") == "token_transfer" and payload.get("asset_address") is not None):
@@ -227,7 +241,22 @@ class AssetIdentityIndex:
                     or (mapping.get("decimals") is not None and identity.decimals is not None
                         and mapping["decimals"] != identity.decimals)):
                 problems[symbol] = "price_mapping_identity_mismatch"
+        for symbol in self.unproven_exchange_mappings(mappings):
+            problems.setdefault(symbol, EXCHANGE_EVIDENCE_MISSING)
         return problems
+
+    def unproven_exchange_mappings(self, mappings: dict) -> set[str]:
+        unproven = set()
+        for symbol in self._unidentified_exchange_assets:
+            mapping = mappings.get(symbol, {})
+            if mapping.get("origin") == "bundled":
+                continue
+            provider_id = mapping.get("defillama_id") or ""
+            has_contract_mapping = bool(provider_id and not provider_id.startswith("coingecko:"))
+            if (symbol in self.identities or has_contract_mapping
+                    or any(mapping.get(field) for field in ("network", "contract_address", "solana_mint"))):
+                unproven.add(symbol)
+        return unproven
 
     def _coingecko_mapping_conflicts(self, mappings: dict) -> dict[str, set[str]]:
         identities_by_id: dict[str, dict[str, tuple[str, str]]] = {}

@@ -13,6 +13,7 @@ from openpyxl import Workbook
 
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
+from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.legacy_booking_comparison import (
     Booking,
@@ -31,7 +32,8 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _store(path, *, proceeds="80", file_hash="a" * 64, imported_v1=False, extra_prior_lot=False):
+def _store(path, *, proceeds="80", file_hash="a" * 64, imported_v1=False, extra_prior_lot=False,
+           buy_fee=(None, None), sale_fee=(None, None), fee_price=None):
     store = DuckDbStore(path)
     source = "solana_rpc" if imported_v1 else "synthetic"
     batch = store.create_import_batch(ImportBatchCreate(source=source, file_hash=file_hash))
@@ -45,12 +47,17 @@ def _store(path, *, proceeds="80", file_hash="a" * 64, imported_v1=False, extra_
         raw = store.add_raw_object(batch.batch_id, RawObjectCreate(
             row_number=index, payload_json=json.dumps(payload),
         ))
+        fee_asset, fee_quantity = {1: buy_fee, 2: sale_fee}.get(index, (None, None))
         store.add_canonical_event(CanonicalEventCreate(
             source=source, source_ref=f"stable-synthetic-provider-{index}", account="synthetic-account",
             event_time=datetime(year, month, 15, 12, tzinfo=timezone.utc), event_type="trade",
             asset="SYNTH", quantity=Decimal(quantity), quote_asset="EUR", quote_quantity=Decimal(quote),
-            raw_object_id=raw.raw_object_id,
+            raw_object_id=raw.raw_object_id, fee_asset=fee_asset,
+            fee_quantity=Decimal(fee_quantity) if fee_quantity is not None else None,
         ))
+    if fee_price is not None:
+        store.add_price_point(PricePointCreate(asset=sale_fee[0], price_eur=Decimal(fee_price),
+            priced_at=datetime(2025, 6, 15, 10, tzinfo=timezone.utc), source="synthetic:historical-trade-fee"))
     TaxService(store).rebuild_fifo()
     return store
 
@@ -161,6 +168,118 @@ def test_offline_booking_comparison_detects_different_stored_holding_days(tmp_pa
     assert group["metrics"]["gain_loss_eur"]["delta"] == Decimal("0")
     assert report["summary"]["tax_groups_with_deltas"] == 1
     assert [_sha(legacy.path), _sha(docker.path)] == original
+
+
+def test_offline_trade_fee_bridge_uses_saved_fee_price_once_and_ties_to_fifo(tmp_path, capsys):
+    inputs = {"buy_fee": ("EUR", "1.20"), "sale_fee": ("BNB", "0.1")}
+    legacy = _store(tmp_path / "legacy.duckdb", fee_price="14.20", **inputs)
+    docker = _store(tmp_path / "docker.duckdb", fee_price="15.20", **inputs)
+    original = [_sha(legacy.path), _sha(docker.path)]
+
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["binding"] == "identical_raw_file_row_and_reference"
+    assert fee["status"] == "comparable" and fee["delta_eur"] == Decimal("0.10")
+    for side, expected in (("legacy", "1.42"), ("docker", "1.52")):
+        assert fee[side]["asset"] == "BNB" and fee[side]["quantity"] == Decimal("0.1")
+        assert fee[side]["amount_eur"] == Decimal(expected) and fee[side]["status"] == "recorded_eur"
+        valuation = fee[side]["valuation"]
+        assert valuation["method"] == "historical_price" and valuation["allocation"] == "disposal_cost"
+        assert valuation["price_id"] and valuation["price_source"] == "synthetic:historical-trade-fee"
+    annual, = report["annual_trade_fee_comparisons"]
+    assert annual == {"year": 2025, "amount_eur": {"legacy_known": Decimal("1.42"), "docker_known": Decimal("1.52"),
+                      "legacy_missing": 0, "docker_missing": 0, "delta": Decimal("0.10")},
+                      "comparable_pairs": 1, "incomparable_rows": 0, "comparable_delta_eur": Decimal("0.10")}
+    sale_group, = report["tax_line_comparisons"]
+    assert sale_group["legacy"][0]["acquired_at"].year == 2024
+    assert sale_group["metrics"]["acquisition_cost_eur"]["legacy_known"] == Decimal("40.48")
+    assert sale_group["metrics"]["disposal_proceeds_eur"]["delta"] == Decimal("-0.10")
+    all_years = compare_bookings(legacy.path, docker.path)["annual_trade_fee_comparisons"]
+    assert all_years[0]["year"] == 2024 and all_years[0]["amount_eur"]["legacy_known"] == Decimal("1.20")
+    assert all_years[1] == annual
+    assert compare_bookings(legacy.path, docker.path, year=2025) == report
+    assert [_sha(legacy.path), _sha(docker.path)] == original
+
+    assert main(["--legacy-db", str(legacy.path), "--docker-db", str(docker.path), "--year", "2025"]) == 0
+    stdout = capsys.readouterr().out
+    assert json.loads(stdout)["trade_fee_comparison_status_counts"] == {"comparable": 1}
+    assert "1.42" not in stdout and "BNB" not in stdout and "annual_trade_fee_comparisons" not in stdout
+
+
+def test_offline_trade_fees_distinguish_quantity_only_missing_price_and_unbound_eur(tmp_path):
+    inputs = {"buy_fee": ("SYNTH", "0.5"), "sale_fee": ("BNB", "0.1")}
+    legacy = _store(tmp_path / "legacy.duckdb", **inputs)
+    docker = _store(tmp_path / "docker.duckdb", fee_price="15.20", **inputs)
+    report = compare_bookings(legacy.path, docker.path)
+    fees = {row["legacy"]["year"]: row for row in report["trade_fee_comparisons"]}
+    assert fees[2024]["legacy"]["quantity"] == Decimal("0.5") and fees[2024]["legacy"]["status"] == "quantity_only"
+    assert fees[2025]["legacy"]["status"] == "missing_price" and fees[2025]["docker"]["amount_eur"] == Decimal("1.52")
+    assert report["summary"]["trade_fee_comparison_status_counts"] == {"fee_eur_unproven": 2}
+    assert all(row["amount_eur"]["delta"] is None and row["comparable_delta_eur"] is None
+               for row in report["annual_trade_fee_comparisons"])
+
+    with docker.connect() as con:
+        con.execute("update raw_import_batches set file_hash = ?", ["b" * 64])
+    unbound = compare_bookings(legacy.path, docker.path, year=2025)
+    assert unbound["summary"]["trade_fee_comparison_status_counts"] == {"no_bound_counterpart": 2}
+    annual, = unbound["annual_trade_fee_comparisons"]
+    assert annual["incomparable_rows"] == 2 and annual["amount_eur"]["delta"] is None
+    assert annual["amount_eur"]["docker_known"] == Decimal("1.52") and annual["amount_eur"]["legacy_missing"] == 1
+
+
+def test_offline_trade_fees_refuse_changed_evidence_basis_and_absent_old_evidence(tmp_path):
+    legacy = _store(tmp_path / "legacy.duckdb", sale_fee=("EUR", "1.20"))
+    docker = _store(tmp_path / "docker.duckdb", sale_fee=("EUR", "1.20"))
+    with docker.connect() as con:
+        query = "select v.event_id, v.entries_json from tax_event_valuation_evidence v join canonical_events e using(event_id) where e.fee_asset='EUR'"
+        event_id, payload = con.execute(query).fetchone()
+        entries = json.loads(payload)
+        fee, = [entry for entry in entries if entry["role"] == "fee"]
+        fee["quantity"] = "12"
+        con.execute("update tax_event_valuation_evidence set entries_json=? where event_id=?", [json.dumps(entries), event_id])
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["status"] == "fee_eur_unproven" and fee["docker"]["status"] == "fee_valuation_conflicting"
+    assert fee["docker"]["quantity"] == Decimal("1.20") and fee["docker"]["amount_eur"] is None
+
+    with legacy.connect() as con:
+        con.execute("drop table tax_event_valuation_evidence")
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["legacy"]["status"] == "fee_valuation_unavailable" and fee["legacy"]["amount_eur"] is None
+    assert report["summary"]["reconciliation"] == "exact"
+
+    with legacy.connect() as con:
+        con.execute("create table tax_event_valuation_evidence (run_id varchar, event_id varchar)")
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["legacy"]["status"] == "fee_valuation_unavailable"
+    assert report["summary"]["legacy_valuation_evidence_rows"] == 0
+
+    with legacy.connect() as con:
+        con.execute("alter table tax_event_valuation_evidence drop column run_id")
+    report = compare_bookings(legacy.path, docker.path, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["legacy"]["status"] == "fee_valuation_unavailable"
+    assert report["summary"]["legacy_valuation_evidence_rows"] is None
+
+
+def test_offline_trade_fee_does_not_count_an_inconsistent_stored_historical_amount(tmp_path):
+    legacy = _store(tmp_path / "legacy.duckdb", sale_fee=("BNB", "0.1"), fee_price="14.20")
+    docker = copy2(legacy.path, tmp_path / "docker.duckdb")
+    with DuckDbStore(docker).connect() as con:
+        query = "select v.event_id, v.entries_json from tax_event_valuation_evidence v join canonical_events e using(event_id) where e.fee_asset='BNB'"
+        event_id, payload = con.execute(query).fetchone()
+        entries = json.loads(payload)
+        fee, = [entry for entry in entries if entry["role"] == "fee"]
+        fee["amount_eur"] = "4.20"
+        con.execute("update tax_event_valuation_evidence set entries_json=? where event_id=?", [json.dumps(entries), event_id])
+
+    report = compare_bookings(legacy.path, docker, year=2025)
+    fee, = report["trade_fee_comparisons"]
+    assert fee["legacy"]["amount_eur"] == Decimal("1.42")
+    assert fee["docker"]["status"] == "fee_valuation_conflicting"
+    assert fee["docker"]["amount_eur"] is None and fee["delta_eur"] is None
 
 
 def test_copied_ids_require_bound_lineage_and_unchanged_raw_links(tmp_path):
@@ -331,6 +450,8 @@ def test_v1_adapter_binds_explicit_job_and_only_the_proven_private_fifo_slice(tm
     assert report["summary"]["legacy_tax_lines"] == 1
     assert report["summary"]["lot_comparison_available"] is False
     assert report["summary"]["legacy_lots"] is None
+    assert report["summary"]["trade_fee_comparison_status_counts"] is None
+    assert report["trade_fee_comparisons"] == report["annual_trade_fee_comparisons"] == []
     tax_group, = report["tax_line_comparisons"]
     assert tax_group["legacy"][0]["acquired_at"].year == 2024
     assert tax_group["metrics"]["gain_loss_eur"]["delta"] == Decimal("0")

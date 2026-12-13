@@ -191,6 +191,39 @@ def assert_provenance(env, preview, row, resolved):
         assert hashlib.sha256(body).hexdigest() == sha
 
 
+@pytest.mark.parametrize("with_contract_evidence", [False, True])
+def test_contract_price_resolution_uses_exchange_original(automatic_workflow, with_contract_evidence):
+    env = automatic_workflow
+    contract = "0x" + "e" * 40
+    provider_id = "ethereum:" + contract
+    env.mappings["DEMO"] = {"asset": "DEMO", "network": "ethereum", "contract_address": contract,
+                            "defillama_id": provider_id, "origin": "operator"}
+    original = {"network": "ethereum"}
+    if with_contract_evidence:
+        original["contract_address"] = contract
+    batch = env.store.create_import_batch(ImportBatchCreate(source="bitget"))
+    raw = env.store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(original)))
+    env.store.add_canonical_event(CanonicalEventCreate(source="bitget", source_ref="synthetic-cex",
+        asset="DEMO", quantity=Decimal("1"), event_type="reward", event_time=AT, raw_object_id=raw.raw_object_id))
+
+    before = source_snapshot(env)
+    _, preview = automatic_fetch(env, assets=["DEMO"])
+    row, = preview["rows"]
+    assert env.store.list_price_points() == []
+    if with_contract_evidence:
+        assert row["status"] == "fetched" and row["asset_identity"]["basis"] == "original_raw_object"
+        assert_provenance(env, preview, row, provider_id)
+        assert points(batches(env)[0]) == {provider_id: [target_for(row)]}
+        applied = data(env.client.post(BASE + f"/previews/{preview['id']}/apply", json=approval(preview)))
+        assert applied["applied"] and applied["prices_count"] == 1
+        stored, = env.store.list_price_points()
+        assert stored.asset == "DEMO" and stored.price_eur == Decimal("138")
+    else:
+        assert (row["status"], row["reason"]) == ("blocked", "price_mapping_exchange_evidence_missing")
+        assert env.calls == []
+    assert source_snapshot(env) == before
+
+
 def test_strategy_is_additive_and_total_budget_is_optional():
     default = HistoricalPriceQuery()
     assert default.strategy == "standard"
