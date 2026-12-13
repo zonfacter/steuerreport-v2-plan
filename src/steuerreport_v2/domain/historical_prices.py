@@ -34,7 +34,7 @@ from steuerreport_v2.contracts.review import ReviewDecision
 from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.ai_changes import DERIVED_TABLES, _fingerprint, _summary, _tax_delta, _tax_groups, encoded
-from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
+from steuerreport_v2.domain.asset_identity import AssetIdentityIndex, coingecko_lookup_id
 from steuerreport_v2.domain.connections import ConnectionService
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.external_price_backfill import ExternalPriceBackfillService
@@ -1331,6 +1331,18 @@ class HistoricalPriceService:
                     fail("historical_price_preview_stale")
                 if not preview.get("canonical_events_unchanged") or self._source_digest(con) != preview.get("frozen_source_sha256"):
                     fail("historical_price_source_changed")
+                if not preview.get("manual"):
+                    provider = preview["query"]["provider"]
+                    resolved_ids = {
+                        row.get("resolved_provider_id") or row.get("provider_id")
+                        for row in preview["rows"] if row["status"] == "fetched"
+                    }
+                    coingecko_ids = {coin_id for provider_id in resolved_ids
+                                     if (coin_id := coingecko_lookup_id(provider, provider_id))}
+                    if coingecko_ids and AssetIdentityIndex(self.store, connection=con).has_conflicting_coingecko_ids(
+                        self.mappings(), coingecko_ids,
+                    ):
+                        fail("historical_price_preview_stale")
                 with DuckDbStore(prepared).read_existing_snapshot() as snapshot:
                     if correction_transfer_evidence(snapshot, approved_store=self.store) != binding:
                         invalid_marker.touch(mode=0o600, exist_ok=False)

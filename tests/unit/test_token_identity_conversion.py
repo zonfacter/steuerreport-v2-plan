@@ -19,12 +19,12 @@ from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.token_conversion import TokenConversionService, event_binding
 
 
-def event(store, ref, asset, quantity, payload, *, day=2, kind="transfer", quote=None, quote_quantity=None):
+def event(store, ref, asset, quantity, payload, *, day=2, year=2025, kind="transfer", quote=None, quote_quantity=None):
     batch = store.create_import_batch(ImportBatchCreate(source="synthetic"))
     raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(payload, sort_keys=True)))
     value = store.add_canonical_event(CanonicalEventCreate(source="synthetic", source_ref=ref,
         account="isolated", raw_object_id=raw.raw_object_id, event_type=kind, asset=asset,
-        quantity=Decimal(quantity), event_time=datetime(2025, 1, day, 12, tzinfo=timezone.utc),
+        quantity=Decimal(quantity), event_time=datetime(year, 1, day, 12, tzinfo=timezone.utc),
         quote_asset=quote, quote_quantity=Decimal(quote_quantity) if quote_quantity else None))
     return value, raw
 
@@ -75,6 +75,80 @@ def test_g18_chain_collision_blocks_plan_and_gate_even_with_existing_price(tmp_p
     row = HistoricalPriceService(store).plan(HistoricalPriceQuery(scope="all_observed"))["rows"][0]
     assert row["status"] == "blocked" and row["price_eur"] is None
     assert any(i.code == "asset_identity_conflict" and i.blocks_export for i in ReviewService(store).gate().issues)
+
+
+@pytest.mark.parametrize("scope", ["tax_required", "all_observed"])
+def test_g18_shared_provider_id_checks_other_assets_and_years(tmp_path, scope):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    service = HistoricalPriceService(store)
+    contract = "0x" + "a" * 40
+    for asset, network, year in (("DEMOETH", "ethereum", 2025), ("DEMOPOLY", "polygon", 2024)):
+        event(store, asset, asset, "1", {"network": network, "contract_address": contract},
+              year=year, kind="reward")
+        service.save_mapping(PriceMapping(asset=asset, network=network, contract_address=contract,
+                                          coingecko_id="shared-synthetic"))
+
+    query = HistoricalPriceQuery(year=2025, scope=scope, assets=["DEMOETH"], provider="coingecko")
+    row, = service.plan(query)["rows"]
+    assert (row["status"], row["reason"], row.get("price_eur")) == (
+        "blocked", "price_mapping_provider_id_conflict", None,
+    )
+    assert {issue.scope for issue in ReviewService(store).gate().issues
+            if issue.code == "price_mapping_provider_id_conflict"} == {
+        "asset_identity:DEMOETH", "asset_identity:DEMOPOLY",
+    }
+
+    row, = service.plan(query.model_copy(update={"provider": "defillama"}))["rows"]
+    assert (row["status"], row["provider_id"]) == ("planned", "ethereum:" + contract)
+
+
+def test_g18_same_contract_aliases_may_share_the_provider_id(tmp_path):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    service = HistoricalPriceService(store)
+    contract = "0x" + "a" * 40
+    for asset in ("DEMOMAIN", "DEMOALIAS"):
+        event(store, asset, asset, "1", {"network": "eth", "contract_address": contract}, kind="reward")
+        service.save_mapping(PriceMapping(asset=asset, network="ethereum", contract_address=contract,
+                                          coingecko_id="shared-synthetic"))
+
+    plan = service.plan(HistoricalPriceQuery(scope="all_observed", provider="coingecko"))
+    assert {(row["asset"], row["status"], row["provider_id"]) for row in plan["rows"]} == {
+        ("DEMOMAIN", "planned", "shared-synthetic"), ("DEMOALIAS", "planned", "shared-synthetic"),
+    }
+
+
+def test_g18_defillama_coingecko_fallback_shares_provider_identity_namespace(tmp_path):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    service = HistoricalPriceService(store)
+    event(store, "native-chain", "DEMOSOL", "1", {"mint": "A" * 40}, kind="reward")
+    event(store, "other-chain", "DEMOETH", "1", {"network": "eth", "contract_address": "0x" + "b" * 40},
+          kind="reward")
+    service.save_mapping(PriceMapping(asset="DEMOSOL", defillama_id="coingecko:shared-synthetic"))
+    service.save_mapping(PriceMapping(asset="DEMOETH", coingecko_id="shared-synthetic"))
+
+    row, = service.plan(HistoricalPriceQuery(assets=["DEMOSOL"], provider="defillama"))["rows"]
+    assert (row["status"], row["reason"], row.get("price_eur")) == (
+        "blocked", "price_mapping_provider_id_conflict", None,
+    )
+
+
+def test_g18_original_mint_mapping_takes_part_in_global_coin_id_check(tmp_path):
+    store = DuckDbStore(tmp_path / "identity.duckdb")
+    service = HistoricalPriceService(store)
+    mint = "a" * 40
+    contract = "0x" + "b" * 40
+    event(store, "mint", "DEMOSOL", "1", {"mint": mint}, kind="reward")
+    event(store, "other-chain", "DEMOETH", "1", {"network": "eth", "contract_address": contract}, kind="reward")
+    service.save_mapping(PriceMapping(asset=mint, solana_mint=mint, coingecko_id="shared-synthetic"))
+    service.save_mapping(PriceMapping(asset="DEMOETH", network="eth", contract_address=contract,
+                                      coingecko_id="shared-synthetic"))
+
+    plan = service.plan(HistoricalPriceQuery(scope="all_observed", provider="coingecko"))
+    assert {(row["asset"], row["status"], row["reason"]) for row in plan["rows"]} == {
+        ("DEMOSOL", "blocked", "price_mapping_provider_id_conflict"),
+        ("DEMOETH", "blocked", "price_mapping_provider_id_conflict"),
+    }
+    assert not store.list_price_points()
 
 
 @pytest.mark.parametrize("role,prefix,first,second", [
