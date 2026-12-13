@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.0rc49 - 2026-12-13 (Releasekandidat)
+
+- Die BMF-Matrix bewertet den belegten Transfer und dessen Lot-Fortführung
+  anhand des gebundenen Wallet-FIFO-Laufs.
+- Jahres-ZIP-Dateien enthalten je Buchung die im Berechnungslauf
+  verwendeten EUR-Bewertungen mit Kurs-, FX- und Gebührenangaben.
+- Belegtes, ausdrücklich bestätigtes privates passives Staking kann als
+  eigene Einkunftsgruppe bis in die Jahresberichte verfolgt werden.
+
 - Dashboard und Portfolio weisen fehlende, verworfene oder veraltete Kurse aus.
   Aktuelle Marktbeobachtungen werden mit Anbieter- und Abrufzeit separat angezeigt.
 - Der manuelle Marktpreisabruf nutzt ein begrenztes HTTP-Budget und speichert
