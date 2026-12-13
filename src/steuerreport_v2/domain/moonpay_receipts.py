@@ -12,10 +12,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import re
+import stat
 from threading import RLock
 import xml.etree.ElementTree as ET
 
@@ -30,6 +32,13 @@ from steuerreport_v2.contracts.moonpay_receipts import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
+
+
+MOONPAY_FIFO_RUN_BINDING_KEY = "tax.moonpay_evidence_binding"
+MOONPAY_FIFO_STALE_MESSAGE = (
+    "MoonPay-Originalbelege fehlen, sind nicht vollständig lesbar oder haben sich seit dem Steuerlauf geändert. "
+    "Originale prüfen und danach neu berechnen."
+)
 
 
 @dataclass(frozen=True)
@@ -90,6 +99,8 @@ class MoonpayReceiptService:
     MAX_TRADE_MATCH_TIME_DELTA_SECONDS = 5 * 60
     MAX_BANK_MATCH_TIME_DELTA_SECONDS = 6 * 60 * 60
     MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
+    MAX_INPUT_FILE_BYTES = 128 * 1024 * 1024
+    MAX_INPUT_FILES_PER_GROUP = 1024
     MAX_PAYMENT_TIME_DELTA_SECONDS = 14 * 24 * 60 * 60
     REQUIRED_TRADE_HISTORY_COLUMNS = frozenset(
         {
@@ -176,7 +187,7 @@ class MoonpayReceiptService:
         )
         normalized_as_of = self._as_utc(as_of) if as_of is not None else None
         candidates, candidate_errors = self._candidate_events()
-        trades, trade_errors = self._load_trade_history()
+        trades, trade_errors, trade_history_sha256, trade_history_size = self._load_trade_history()
         bank_debits, bank_errors, bank_semantic_sha256, bank_files_count = (
             self._load_sparkasse_debits()
         )
@@ -198,7 +209,7 @@ class MoonpayReceiptService:
         receipt_entries = receipts if isinstance(receipts, dict) else {}
         matches, match_errors = self._match_trades(candidates, trades)
         matched_trade_ids = {trade.trade_id for trade in matches.values()}
-        bank_required = self.bank_camt_dir is not None and self.bank_camt_dir.is_dir()
+        bank_required = self.bank_camt_dir is not None
         bank_matches, bank_match_errors = (
             self._match_bank_debits(trades, bank_debits)
             if bank_required
@@ -214,6 +225,8 @@ class MoonpayReceiptService:
                     event=event,
                     provenance=provenance,
                     trade=trade,
+                    trade_history_sha256=trade_history_sha256,
+                    trade_history_size=trade_history_size,
                     bank_debit=(bank_matches.get(trade.trade_id) if trade else None),
                     bank_required=bank_required,
                     bank_evidence_sha256=bank_semantic_sha256,
@@ -302,7 +315,7 @@ class MoonpayReceiptService:
         semantic_payload = {
             "sender_address": self.MOONPAY_SOLANA_SENDER,
             "as_of": normalized_as_of.isoformat() if normalized_as_of else None,
-            "trade_history_sha256": self._file_sha256(self.trade_history_path),
+            "trade_history_sha256": trade_history_sha256,
             "bank_camt_semantic_sha256": bank_semantic_sha256,
             "items": [
                 item.model_dump(mode="json", exclude={"document_download_url"})
@@ -319,10 +332,7 @@ class MoonpayReceiptService:
                 ensure_ascii=True,
             ).encode("utf-8")
         ).hexdigest()
-        trade_history_exists = self.trade_history_path.is_file()
-        trade_history_size = (
-            self.trade_history_path.stat().st_size if trade_history_exists else 0
-        )
+        trade_history_exists = trade_history_sha256 is not None
         return MoonpayReceiptReport(
             generated_at=datetime.now(timezone.utc),
             status=status,
@@ -331,7 +341,7 @@ class MoonpayReceiptService:
             manifest_path=self._display_path(self.manifest_path),
             trade_history_path=self._display_path(self.trade_history_path),
             trade_history_exists=trade_history_exists,
-            trade_history_sha256=self._file_sha256(self.trade_history_path),
+            trade_history_sha256=trade_history_sha256,
             trade_history_size_bytes=trade_history_size,
             trade_history_rows_count=len(trades),
             completed_buy_rows_count=len(supported_buys),
@@ -371,7 +381,7 @@ class MoonpayReceiptService:
                 if self.bank_camt_dir is not None
                 else None
             ),
-            bank_camt_exists=bank_required,
+            bank_camt_exists=self.bank_camt_dir is not None and self.bank_camt_dir.is_dir(),
             bank_camt_files_count=bank_files_count,
             bank_camt_semantic_sha256=bank_semantic_sha256,
             bank_debits_count=len(bank_debits),
@@ -475,37 +485,106 @@ class MoonpayReceiptService:
         }
 
     def evidence_fingerprint(self) -> dict[str, object]:
-        _debits, _errors, bank_semantic_sha256, bank_files_count = (
-            self._load_sparkasse_debits()
-        )
-        return {
-            "trade_history_path": self._display_path(self.trade_history_path),
-            "trade_history_sha256": self._file_sha256(self.trade_history_path),
-            "alchemy_audit_sha256": self._file_sha256(self.alchemy_audit_path),
-            "manifest_sha256": self._file_sha256(self.manifest_path),
-            "bank_camt_path": (
-                "external:Sparkasse/camt52v8Booked"
-                if self.bank_camt_dir is not None
-                else None
-            ),
-            "bank_camt_semantic_sha256": bank_semantic_sha256,
-            "bank_camt_files_count": bank_files_count,
-        }
+        digest, readable = self.fifo_input_state()
+        return {"sha256": digest, "readable": readable}
 
-    def document_path(self, tx_id: str) -> Path | None:
+    def fifo_input_state(self) -> tuple[str | None, bool]:
+        """Bindet die verwendeten Originaldateien ohne absolute Pfade."""
+        originals: dict[str, str] = {}
+        readable = True
+
+        def capture(path: Path, label: str, *, required: bool = False, limit: int | None = None):
+            nonlocal readable
+            try:
+                body = self._read_original(path, limit=limit)
+            except FileNotFoundError:
+                if required:
+                    originals[label] = "missing"
+                    readable = False
+                return None
+            except OSError:
+                originals[label] = "unreadable"
+                readable = False
+                return None
+            originals[label] = hashlib.sha256(body).hexdigest()
+            return body
+
+        capture(self.trade_history_path, "trade_history")
+        # Der Mandant kann aktive MoonPay-Belege auch ohne einen History-Export hinterlegen.
+        manifest_bytes = capture(self.manifest_path, "manifest", limit=self.MAX_DOCUMENT_BYTES)
+        if manifest_bytes is not None:
+            try:
+                manifest = json.loads(manifest_bytes)
+                receipts = manifest["receipts"]
+                if not isinstance(receipts, dict) or len(receipts) > self.MAX_INPUT_FILES_PER_GROUP:
+                    raise ValueError("moonpay_receipt_inventory_invalid")
+                if self.files_root.is_symlink():
+                    raise ValueError("moonpay_receipt_directory_invalid")
+                for entry in receipts.values():
+                    filename = entry["document_filename"]
+                    if not isinstance(filename, str) or Path(filename).name != filename or filename in {".", ".."}:
+                        raise ValueError("moonpay_receipt_filename_invalid")
+                    capture(self.files_root / filename, "receipt/" + filename,
+                            required=True, limit=self.MAX_DOCUMENT_BYTES)
+            except (KeyError, ValueError, TypeError):
+                originals["receipt_inventory"] = "invalid"
+                readable = False
+        if not originals and self.bank_camt_dir is None:
+            return None, True
+        capture(self.alchemy_audit_path, "alchemy_audit")
+        for directory, pattern, group in (
+            (self.provenance_dir, "latest_*_SOL_provenance_classification.json", "provenance"),
+            (self.bank_camt_dir, "*.xml", "bank_camt"),
+        ):
+            if directory is None:
+                continue
+            try:
+                paths = self._original_paths(directory, pattern)
+            except OSError:
+                originals[group] = "unreadable"
+                readable = False
+                continue
+            if not paths and group == "bank_camt":
+                originals[group] = "missing"
+                readable = False
+            for path in paths:
+                capture(path, group + "/" + path.name, required=True)
+        binding = {
+            "version": "moonpay_fifo_inputs_v1",
+            "originals": originals,
+            "sender": self.MOONPAY_SOLANA_SENDER,
+            "receivers": sorted(self.KNOWN_RECEIVER_WALLETS),
+            "bank_required": self.bank_camt_dir is not None,
+        }
+        data = json.dumps(binding, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(data.encode()).hexdigest(), readable
+
+    def trade_history_bytes(self, expected_sha256: str | None) -> bytes | None:
+        if not expected_sha256:
+            return None
+        try:
+            content = self._read_original(self.trade_history_path)
+        except OSError:
+            return None
+        return content if hashlib.sha256(content).hexdigest() == expected_sha256 else None
+
+    def document_content(self, tx_id: str) -> tuple[str, bytes] | None:
         item = next((row for row in self.report().items if row.tx_id == tx_id), None)
         if item is None or not item.strict_ready:
             return None
         if item.evidence_source == "trade_history_csv":
-            return self.trade_history_path if self.trade_history_path.is_file() else None
-        if not item.document_filename:
+            source = self.trade_history_bytes(item.document_sha256)
+            return (self.trade_history_path.name, source) if source is not None else None
+        filename = item.document_filename
+        if not filename or Path(filename).name != filename or self.files_root.is_symlink():
             return None
-        path = (self.files_root / item.document_filename).resolve()
-        if path.parent != self.files_root.resolve() or not path.is_file():
+        try:
+            content = self._read_original(self.files_root / filename, limit=self.MAX_DOCUMENT_BYTES)
+        except OSError:
             return None
-        if hashlib.sha256(path.read_bytes()).hexdigest() != item.document_sha256:
+        if hashlib.sha256(content).hexdigest() != item.document_sha256:
             return None
-        return path
+        return filename, content
 
     def _candidate_events(
         self,
@@ -615,7 +694,7 @@ class MoonpayReceiptService:
         result: dict[str, dict[str, object]] = {}
         errors: list[str] = []
         try:
-            paths = sorted(self.provenance_dir.glob("latest_*_SOL_provenance_classification.json"))
+            paths = self._original_paths(self.provenance_dir, "latest_*_SOL_provenance_classification.json")
         except OSError as exc:
             return {}, [f"provenance_directory_read_failed:{exc}"]
         for path in paths:
@@ -639,19 +718,23 @@ class MoonpayReceiptService:
                     }
         return result, errors
 
-    def _load_trade_history(self) -> tuple[list[_MoonpayTrade], list[str]]:
-        if not self.trade_history_path.is_file():
-            return [], ["trade_history_missing"]
+    def _load_trade_history(self) -> tuple[list[_MoonpayTrade], list[str], str | None, int]:
         try:
-            with self.trade_history_path.open("r", encoding="utf-8-sig", newline="") as handle:
-                reader = csv.DictReader(handle)
-                fields = set(reader.fieldnames or [])
-                if not self.REQUIRED_TRADE_HISTORY_COLUMNS.issubset(fields):
-                    missing = sorted(self.REQUIRED_TRADE_HISTORY_COLUMNS - fields)
-                    return [], ["trade_history_columns_missing:" + ",".join(missing)]
-                raw_rows = list(reader)
-        except (OSError, UnicodeDecodeError, csv.Error) as exc:
-            return [], [f"trade_history_read_failed:{exc}"]
+            content = self._read_original(self.trade_history_path)
+        except FileNotFoundError:
+            return [], ["trade_history_missing"], None, 0
+        except OSError:
+            return [], ["trade_history_read_failed"], None, 0
+        source_hash = hashlib.sha256(content).hexdigest()
+        try:
+            reader = csv.DictReader(StringIO(content.decode("utf-8-sig"), newline=""))
+            fields = set(reader.fieldnames or [])
+            if not self.REQUIRED_TRADE_HISTORY_COLUMNS.issubset(fields):
+                missing = sorted(self.REQUIRED_TRADE_HISTORY_COLUMNS - fields)
+                return [], ["trade_history_columns_missing:" + ",".join(missing)], source_hash, len(content)
+            raw_rows = list(reader)
+        except (UnicodeDecodeError, csv.Error):
+            return [], ["trade_history_parse_failed"], source_hash, len(content)
         trades: list[_MoonpayTrade] = []
         errors: list[str] = []
         seen_ids: set[str] = set()
@@ -681,7 +764,7 @@ class MoonpayReceiptService:
                 continue
             seen_ids.add(trade.trade_id)
             trades.append(trade)
-        return trades, errors
+        return trades, errors, source_hash, len(content)
 
     def _match_trades(
         self,
@@ -718,33 +801,26 @@ class MoonpayReceiptService:
     def _load_sparkasse_debits(
         self,
     ) -> tuple[list[_SparkasseDebit], list[str], str | None, int]:
-        if self.bank_camt_dir is None or not self.bank_camt_dir.is_dir():
+        if self.bank_camt_dir is None:
             return [], [], None, 0
-        files = sorted(self.bank_camt_dir.glob("*.xml"))
+        try:
+            files = self._original_paths(self.bank_camt_dir, "*.xml")
+        except OSError:
+            return [], ["sparkasse_camt_directory_unreadable"], None, 0
         if not files:
             return [], ["sparkasse_camt_xml_missing"], None, 0
-        file_manifest = [
-            {
-                "name": path.name,
-                "size_bytes": path.stat().st_size,
-                "sha256": self._file_sha256(path),
-            }
-            for path in files
-        ]
-        semantic_sha256 = hashlib.sha256(
-            json.dumps(
-                file_manifest,
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=True,
-            ).encode("utf-8")
-        ).hexdigest()
+        file_manifest = []
         debits: list[_SparkasseDebit] = []
         errors: list[str] = []
         seen_references: set[str] = set()
         for path in files:
             try:
-                root = ET.parse(path).getroot()
+                content = self._read_original(path)
+                file_manifest.append({
+                    "name": path.name, "size_bytes": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                })
+                root = ET.fromstring(content)
             except (ET.ParseError, OSError):
                 errors.append(f"sparkasse_camt_parse_error:{path.name}")
                 continue
@@ -768,6 +844,9 @@ class MoonpayReceiptService:
                 item.reference,
             )
         )
+        semantic_sha256 = hashlib.sha256(
+            json.dumps(file_manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        ).hexdigest()
         return debits, errors, semantic_sha256, len(files)
 
     def _sparkasse_debit(
@@ -880,6 +959,8 @@ class MoonpayReceiptService:
         event: CanonicalEvent,
         provenance: dict[str, object],
         trade: _MoonpayTrade | None,
+        trade_history_sha256: str | None,
+        trade_history_size: int,
         bank_debit: _SparkasseDebit | None,
         bank_required: bool,
         bank_evidence_sha256: str | None,
@@ -912,7 +993,7 @@ class MoonpayReceiptService:
                 payment_amount_valid=trade.payment_amount > 0,
                 payment_fee_valid=fee_valid,
                 payment_time_plausible=abs(time_delta) <= self.MAX_TRADE_MATCH_TIME_DELTA_SECONDS,
-                document_integrity_valid=self._file_sha256(self.trade_history_path) is not None,
+                document_integrity_valid=trade_history_sha256 is not None,
                 trade_history_row_bound=True,
                 completed_buy_bound=trade.operation == "buy" and trade.status == "completed",
                 fee_components_within_payment_amount=fee_valid,
@@ -948,8 +1029,8 @@ class MoonpayReceiptService:
                 ),
                 bank_evidence_sha256=bank_evidence_sha256,
                 document_filename=self.trade_history_path.name, document_media_type="text/csv",
-                document_sha256=self._file_sha256(self.trade_history_path),
-                document_size_bytes=self.trade_history_path.stat().st_size,
+                document_sha256=trade_history_sha256,
+                document_size_bytes=trade_history_size,
                 document_download_url="/api/v1/tax/moonpay-receipts/trade-history.csv",
                 decision_layer=decisions, errors=errors,
             )
@@ -1064,12 +1145,12 @@ class MoonpayReceiptService:
             return {"schema_version": 1, "receipts": {}}, errors or ["manifest_schema_invalid"]
         return payload, []
 
-    @staticmethod
-    def _load_json(path: Path, label: str) -> tuple[dict[str, object], list[str]]:
+    @classmethod
+    def _load_json(cls, path: Path, label: str) -> tuple[dict[str, object], list[str]]:
         if not path.is_file():
             return {}, [f"{label}_missing"]
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(cls._read_original(path))
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             return {}, [f"{label}_read_failed:{exc}"]
         return payload if isinstance(payload, dict) else {}, ([] if isinstance(payload, dict) else [f"{label}_invalid"])
@@ -1077,11 +1158,11 @@ class MoonpayReceiptService:
     def _document_valid(self, *, filename: str | None, sha256: str | None, size_bytes: int) -> bool:
         if not filename or not sha256 or size_bytes <= 0:
             return False
-        path = (self.files_root / filename).resolve()
-        if path.parent != self.files_root.resolve() or not path.is_file():
+        path = self.files_root / filename
+        if Path(filename).name != filename or self.files_root.is_symlink():
             return False
         try:
-            content = path.read_bytes()
+            content = self._read_original(path, limit=self.MAX_DOCUMENT_BYTES)
         except OSError:
             return False
         return len(content) == size_bytes and hashlib.sha256(content).hexdigest() == sha256
@@ -1132,18 +1213,33 @@ class MoonpayReceiptService:
         except ValueError:
             return str(path.resolve())
 
-    @staticmethod
-    def _file_sha256(path: Path) -> str | None:
-        if not path.is_file():
-            return None
-        hasher = hashlib.sha256()
-        try:
-            with path.open("rb") as handle:
-                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                    hasher.update(chunk)
-        except OSError:
-            return None
-        return hasher.hexdigest()
+    @classmethod
+    def _original_paths(cls, directory: Path, pattern: str) -> list[Path]:
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise OSError("moonpay_input_directory_invalid")
+        files = []
+        for path in directory.glob(pattern):
+            if len(files) >= cls.MAX_INPUT_FILES_PER_GROUP:
+                raise OSError("moonpay_input_inventory_too_large")
+            files.append(path)
+        return sorted(files)
+
+    @classmethod
+    def _read_original(cls, path: Path, *, limit: int | None = None) -> bytes:
+        bound = cls.MAX_INPUT_FILE_BYTES if limit is None else limit
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size > bound:
+            raise OSError("moonpay_input_not_regular_or_too_large")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened) or opened.st_size > bound:
+                raise OSError("moonpay_input_changed_during_read")
+            content = handle.read(bound + 1)
+            final = os.fstat(handle.fileno())
+            if len(content) != opened.st_size or final.st_size != opened.st_size or final.st_mtime_ns != opened.st_mtime_ns:
+                raise OSError("moonpay_input_changed_during_read")
+            return content
 
     @staticmethod
     def _as_utc(value: datetime) -> datetime:

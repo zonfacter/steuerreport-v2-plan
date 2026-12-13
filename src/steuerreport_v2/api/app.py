@@ -4335,19 +4335,13 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     def tax_moonpay_trade_history_document() -> Response:
         service = MoonpayReceiptService(db)
         report = service.report()
-        path = service.trade_history_path
-        if (
-            not report.trade_history_exists
-            or report.trade_history_sha256 is None
-            or not path.is_file()
-            or hashlib.sha256(path.read_bytes()).hexdigest()
-            != report.trade_history_sha256
-        ):
+        content = service.trade_history_bytes(report.trade_history_sha256)
+        if content is None:
             raise HTTPException(
                 status_code=404, detail="moonpay_trade_history_not_found"
             )
         return Response(
-            content=path.read_bytes(),
+            content=content,
             media_type="text/csv; charset=utf-8",
             headers={
                 "Content-Disposition": (
@@ -4360,20 +4354,21 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     @app.get("/api/v1/tax/moonpay-receipts/{tx_id}/document")
     def tax_moonpay_receipt_document(tx_id: str) -> Response:
         service = MoonpayReceiptService(db)
-        path = service.document_path(tx_id)
-        if path is None:
+        document = service.document_content(tx_id)
+        if document is None:
             raise HTTPException(status_code=404, detail="moonpay_receipt_not_found")
+        filename, content = document
         media_type = (
             "text/csv; charset=utf-8"
-            if path.suffix.lower() == ".csv"
+            if Path(filename).suffix.lower() == ".csv"
             else "application/octet-stream"
         )
         return Response(
-            content=path.read_bytes(),
+            content=content,
             media_type=media_type,
             headers={
-                "Content-Disposition": f'attachment; filename="{path.name}"',
-                "X-Content-SHA256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Content-SHA256": hashlib.sha256(content).hexdigest(),
             },
         )
 
@@ -5266,6 +5261,12 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                         return action_error(
                             "helium_fifo_recalculation_required",
                             "Helium-Staking-Nachweise vervollstaendigen und den Steuerlauf neu berechnen.",
+                            409,
+                        )
+                    if str(exc) == "moonpay_fifo_recalculation_required":
+                        return action_error(
+                            "moonpay_fifo_recalculation_required",
+                            "MoonPay-Originale prüfen und den Steuerlauf neu berechnen.",
                             409,
                         )
                     raise
@@ -9047,9 +9048,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         solana_staking_position_reconciliation = (
             SolanaStakingPositionReconciliationService(db).report()
         )
-        moonpay_receipts = MoonpayReceiptService(db).report(
-            as_of=reporting_year_end_utc
-        )
+        moonpay_service = MoonpayReceiptService(db)
+        moonpay_receipts = moonpay_service.report(as_of=reporting_year_end_utc)
         source_registry_run = SourceRegistryService(db).latest()
         valuation_gate_run = valuation_run_service.latest()
         cex_exchange_outflow_evidence = (
@@ -9742,17 +9742,12 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     "/api/v1/tax/moonpay-receipts",
                 )
             )
-            moonpay_trade_history_path = Path(moonpay_receipts.trade_history_path)
-            if (
-                moonpay_receipts.trade_history_exists
-                and moonpay_trade_history_path.is_file()
-                and hashlib.sha256(moonpay_trade_history_path.read_bytes()).hexdigest()
-                == moonpay_receipts.trade_history_sha256
-            ):
+            moonpay_trade_history = moonpay_service.trade_history_bytes(moonpay_receipts.trade_history_sha256)
+            if moonpay_trade_history is not None:
                 files.append(
                     (
                         "06_Solana_FIFO_Belege/MoonPay_trade-history.csv",
-                        moonpay_trade_history_path.read_bytes(),
+                        moonpay_trade_history,
                         "/api/v1/tax/moonpay-receipts/trade-history.csv",
                     )
                 )

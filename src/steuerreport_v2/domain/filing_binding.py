@@ -103,6 +103,13 @@ def current_filing_binding(store: DuckDbStore) -> tuple[str, str | None]:
         )
         row = con.execute("select run_id from tax_run_summaries order by created_at desc limit 1").fetchone()
     digest = _bind_solana_provenance_files(digest)
+    from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
+
+    moonpay_binding, _readable = MoonpayReceiptService(store).fifo_input_state()
+    if moonpay_binding is not None:
+        digest = hashlib.sha256(
+            bytes.fromhex(digest) + b"moonpay_fifo_v1\0" + bytes.fromhex(moonpay_binding)
+        ).hexdigest()
     helium_binding = helium_fifo_input_binding()
     if helium_binding is not None:
         digest = hashlib.sha256(
@@ -143,6 +150,41 @@ def helium_fifo_tax_run_status(
     return "stale"
 
 
+def moonpay_fifo_tax_run_stale(store: DuckDbStore, *, expected_run_id: str | None = None) -> bool:
+    from steuerreport_v2.domain.moonpay_receipts import MOONPAY_FIFO_RUN_BINDING_KEY, MoonpayReceiptService
+
+    binding, readable = MoonpayReceiptService(store).fifo_input_state()
+    with store.connect() as con:
+        run_id, marker_json = con.execute(
+            """select
+                (select run_id from tax_run_summaries order by created_at desc limit 1),
+                (select value_json from admin_settings where key = ?)""",
+            [MOONPAY_FIFO_RUN_BINDING_KEY],
+        ).fetchone()
+        if marker_json is None and binding is None:
+            # Vor Einführung der Bindung kann eine belegte Kostenbasis bereits
+            # vorliegen, während nach einem Restore nur die Datenbank erreichbar ist.
+            if run_id is None:
+                return False
+            return con.execute(
+                """select 1 from tax_event_valuation_evidence evidence,
+                            json_each(evidence.entries_json) amount
+                   where evidence.run_id = ?
+                     and json_extract_string(amount.value, '$.method') = 'receipt_eur'
+                   limit 1""",
+                [str(run_id)],
+            ).fetchone() is not None
+    if marker_json is None:
+        return True
+    if not readable or run_id is None or (expected_run_id is not None and str(run_id) != expected_run_id):
+        return True
+    try:
+        marker = json.loads(marker_json)
+    except (TypeError, ValueError):
+        return True
+    return marker != {"input_binding_sha256": binding, "run_id": str(run_id)}
+
+
 def snapshot_binding_status(store: DuckDbStore, report: object | None) -> str:
     if report is None:
         return "missing"
@@ -152,6 +194,7 @@ def snapshot_binding_status(store: DuckDbStore, report: object | None) -> str:
     current, run_id = current_filing_binding(store)
     if current != digest or run_id != getattr(report, "latest_tax_run_id", None):
         return "stale"
-    if helium_fifo_tax_run_status(store, expected_run_id=run_id) == "stale":
+    if (helium_fifo_tax_run_status(store, expected_run_id=run_id) == "stale"
+            or moonpay_fifo_tax_run_stale(store, expected_run_id=run_id)):
         return "stale"
     return "current"

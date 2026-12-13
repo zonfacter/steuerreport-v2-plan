@@ -1609,6 +1609,7 @@ class TaxMethodologyService:
         from steuerreport_v2.domain.filing_binding import (
             current_filing_binding,
             helium_fifo_tax_run_status,
+            moonpay_fifo_tax_run_stale,
         )
 
         binding_before = current_filing_binding(self.store)
@@ -1616,6 +1617,8 @@ class TaxMethodologyService:
             raise ValueError("filing_readiness_inputs_changed")
         if helium_fifo_tax_run_status(self.store, expected_run_id=binding_before[1]) == "stale":
             raise ValueError("helium_fifo_recalculation_required")
+        if moonpay_fifo_tax_run_stale(self.store, expected_run_id=binding_before[1]):
+            raise ValueError("moonpay_fifo_recalculation_required")
         report = self.bmf_filing_readiness(scope=scope)
         report_binding = (
             report.input_binding_sha256,
@@ -2069,6 +2072,7 @@ class TaxMethodologyService:
         appendix = self.tax_years.bmf_closure_appendix(year) if needs_appendix else None
         can_file_with_conservative_appendix = bool(
             appendix is not None and appendix.can_file_with_conservative_appendix and not year_open
+            and "moonpay_fifo_recalculation_required" not in blocking_codes
         )
         can_file_with_documented_review_only = (
             bool(review_codes)
@@ -2696,6 +2700,19 @@ class TaxMethodologyService:
                 else 0
             ),
         )
+        from steuerreport_v2.domain.filing_binding import moonpay_fifo_tax_run_stale
+        from steuerreport_v2.domain.moonpay_receipts import MOONPAY_FIFO_STALE_MESSAGE
+
+        if counts["activity_count"] and moonpay_fifo_tax_run_stale(self.store):
+            gaps.append(TaxMethodologyGap(
+                code="moonpay_fifo_recalculation_required",
+                severity="blocker",
+                message=MOONPAY_FIFO_STALE_MESSAGE,
+                count=1,
+                action=MOONPAY_FIFO_STALE_MESSAGE,
+                evidence_ref="/api/v1/tax/moonpay-receipts",
+                blocks_bmf_ready=True,
+            ))
         status = self._status(gaps, counts["activity_count"])
         traceability_score = self._traceability_score(gaps, counts)
         return TaxMethodologyReport(
