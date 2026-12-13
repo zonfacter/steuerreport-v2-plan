@@ -25,6 +25,7 @@ class TaxValuationEntry(TaxPriceOrigin):
     asset: str
     quantity: Decimal
     amount_eur: Decimal | None = None
+    reference_amount_eur: Decimal | None = None
     unit_price_eur: Decimal | None = None
     method: Literal["booked_eur", "eur_identity", "historical_price", "missing_price", "quantity_only", "receipt_eur"]
     valuation_at: datetime

@@ -1,4 +1,4 @@
-# Importformate und Spaltenlayouts (0.2.0rc50)
+# Importformate und Spaltenlayouts (0.2.0rc51)
 
 Generiert aus den tatsaechlichen Importprofilen. Keine Zusage fuer beliebige Exporte eines Anbieters.
 

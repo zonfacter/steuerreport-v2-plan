@@ -2456,7 +2456,13 @@ Bewertungszeit und Methode. `transaction_unit_price_eur` ist ein rechnerischer
 Bruttowert je gehandelter Einheit, wenn die Bewertung auf dem Gegenasset
 basiert. Die verwendete Preis-ID steht im selben Eintrag. `allocation`
 beschreibt separat die Behandlung der Gebühr. Dezimalwerte sind Strings.
-Fehlende Kurse und Gebühren ohne eigene EUR-Bewertung liefern null.
+Fehlende Kurse und Gebühren ohne eigene EUR-Bewertung liefern in `amount_eur`
+null. Für Gebühren im erhaltenen Token eines Krypto-Swaps enthält
+`reference_amount_eur` den Gegenwert zum belegten Kurs dieses Tokens, sofern
+er im Lauf verfügbar war. `quantity_only` und `review_required` bleiben
+erhalten. Der Referenzwert fließt nicht als zusätzlicher Euroabzug in FIFO
+oder Steuerergebnis ein. Bei Ersatzkurs vom abgegebenen Token bleibt das
+Feld leer. API und Jahres-ZIP zeigen dieselbe Referenz mit Preis-ID und Zeit.
 Für eigenständige Netzwerkgebühren ohne Bewertung im Steuerlauf kann
 `not_recorded` erscheinen. Ein vorhandener Kurs im Preisbestand genügt
 allein nicht als Nachweis seiner Verwendung.
