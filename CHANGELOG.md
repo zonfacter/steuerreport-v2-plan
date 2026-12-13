@@ -4,6 +4,9 @@
 
 - Historische Kurse für Solana-Tokens berücksichtigen die Original-Mint
   der Haupt-, Gegen- und Gebührenbuchung und prüfen Konflikte über Jahresgrenzen.
+- Der aktuelle Portfolio-Kursabruf unterscheidet natives SOL von wSOL.
+  Belegte Token nutzen ihre genaue Anbieter-ID. Konflikte aus Originalbuchungen
+  oder Änderungen beim Abruf verhindern die Übernahme des betroffenen Preises.
 
 - Für Contract-Preise aus einer individuellen Börsenzuordnung verlangt die
   historische Kursvorschau Originalbelege zu Netzwerk und Contract.
@@ -26,7 +29,9 @@
   belegte Beobachtungszeiten und den separaten FX-Quelltag.
 - Die V1-Kursprüfung vergleicht Yahoo-Tageskurse und Frankfurter-
   Wechselkurswerte aus getrennten Originaldateien mit einem gebundenen
-  Kandidaten. Der Prüfwert verweist auf beide Original-Hashes.
+  Kandidaten. Der Prüfwert verweist auf beide Original-Hashes. Für den V1-
+  Einzeltagsabruf zählt auch die ursprüngliche Frankfurter-Einzeltagsantwort
+  mit ihrem tatsächlichen FX-Quelltag.
 - Belegte native Tageskurse aus V1 für Bitcoin und Ether können mit
   beiden Originalen über die historische Preisvorschau bestätigt und neu
   berechnet werden. Preis- und FX-Quelltag bleiben als Tagesreferenzen

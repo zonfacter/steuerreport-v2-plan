@@ -89,6 +89,13 @@ def _frankfurter_reference(document, price_date: date, cache_source: str):
         if document["base"] != "USD" or _positive_number(document["amount"]) != 1:
             raise ValueError("invalid_fx_base")
         rates = document["rates"]
+        if "date" in document:
+            if cache_source != "frankfurter" or {"start_date", "end_date"} & document.keys():
+                raise ValueError("invalid_single_day_fx_source_or_period")
+            observed_day = document["date"]
+            if date.fromisoformat(observed_day).isoformat() != observed_day:
+                raise ValueError("invalid_single_day_fx_date")
+            rates = {observed_day: rates}
         observations = [
             {"date": day, "base": "USD", "quote": "EUR", "rate": _positive_number(quotes["EUR"]),
              "source": cache_source}

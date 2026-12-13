@@ -46,6 +46,11 @@ class ContractStore:
         self.gate_thread = None
 
     @contextmanager
+    def connect(self):
+        with self.lock:
+            yield
+
+    @contextmanager
     def exclusive_access(self):
         with self.lock:
             assert not self.gate_active
@@ -143,6 +148,9 @@ def setup(monkeypatch):
     identifier = str(uuid4())
     monkeypatch.setattr(service, "_load_assets", lambda _: [domain._PriceAsset("AAA", "synthetic-a", ("AAA",))])
     monkeypatch.setattr(service, "_token_risk_statuses", lambda: {})
+    monkeypatch.setattr(domain, "AssetIdentityIndex", lambda store, **kwargs: SimpleNamespace(
+        identities={}, problems_for_mappings=lambda mappings: {},
+    ))
     monkeypatch.setattr(domain, "managed_client", lambda **kwargs: nullcontext(object()))
     monkeypatch.setattr(domain, "BalanceLedgerBuilder", lambda store: SimpleNamespace(
         positions=lambda: [SimpleNamespace(asset="AAA", quantity=Decimal("1"))],

@@ -1667,8 +1667,11 @@ Vergleicht fuer genau einen Kandidaten die ausgewiesenen Kurswerte mit zwei
 eingereichten Original-JSON-Dateien. Der Aufruf erwartet das `binding` der
 Kandidatenvorschau, Asset, UTC-Kurstag und die beiden Base64-kodierten Originale
 (Yahoo Chart-Tagesclose fuer das konfigurierte Asset/USD-Paar und Frankfurter-v1-
-Zeitreihe in USD/EUR). Die Antwort weist Original-SHA-256, Asset-Tag und FX-Quelltag
-getrennt aus. Beide inhaltlich passenden Dateien bleiben Tagesreferenzen ohne
+Zeitreihe in USD/EUR). Fuer Cachezeilen des V1-Einzeltagsabrufs (`frankfurter`)
+ist auch das urspruengliche Einzeltagsformat zulaessig. Dessen `date` belegt
+den FX-Quelltag und kann an Feiertagen vor dem angefragten Tag liegen.
+Die Antwort weist Original-SHA-256, Asset-Tag und FX-Quelltag getrennt aus.
+Beide inhaltlich passenden Dateien bleiben Tagesreferenzen ohne
 nachgewiesene Kurs- oder Veroeffentlichungsuhrzeit. Der Abgleich prueft den Inhalt
 der eingereichten Dateien. Die Herkunft aus einem echten Anbieterabruf benoetigt
 einen separaten Nachweis. Die Antwort enthaelt `import_allowed=false`.
@@ -1773,9 +1776,17 @@ Laedt aktuelle EUR-Marktpreise fuer positive Portfolio-Assets. Der Endpoint
 nutzt dasselbe Asset-Mapping aus `configs/crypto_price_sources.json`, kann per
 `assets` auf einzelne Assets wie `["HNT"]` begrenzt werden und schreibt bei
 `dry_run=false` neue Price-Ledger-Eintraege mit Quelle
-`coingecko:simple-price:eur`. Solana-Mint-Quellen werden, wenn im Mapping als
-`solana:<mint>` hinterlegt, ueber DefiLlama in USD und den aktuellen
-USD/EUR-Referenzkurs bewertet. Diese aktuellen Preise koennen im
+`coingecko:simple-price:eur`. Solana-Mints und Ethereum-Contracts aus Originalbuchungen werden ueber
+die genaue DefiLlama-ID in USD und den USD/EUR-Referenzkurs bewertet. Fuer
+diese nachgewiesenen Token entfaellt ein Symbol-Fallback bei CoinGecko.
+Natives SOL nutzt die native Referenz `solana` beziehungsweise
+`coingecko:solana`; fuer WSOL ist ein Original-Mint erforderlich.
+Widerspruechliche Contracts und Exchange-Positionen ohne die fuer ein
+Contract-Mapping erforderliche Originalidentitaet werden vor dem Abruf
+uebersprungen. Aendert sich die Identitaet waehrend eines Abrufs, bleibt
+der betroffene Preiskandidat vom Schreiben ausgeschlossen. Das Ergebnis
+meldet `current_price_identity_unproved`; `jobs[].additional_reasons`
+nennt den jeweiligen Grund. Diese aktuellen Preise koennen im
 Portfolio-Snapshot gegen alte `derived:event_quote`-Preise gewinnen. Der
 gemeinsame Preis-Ledger und die Pipeline werden geschrieben beziehungsweise
 neu berechnet; Auswirkungen auf Bewertungen muessen gesondert geprueft werden.
