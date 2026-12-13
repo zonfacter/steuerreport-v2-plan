@@ -4,6 +4,8 @@
 
 ## 0.2.0rc49 - 2026-12-13 (Releasekandidat)
 
+- Ein erneuter Solana-Import erhält belegte Helium-Positionen, ihre
+  neutralen Gegenbuchungen und die referenzierten Ereignis-IDs.
 - Die BMF-Matrix bewertet den belegten Transfer und dessen Lot-Fortführung
   anhand des gebundenen Wallet-FIFO-Laufs.
 - Jahres-ZIP-Dateien enthalten je Buchung die im Berechnungslauf
