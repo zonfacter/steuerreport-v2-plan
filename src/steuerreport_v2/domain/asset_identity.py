@@ -22,6 +22,16 @@ def network_name(value: str) -> str:
     return _ALIASES.get(normalized, normalized)
 
 
+def _defillama_coingecko_id(provider_id: str | None) -> str | None:
+    if provider_id and provider_id.startswith("coingecko:"):
+        return provider_id.removeprefix("coingecko:")
+    return None
+
+
+def coingecko_lookup_id(provider: str, provider_id: str | None) -> str | None:
+    return provider_id if provider == "coingecko" else _defillama_coingecko_id(provider_id)
+
+
 def _normalize_contract(value: object, network: str) -> str:
     if not isinstance(value, str):
         raise ValueError("asset_contract_invalid")
@@ -202,7 +212,7 @@ class AssetIdentityIndex:
             else:
                 self.identities[symbol] = max(identities, key=lambda row: row.decimals is not None)
 
-    def problems_for_mappings(self, mappings: dict) -> dict[str, str]:
+    def _identity_mapping_problems(self, mappings: dict) -> dict[str, str]:
         problems = dict(self.problems)
         for symbol, identity in self.identities.items():
             mapping = mappings.get(symbol, {})
@@ -219,8 +229,36 @@ class AssetIdentityIndex:
                 problems[symbol] = "price_mapping_identity_mismatch"
         return problems
 
+    def _coingecko_mapping_conflicts(self, mappings: dict) -> dict[str, set[str]]:
+        identities_by_id: dict[str, dict[str, tuple[str, str]]] = {}
+        for symbol, identity in self.identities.items():
+            relevant = [mappings.get(symbol, {})]
+            if identity.network == "solana":
+                # Der Bestandspreisplan kann ein Original-Mint-Mapping neben dem Symbol benutzen.
+                for key in (identity.contract.upper(), identity.provider_id.upper()):
+                    entry = mappings.get(key, {})
+                    if entry.get("solana_mint") == identity.contract or entry.get("defillama_id") == identity.provider_id:
+                        relevant.append(entry)
+            for mapping in relevant:
+                for provider_id in (mapping.get("coingecko_id"), _defillama_coingecko_id(mapping.get("defillama_id"))):
+                    if provider_id:
+                        identities_by_id.setdefault(provider_id, {})[symbol] = identity.key
+        return {provider_id: set(assets) for provider_id, assets in identities_by_id.items()
+                if len(set(assets.values())) > 1}
+
+    def has_conflicting_coingecko_ids(self, mappings: dict, provider_ids: set[str]) -> bool:
+        return not provider_ids.isdisjoint(self._coingecko_mapping_conflicts(mappings))
+
+    def problems_for_mappings(self, mappings: dict) -> dict[str, str]:
+        problems = self._identity_mapping_problems(mappings)
+        for assets in self._coingecko_mapping_conflicts(mappings).values():
+            for symbol in assets:
+                problems.setdefault(symbol, "price_mapping_provider_id_conflict")
+        return problems
+
     def apply_to_plan(self, rows: list[dict], mappings: dict, *, provider: str) -> None:
-        problems = self.problems_for_mappings(mappings)
+        problems = self._identity_mapping_problems(mappings)
+        conflicting_coingecko_ids = self._coingecko_mapping_conflicts(mappings)
         for row in rows:
             symbol = row["asset"].upper()
             reason = problems.get(symbol)
@@ -229,7 +267,7 @@ class AssetIdentityIndex:
                 row["asset_identity"] = {"network": identity.network, "contract_address": identity.contract,
                                          "decimals": identity.decimals, "basis": "original_raw_object"}
                 mapping = mappings.get(symbol, {})
-                if (provider == "coingecko" and identity.network != "solana"
+                if (not reason and provider == "coingecko" and identity.network != "solana"
                         and not (mapping.get("network") and mapping.get("contract_address"))):
                     reason = "price_mapping_identity_unbound"
                 if (not reason and provider == "defillama"
@@ -237,6 +275,9 @@ class AssetIdentityIndex:
                     row["provider_id"] = identity.provider_id
                     if row.get("reason") == "asset_not_configured":
                         row.update(status="planned", reason=None)
+            coingecko_id = coingecko_lookup_id(provider, row.get("provider_id"))
+            if not reason and coingecko_id in conflicting_coingecko_ids:
+                reason = "price_mapping_provider_id_conflict"
             if reason:
                 existing_reason = row.get("reason") if row.get("status") == "blocked" else None
                 row.pop("covered_price_id", None)

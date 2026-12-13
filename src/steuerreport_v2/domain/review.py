@@ -82,8 +82,13 @@ class ReviewService:
         identity_problems = AssetIdentityIndex(self.store).problems_for_mappings(
             HistoricalPriceService(self.store).mappings())
         for asset, reason in sorted(identity_problems.items()):
+            message = (f"Tokenidentitaet fuer {asset} nicht eindeutig oder Mengeneinheit widerspruechlich ({reason}). "
+                       "Originale Chain-/Contract-/Dezimalstellen pruefen; keine Freigabe aufgrund des Symbols.")
+            if reason == "price_mapping_provider_id_conflict":
+                message = (f"Dieselbe Kursanbieter-ID ist fuer {asset} und einen Token mit anderer Chain oder anderem Contract hinterlegt. "
+                           "Die Anbieterzuordnung anhand der Originale pruefen.")
             issues.append(ReviewIssue(code=reason, severity="high", scope=f"asset_identity:{asset}",
-                blocks_export=True, message=f"Tokenidentitaet fuer {asset} nicht eindeutig oder Mengeneinheit widerspruechlich ({reason}). Originale Chain-/Contract-/Dezimalstellen pruefen; keine Freigabe aufgrund des Symbols."))
+                blocks_export=True, message=message))
         from steuerreport_v2.domain.token_conversion import TokenConversionService
         conversion_report = TokenConversionService(self.store).report()
         for item in conversion_report["issues"]:

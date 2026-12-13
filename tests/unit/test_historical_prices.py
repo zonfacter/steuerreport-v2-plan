@@ -14,6 +14,7 @@ import pytest
 from steuerreport_v2.api.historical_prices import build_historical_prices_router
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.historical_prices import HistoricalPriceApply, HistoricalPriceContinue, HistoricalPriceFetch, HistoricalPriceQuery
+from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.contracts.request_limits import RequestLimitProfile, RequestLimitsConfig
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain import historical_prices as module
@@ -109,6 +110,32 @@ def test_direct_coingecko_eur_preserves_decimal_precision_and_needs_no_fx(setup)
     assert preview["requests_started"] == 1
     assert preview["rows"][0]["price_eur"] == "140.123456789123456789"
     assert preview["rows"][0]["fx_date"] is None
+
+
+def test_apply_rechecks_provider_id_conflict_for_existing_preview(setup):
+    store, service, calls, monkeypatch, _ = setup
+    batch = store.create_import_batch(ImportBatchCreate(source="synthetic"))
+    mappings = {}
+    for asset, network in (("DEMOETH", "ethereum"), ("DEMOPOLY", "polygon")):
+        identity = {"network": network, "contract_address": "0x" + "a" * 40}
+        raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(identity)))
+        store.add_canonical_event(CanonicalEventCreate(source="synthetic", source_ref=asset,
+            raw_object_id=raw.raw_object_id, asset=asset, quantity=Decimal("1"), event_type="reward",
+            event_time=datetime(2024, 6, 2, 12, tzinfo=timezone.utc)))
+        mappings[asset] = {"asset": asset, **identity, "coingecko_id": "solana"}
+    monkeypatch.setattr(HistoricalPriceService, "mappings", lambda self: mappings)
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(module.AssetIdentityIndex, "_coingecko_mapping_conflicts", lambda self, mappings: {})
+        request, preview = fetched(service, year=2024, assets=["DEMOETH"], provider="coingecko")
+    assert preview["status"] == "ready" and preview["prices_count"] == 1
+    before = service._revision()
+
+    with pytest.raises(HistoricalPriceError, match="^historical_price_preview_stale$"):
+        service.apply(request.request_id, HistoricalPriceApply(preview_sha256=preview["preview_sha256"],
+            actor="Synthetische Prüfung", confirm_prices=True, confirm_recalculation=True))
+    assert service._revision() == before and not store.list_price_points() and not store.list_review_decisions()
+    assert service.get(request.request_id)["preview_sha256"] == preview["preview_sha256"] and len(calls) == 1
 
 
 def test_stablecoin_depeg_and_missing_day_are_not_replaced_in_year_preview(setup):

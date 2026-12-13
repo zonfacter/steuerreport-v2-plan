@@ -32,6 +32,14 @@ grossgeschriebenen Asset-Alias. Explizite Original-Mints beziehungsweise die
 erhaltene Schreibweise einer exakten `solana:`-Provider-ID bleiben nutzbar;
 fehlende Belege oder Konflikte bleiben offen. Keine Originaldatenmigration.
 
+Die Kursvorschau markiert eine CoinGecko-ID für unterschiedliche beobachtete
+Netzwerk-/Contract-Identitäten mit `price_mapping_provider_id_conflict` in
+`reason`. Der Vergleich umfasst den Bestand jenseits der angefragten Assets
+und Jahre. Er erfasst auch über DefiLlama gewählte `coingecko:`-IDs; der Abruf
+über einen exakt belegten Chain-/Contract-Schlüssel bleibt möglich. Bei der
+Übernahme prüfen bereits erzeugte Vorschauen die tatsächlich abgerufenen IDs
+erneut. Bei einem Konflikt antwortet die API mit `historical_price_preview_stale`.
+
 Additive Endpunkte: lesendes `GET /previews/{id}/status`, ausdrueckliches
 `POST /previews/{id}/continue` mit neuer UUID, Vorschauhash und externem
 Consent sowie lesende `/report.json`, `/report.md`, `/report.zip`. Bei
