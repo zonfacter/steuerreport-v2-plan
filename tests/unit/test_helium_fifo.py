@@ -4,7 +4,9 @@ import hashlib
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 
+from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
@@ -75,11 +77,13 @@ def position_evidence(tmp_path, monkeypatch):
     paths = []
     for index, (action, time, signature, original) in enumerate(zip(('deposit', 'withdrawal'), dates, transactions, origin_rows, strict=True)):
         raw = store.add_raw_object(batch.batch_id, RawObjectCreate(row_number=index + 1, payload_json=json.dumps({
-            'wallet_address': wallet, 'signature': signature,
+            'wallet_address': wallet, 'signature': signature, 'timestamp_utc': time.isoformat(),
+            'event_type': 'swap_out_aggregated' if action == 'deposit' else 'transfer',
+            'asset': 'IOT', 'quantity': str(-quantity if action == 'deposit' else quantity),
         })))
         [event] = store.add_canonical_events([CanonicalEventCreate(source='solana_rpc', event_time=time, event_type='transfer',
             asset='IOT', quantity=(-quantity if action == 'deposit' else quantity), account=wallet, tx_id=signature,
-            raw_object_id=raw.raw_object_id)])
+            raw_object_id=raw.raw_object_id, source_ref=signature)])
         events.append(event)
         result = {'slot': 2_000 + index, 'blockTime': int(time.timestamp()),
                   'transaction': {'signatures': [signature], 'message': {'accountKeys': [
@@ -161,3 +165,60 @@ def test_helium_proof_refuses_an_original_supplied_via_symlink(position_evidence
     assert not helium_fifo_input_state()[1]
     with pytest.raises(HeliumFifoEvidenceError):
         load_helium_fifo_positions(store, events)
+
+
+@pytest.mark.parametrize("with_proven_mirror", [True, False])
+def test_full_rebuild_keeps_sealed_principal_and_only_a_proven_swap_mirror(
+    position_evidence, with_proven_mirror,
+):
+    store, (deposit, withdrawal), manifest, originals = position_evidence
+    before_binding = helium_fifo_input_state()
+    before_evidence = [path.read_bytes() for path in (manifest, *originals)]
+    [batch] = store.list_import_batches()
+    receipt_raw = store.add_raw_object(batch.batch_id, RawObjectCreate(
+        row_number=3, payload_json=json.dumps({
+            "wallet_address": deposit.account, "signature": deposit.tx_id,
+            "timestamp_utc": deposit.event_time.isoformat(), "event_type": "swap_in_aggregated",
+            "asset": "SYNTHETIC_POSITION_RECEIPT", "quantity": "1", "fee_asset": "SOL", "fee_quantity": "0",
+        }),
+    ))
+    receipt = store.add_canonical_event(CanonicalEventCreate(
+        source="solana_rpc", event_type="unknown", event_time=deposit.event_time,
+        asset="SYNTHETIC_POSITION_RECEIPT", quantity=Decimal(0),
+        account=deposit.account, tx_id=deposit.tx_id, source_ref=deposit.tx_id,
+        raw_object_id=receipt_raw.raw_object_id, fee_asset="SOL",
+    ))
+    other_raw = store.add_raw_object(batch.batch_id, RawObjectCreate(
+        row_number=4, payload_json=json.dumps({
+            "wallet_address": deposit.account, "signature": deposit.tx_id,
+            "timestamp_utc": deposit.event_time.isoformat(), "event_type": "transfer",
+            "asset": "SOL", "quantity": "-0.001", "history_mapper_version": "2",
+        }),
+    ))
+    other = store.add_canonical_event(CanonicalEventCreate(
+        source="solana_rpc", event_type="transfer", event_time=deposit.event_time, asset="SOL",
+        quantity=Decimal("-0.001"), account=deposit.account,
+        tx_id=deposit.tx_id, source_ref=deposit.tx_id, raw_object_id=other_raw.raw_object_id,
+        confidence=Decimal("0.90"),
+    ))
+    if not with_proven_mirror:
+        with store.connect() as con:
+            con.execute("delete from canonical_events where event_id=?", [receipt.event_id])
+    before = store.list_canonical_events()
+    client = TestClient(create_app(store))
+    if with_proven_mirror:
+        for _ in range(2):
+            assert client.post("/api/v1/pipeline/rebuild").status_code == 200
+            actual = {event.event_id: event for event in store.list_canonical_events()}
+            assert set(actual) == {event.event_id for event in (deposit, withdrawal, receipt, other)}
+            assert actual[deposit.event_id].event_type == actual[withdrawal.event_id].event_type == "transfer"
+            assert -actual[deposit.event_id].quantity == actual[withdrawal.event_id].quantity == Decimal("2.500001")
+            assert actual[receipt.event_id].event_type == "unknown" and actual[receipt.event_id].quantity == 0
+            assert actual[receipt.event_id].fee_asset == "SOL" and actual[receipt.event_id].fee_quantity is None
+            assert load_helium_fifo_positions(store, actual.values(), expected_binding=before_binding[0])
+    else:
+        with pytest.raises(HeliumFifoEvidenceError, match="helium_fifo_evidence_invalid"):
+            client.post("/api/v1/pipeline/rebuild")
+        assert store.list_canonical_events() == before
+    assert helium_fifo_input_state() == before_binding
+    assert [path.read_bytes() for path in (manifest, *originals)] == before_evidence

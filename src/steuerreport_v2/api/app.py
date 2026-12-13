@@ -231,6 +231,7 @@ from steuerreport_v2.contracts.jupiter import (
     JupiterTokenSearchResult,
 )
 from steuerreport_v2.contracts.ledger import BalanceLedgerEntry, BalancePosition
+from steuerreport_v2.contracts.passive_staking import PassiveStakingDecision, PassiveStakingReview
 from steuerreport_v2.contracts.parity import (
     HntFifoProvenanceReport,
     HntWalletBridgeReport,
@@ -586,6 +587,12 @@ from steuerreport_v2.domain.pionex_reconciliation import (
     PionexHntReconciliationService,
 )
 from steuerreport_v2.domain.product_readiness import ProductReadinessService
+from steuerreport_v2.domain.passive_staking import (
+    PASSIVE_STAKING_CLASSIFICATION,
+    PASSIVE_STAKING_DECISION_TYPE,
+    PassiveStakingReviewError,
+    PassiveStakingReviewService,
+)
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.reports import ReportCenterService
@@ -605,7 +612,7 @@ from steuerreport_v2.domain.service_swap_tax_mapping import (
 )
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.contracts.tax_valuation import TaxValuationEvidence
-from steuerreport_v2.domain.tax_valuation import read_tax_valuation
+from steuerreport_v2.domain.tax_valuation import read_tax_valuation, read_tax_year_valuations
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.tax_time import (
     PRIVATE_HOLDING_POLICY_VERSION,
@@ -4032,6 +4039,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             code = "price_admission_dedicated_workflow_required"
             return JSONResponse(status_code=409, content={"detail": code, "status": "error", "data": None,
                 "errors": [{"code": code, "message": code}]})
+        if payload.decision_type == PASSIVE_STAKING_DECISION_TYPE:
+            code = "passive_staking_dedicated_workflow_required"
+            return JSONResponse(status_code=409, content={"detail": code, "status": "error", "data": None,
+                "errors": [{"code": code, "message": code}]})
         decision = db.add_review_decision(payload)
         clear_response_cache()
         return ApiResponse(data=decision)
@@ -6708,6 +6719,29 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             )
         )
 
+    @app.get("/api/v1/tax/passive-staking/{event_id}")
+    def preview_private_passive_staking(event_id: str) -> ApiResponse[PassiveStakingReview]:
+        try:
+            return ApiResponse(data=PassiveStakingReviewService(db).preview(event_id))
+        except PassiveStakingReviewError as exc:
+            return passive_staking_error(exc)
+
+    @app.post("/api/v1/tax/passive-staking/{event_id}")
+    def record_private_passive_staking(
+        event_id: str, payload: PassiveStakingDecision,
+    ) -> ApiResponse[PassiveStakingReview]:
+        try:
+            decision = PassiveStakingReviewService(db).record(event_id, payload)
+        except PassiveStakingReviewError as exc:
+            return passive_staking_error(exc)
+        clear_response_cache()
+        return ApiResponse(data=decision)
+
+    def passive_staking_error(exc: PassiveStakingReviewError) -> JSONResponse:
+        code = str(exc)
+        return JSONResponse(status_code=409, content={"detail": code, "status": "error",
+            "data": None, "errors": [{"code": code, "message": code}]})
+
     @app.get("/api/v1/tax-years/{year}/income-guide")
     def tax_year_income_guide(year: int) -> ApiResponse[TaxIncomeReport]:
         return ApiResponse(
@@ -7688,6 +7722,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                         "Steuerliche_Behandlung": (
                             "eintragen_reward_mining"
                             if row.classification == "reward_income_candidate"
+                            else "bestaetigter_bruttozufluss_paragraf_22_nummer_3"
+                            if row.classification == PASSIVE_STAKING_CLASSIFICATION
                             else "review_only_nicht_automatisch_eintragen"
                         ),
                         "Fehlende_Bewertungen": row.missing_value_count,
@@ -8876,6 +8912,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             db.path,
             Path(__file__),
             project_root / "src/steuerreport_v2/contracts/tax_methodology.py",
+            project_root / "src/steuerreport_v2/contracts/tax_valuation.py",
             project_root / "src/steuerreport_v2/domain/bmf_compliance.py",
             project_root / "src/steuerreport_v2/domain/source_registry.py",
             project_root / "src/steuerreport_v2/domain/cross_cex_evidence.py",
@@ -8885,6 +8922,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             project_root / "src/steuerreport_v2/domain/pionex_reconciliation.py",
             project_root / "src/steuerreport_v2/domain/tax_methodology.py",
             project_root / "src/steuerreport_v2/domain/tax_years.py",
+            project_root / "src/steuerreport_v2/domain/tax_valuation.py",
+            project_root / "src/steuerreport_v2/contracts/passive_staking.py",
+            project_root / "src/steuerreport_v2/domain/passive_staking.py",
+            project_root / "src/steuerreport_v2/domain/bmf_transfer_provenance.py",
             project_root / "src/steuerreport_v2/domain/tax_wallet_fifo.py",
             project_root / "src/steuerreport_v2/domain/tax_time.py",
             project_root / "src/steuerreport_v2/domain/valuation.py",
@@ -8922,7 +8963,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             / f"var/solana_service_swap_evidence/latest_{year}_service_swap_evidence.json",
         ]
         cache_fingerprint = {
-            "schema": "tax_year_evidence_package_v3",
+            "schema": "tax_year_evidence_package_v4",
             "app_version": __version__,
             "year": year,
             "input_binding_sha256": input_binding,
@@ -9417,6 +9458,11 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 f"/api/v1/tax-years/{year}/evidence",
             ),
             (
+                f"04_Preise_Paritaet/tax-year-{year}-applied-valuations.json",
+                read_tax_year_valuations(db, year, calculation_run_id).model_dump_json(exclude_none=True).encode("utf-8"),
+                "/api/v1/activity/events/{event_id}/tax-valuation-evidence",
+            ),
+            (
                 f"04_Preise_Paritaet/tax-year-{year}-stablecoin-fx-tax-impact.json",
                 json.dumps(
                     stablecoin_fx_tax_impact.model_dump(mode="json"),
@@ -9444,6 +9490,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                         "decisions": [
                             decision.model_dump(mode="json")
                             for decision in filing_summary.review_decisions
+                        ],
+                        "confirmed_private_passive_staking": [
+                            item.model_dump(mode="json")
+                            for item in tax_year_service.passive_staking_evidence(year)
                         ],
                         "source_endpoint": "/api/v1/export/review-decisions.csv",
                         "methodology": (
@@ -9888,6 +9938,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                     f"{warning_section}"
                     "Governance-Nachweise:\n"
                     "00_Manifest: BMF-Matrix, Zeitpraezisions-Audit und Quellenregistry\n"
+                    "04_Preise_Paritaet: verwendete Kurse und Gebührenzuordnungen pro Buchung\n"
                     "06_Solana_FIFO_Belege: neuester versionierter Wallet-FIFO-Run\n"
                     "07_Stichtag_Bewertung: neuestes Stichtags-/Bewertungsgate\n"
                 ),

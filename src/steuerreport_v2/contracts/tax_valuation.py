@@ -52,3 +52,24 @@ class TaxValuationEvidence(BaseModel):
     swap_valuation_method: str | None = None
     recorded_at: datetime | None = None
     entries: list[TaxValuationEntry]
+
+
+class TaxYearValuationEvent(BaseModel):
+    event_id: str
+    event_type: str
+    event_at: datetime
+    raw_object_id: str | None = None
+    scope: Literal["reporting_year", "fifo_link"]
+    status: Literal["recorded", "not_recorded", "inconsistent_run", "invalid"]
+    entries: list[TaxValuationEntry] = Field(default_factory=list)
+
+
+class TaxYearValuationEvidence(BaseModel):
+    schema_version: Literal["tax-year-applied-valuations-v1"] = "tax-year-applied-valuations-v1"
+    year: int
+    reporting_timezone: str
+    run_id: str | None = None
+    recorded_at: datetime | None = None
+    fifo_method: str | None = None
+    swap_valuation_method: str | None = None
+    events: list[TaxYearValuationEvent]

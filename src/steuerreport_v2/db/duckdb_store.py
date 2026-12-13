@@ -2079,16 +2079,18 @@ class DuckDbStore:
             ensure_ascii=True,
         )
 
-    def list_canonical_events(self, batch_id: str | None = None) -> list[CanonicalEvent]:
-        where_clause = ""
-        params: list[str] = []
+    def list_canonical_events(
+        self, batch_id: str | None = None, *, event_ids: list[str] | None = None,
+    ) -> list[CanonicalEvent]:
+        filters = []
+        params = []
         if batch_id is not None:
-            where_clause = """
-            where e.raw_object_id in (
-                select raw_object_id from raw_objects where batch_id = ?
-            )
-            """
+            filters.append("e.raw_object_id in (select raw_object_id from raw_objects where batch_id = ?)")
             params.append(batch_id)
+        if event_ids is not None:
+            filters.append("e.event_id in (select unnest(?))")
+            params.append(event_ids)
+        where_clause = "where " + " and ".join(filters) if filters else ""
         with self.connect() as con:
             rows = con.execute(
                 f"""

@@ -15,7 +15,7 @@ import stat
 from types import EllipsisType
 from typing import Any
 
-from steuerreport_v2.contracts.events import CanonicalEvent
+from steuerreport_v2.contracts.events import CanonicalEvent, CanonicalEventCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.private_settings import private_config_path, private_state_root, private_value
 
@@ -315,12 +315,88 @@ def load_helium_fifo_positions(
     """Load complete, source-bound deposit and closed-withdrawal pairs."""
     state = _read_inputs()
     _require(state.complete and (expected_binding is Ellipsis or expected_binding == state.binding))
+    return _validated_positions(store, events, state)
+
+
+def helium_fifo_replay_anchors(store: DuckDbStore, batch_id: str) -> dict[str, CanonicalEvent]:
+    state = _read_inputs()
+    _require(state.complete)
+    if not state.positions:
+        return {}
+    wanted = [identity for row in state.positions for identity in (row.deposit_event_id, row.withdrawal_event_id)]
+    local = store.list_canonical_events(batch_id, event_ids=wanted)
+    if not local:
+        return {}
+    _validated_positions(store, store.list_canonical_events(event_ids=wanted), state)
+    anchors = {event.raw_object_id: event for event in local if event.raw_object_id is not None}
+    _require(len(anchors) == len(local))
+    return anchors
+
+
+def _validated_positions(
+    store: DuckDbStore, events: Iterable[CanonicalEvent], state: _Originals,
+) -> tuple[HeliumFifoPosition, ...]:
     if not state.positions:
         return ()
     try:
         return _verify_positions(store, events, state)
     except (KeyError, IndexError, TypeError, AttributeError, ValueError, RecursionError, OverflowError):
         raise HeliumFifoEvidenceError("helium_fifo_evidence_invalid") from None
+
+
+def _replay_identity(event: CanonicalEventCreate) -> tuple:
+    return (event.raw_object_id, event.source, event.source_ref, _epoch(event.event_time), event.tx_id,
+            event.wallet, event.account, event.fee_asset, event.fee_quantity or Decimal(0))
+
+
+def solana_helium_replay_plan(
+    previous: list[CanonicalEvent],
+    anchors: dict[str, CanonicalEvent],
+    raw_events: dict[str | None, CanonicalEventCreate],
+    normalized: list[CanonicalEventCreate],
+) -> dict[int, CanonicalEvent]:
+    """Keep strictly verified principal and its already neutralized swap mirror."""
+    previous_by_identity: dict[tuple, list[CanonicalEvent]] = {}
+    for event in previous:
+        previous_by_identity.setdefault(_replay_identity(event), []).append(event)
+    same_raw: dict[str | None, list[tuple[int, CanonicalEventCreate]]] = {}
+    for index, event in enumerate(normalized):
+        same_raw.setdefault(event.raw_object_id, []).append((index, event))
+    retained: dict[int, CanonicalEvent] = {}
+    for raw_id, anchor in anchors.items():
+        original = raw_events.get(raw_id)
+        if original is None:
+            raise HeliumFifoEvidenceError("helium_fifo_evidence_invalid")
+        _require(original.asset == anchor.asset and original.quantity == anchor.quantity)
+        _require(_replay_identity(original)[:7] == _replay_identity(anchor)[:7])
+        selected = [(index, row) for index, row in same_raw.get(raw_id, [])
+                    if row.asset == anchor.asset and _replay_identity(row) == _replay_identity(anchor)]
+        _require(len(selected) == 1)
+        (index, row), = selected
+        _require(index not in retained)
+        retained[index] = anchor
+        if row.event_type == "transfer" and row.quantity == anchor.quantity:
+            _require((row.quote_asset, row.quote_quantity) == (anchor.quote_asset, anchor.quote_quantity))
+            continue
+        # An inferred swap in the same wallet can mirror the proved outgoing
+        # deposit. It may keep its archived evidence-only row only if both
+        # its raw-backed identity and exact principal agree.
+        _require(anchor.quantity < 0 and row.event_type == "unknown" and row.quantity == 0)
+        mirrors = [(mirror_index, candidate) for mirror_index, candidate in enumerate(normalized)
+                   if candidate.raw_object_id != raw_id and candidate.source == anchor.source
+                   and candidate.tx_id == anchor.tx_id and candidate.account == anchor.account
+                   and candidate.event_type == "trade" and candidate.asset == anchor.asset
+                   and candidate.quantity == anchor.quantity and candidate.quote_asset is None
+                   and candidate.quote_quantity is None]
+        _require(len(mirrors) == 1)
+        (mirror_index, mirror), = mirrors
+        before = previous_by_identity.get(_replay_identity(mirror), [])
+        _require(len(before) == 1 and mirror_index not in retained)
+        mirror_original, = before
+        _require(mirror_original.event_type == "unknown" and mirror_original.quantity == 0
+                 and mirror_original.quote_asset is None and mirror_original.quote_quantity is None)
+        retained[mirror_index] = mirror_original
+    return retained
 
 
 def _verify_positions(store: DuckDbStore, events: Iterable[CanonicalEvent], state: _Originals) -> tuple[HeliumFifoPosition, ...]:

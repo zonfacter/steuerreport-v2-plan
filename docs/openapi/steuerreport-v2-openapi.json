@@ -6861,6 +6861,50 @@
         "title": "ApiResponse[ParserPreflightReport]",
         "type": "object"
       },
+      "ApiResponse_PassiveStakingReview_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PassiveStakingReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[PassiveStakingReview]",
+        "type": "object"
+      },
       "ApiResponse_PionexHntReconciliationReport_": {
         "properties": {
           "data": {
@@ -43741,6 +43785,115 @@
         "title": "ParserPreflightReport",
         "type": "object"
       },
+      "PassiveStakingDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "confirm",
+              "revoke"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "input_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Input Sha256",
+            "type": "string"
+          },
+          "rationale": {
+            "maxLength": 1000,
+            "minLength": 12,
+            "title": "Rationale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input_sha256",
+          "action",
+          "rationale"
+        ],
+        "title": "PassiveStakingDecision",
+        "type": "object"
+      },
+      "PassiveStakingReview": {
+        "properties": {
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "event_time_utc": {
+            "format": "date-time",
+            "title": "Event Time Utc",
+            "type": "string"
+          },
+          "gross_eur": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Gross Eur",
+            "type": "string"
+          },
+          "input_sha256": {
+            "title": "Input Sha256",
+            "type": "string"
+          },
+          "quantity": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "raw_object_id": {
+            "title": "Raw Object Id",
+            "type": "string"
+          },
+          "raw_sha256": {
+            "title": "Raw Sha256",
+            "type": "string"
+          },
+          "state": {
+            "default": "unreviewed",
+            "enum": [
+              "unreviewed",
+              "confirmed",
+              "revoked",
+              "stale"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "event_time_utc",
+          "year",
+          "asset",
+          "quantity",
+          "gross_eur",
+          "raw_object_id",
+          "raw_sha256",
+          "input_sha256"
+        ],
+        "title": "PassiveStakingReview",
+        "type": "object"
+      },
       "PdfExportRequest": {
         "properties": {
           "estimated_pages": {
@@ -64868,6 +65021,17 @@
             "title": "Classification Counts",
             "type": "object"
           },
+          "confirmed_passive_staking_events_count": {
+            "default": 0,
+            "title": "Confirmed Passive Staking Events Count",
+            "type": "integer"
+          },
+          "confirmed_passive_staking_gross_eur": {
+            "default": "0",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Confirmed Passive Staking Gross Eur",
+            "type": "string"
+          },
           "declaration_income_eur": {
             "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -70019,6 +70183,17 @@
             "title": "Asset Breakdown",
             "type": "array"
           },
+          "confirmed_passive_staking_events_count": {
+            "default": 0,
+            "title": "Confirmed Passive Staking Events Count",
+            "type": "integer"
+          },
+          "confirmed_passive_staking_gross_eur": {
+            "default": "0",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Confirmed Passive Staking Gross Eur",
+            "type": "string"
+          },
           "derivative_lines_count": {
             "default": 0,
             "title": "Derivative Lines Count",
@@ -70751,6 +70926,12 @@
           },
           "checklist_ascii": {
             "title": "Checklist Ascii",
+            "type": "string"
+          },
+          "confirmed_passive_staking_gross_eur": {
+            "default": "0",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Confirmed Passive Staking Gross Eur",
             "type": "string"
           },
           "derivative_pnl_eur": {
@@ -73476,6 +73657,17 @@
             "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Acquisition Cost Eur",
+            "type": "string"
+          },
+          "confirmed_passive_staking_events_count": {
+            "default": 0,
+            "title": "Confirmed Passive Staking Events Count",
+            "type": "integer"
+          },
+          "confirmed_passive_staking_gross_eur": {
+            "default": "0",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Confirmed Passive Staking Gross Eur",
             "type": "string"
           },
           "derivative_lines_count": {
@@ -88349,7 +88541,7 @@
     "description": "Versionierte V2-API fuer das Web-Cockpit und kuenftige Android-/iOS-Clients. Decimal-Werte werden verlustfrei als JSON-Strings transportiert. Die API ist ohne vorgeschaltete Authentifizierung ausschliesslich fuer ein vertrauenswuerdiges LAN bestimmt und darf nicht direkt im Internet exponiert werden.",
     "summary": "Nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und Beleg-API",
     "title": "Steuerreport V2 API",
-    "version": "0.2.0rc48"
+    "version": "0.2.0rc49"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -109244,6 +109436,106 @@
           "Tax"
         ],
         "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/tax/passive-staking/{event_id}": {
+      "get": {
+        "description": "Preview private passive staking. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "preview_private_passive_staking_api_v1_tax_passive_staking__event_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "title": "Event Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PassiveStakingReview_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Private Passive Staking",
+        "tags": [
+          "Tax"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      },
+      "post": {
+        "description": "Record private passive staking. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "record_private_passive_staking_api_v1_tax_passive_staking__event_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "title": "Event Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassiveStakingDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PassiveStakingReview_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Private Passive Staking",
+        "tags": [
+          "Tax"
+        ],
+        "x-data-effect": "write",
         "x-long-running": false,
         "x-mobile-surface": "expert-or-internal"
       }

@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from ux_workspace_fixtures import SOURCE, WorkspaceFixture
 from check_review_panel_browser_v2 import check_review_panel
+from check_passive_staking_browser_v2 import check_passive_staking
 
 
 def check_workspace(browser, base_url: str, output: Path):
@@ -331,4 +332,5 @@ def check_workspace(browser, base_url: str, output: Path):
     context.unroute_all(behavior="ignoreErrors")
     context.close()
     result["review_panel"] = check_review_panel(browser, base_url, output)
+    result["passive_staking"] = check_passive_staking(browser, base_url, output)
     return result

@@ -6,6 +6,7 @@ import { navigateView, useViewState } from "./view-state";
 import { readApi, timestamp, useDebounced, useResource } from "./resource";
 import { Badge, DetailPanel, Empty, ExactQuantity, label, ListTools, Pager, ResourceNotice, TabPanel, Tabs } from "./Ui";
 import { openManualCorrectionContext, ReviewReturn } from "./ReviewContext";
+import { PassiveStakingReviewPanel } from "./PassiveStakingReviewPanel";
 import { TransactionValuation } from "./TransactionValuation";
 import type { ActivityDetail, ActivityPage, SourceList } from "./types";
 
@@ -107,6 +108,8 @@ function EventPanel({ id, tab, year, task, source, account, onTab, onClose }: { 
     {active === "ledger" && <><p>{detail.ledger_count} berechnete Bewegungen zu diesem Ereignis. Anzeige maximal {detail.details_limit} Zeilen; die vollständige paginierte Ledger-Ansicht bleibt separat erreichbar.</p><RecordTable rows={detail.ledger} columns={["asset", "delta_quantity", "balance_quantity", "account"]} /></>}
     {active === "tax" && <>
       <TransactionValuation eventId={id} />
+      {detail.event.event_type === "staking" && <PassiveStakingReviewPanel key={id}
+        detail={detail} detailReady={resource.status === "ready"} reloadDetail={resource.reload} />}
       <p>{detail.tax_lines_count} vorhandene Steuerzeilen.</p>
       <RecordTable rows={detail.tax_lines} columns={["asset", "quantity", "acquisition_cost_eur", "disposal_proceeds_eur", "gain_loss_eur", "holding_days", "lot_id"]} />
     </>}

@@ -2544,6 +2544,8 @@ type Snapshot = {
     generic_income_eur: string;
     declaration_income_eur: string;
     review_only_income_eur: string;
+    confirmed_passive_staking_gross_eur?: string;
+    confirmed_passive_staking_events_count?: number;
     taxable_reward_events_count: number;
     review_only_events_count: number;
     events_count: number;
@@ -14979,12 +14981,12 @@ function TaxPanel({
   const declarationIncomeAssets = incomeAssets.filter(
     (row) => String(row.classification ?? "") === "reward_income_candidate"
   );
-  const reviewOnlyIncomeAssets = incomeAssets.filter(
-    (row) => String(row.classification ?? "") !== "reward_income_candidate"
-  );
-  const reviewOnlyIncomeEvents = (taxIncomeGuide?.events ?? []).filter(
-    (row) => String(row.classification ?? "") !== "reward_income_candidate"
-  );
+  const confirmedPassiveStaking = "confirmed_private_passive_staking";
+  const confirmedPassiveStakingAssets = incomeAssets.filter((row) => row.classification === confirmedPassiveStaking);
+  const isReviewOnlyIncome = (row: Record<string, unknown>) =>
+    row.classification !== "reward_income_candidate" && row.classification !== confirmedPassiveStaking;
+  const reviewOnlyIncomeAssets = incomeAssets.filter(isReviewOnlyIncome);
+  const reviewOnlyIncomeEvents = (taxIncomeGuide?.events ?? []).filter(isReviewOnlyIncome);
   const activeRewardTradingTotals = activeRewardTradingRows.reduce(
     (totals: { reward: number; taxableTrade: number; taxFreeTrade: number }, row) => ({
       reward: totals.reward + Number(row.reward_income_eur ?? 0),
@@ -18097,6 +18099,12 @@ function TaxPanel({
             footer="Diese Summe fliesst als einzutragende Rewards/Mining/Staking in die Eingabehilfe. Aktuell eng auf HNT/IOT/MOBILE Reward-/Mining-Events begrenzt."
             compact
           />
+          {confirmedPassiveStakingAssets.length > 0 && <TablePanel
+            title={`Bestätigtes passives Staking · ${formatCurrency(taxIncomeGuide?.confirmed_passive_staking_gross_eur)} EUR brutto`}
+            rows={confirmedPassiveStakingAssets}
+            footer="Die Jahresprüfung nach § 22 Nr. 3 EStG berücksichtigt auch weitere Leistungen, Werbungskosten und die gemeinsame Freigrenze."
+            compact
+          />}
           <TablePanel
             title="Nur pruefen, nicht automatisch eintragen"
             rows={reviewOnlyIncomeAssets.slice(0, 30)}

@@ -4,14 +4,17 @@ from decimal import Decimal, DecimalException, localcontext
 import json
 from urllib.parse import unquote
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from steuerreport_v2.contracts.prices import PricePoint
-from steuerreport_v2.contracts.tax_valuation import TaxPriceOrigin, TaxValuationEntry, TaxValuationEvidence
+from steuerreport_v2.contracts.tax_valuation import (
+    TaxPriceOrigin, TaxValuationEntry, TaxValuationEvidence, TaxYearValuationEvent, TaxYearValuationEvidence,
+)
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.historical_fx import FX_POLICY_ID
 from steuerreport_v2.domain.price_evidence import price_point_fingerprint
 from steuerreport_v2.domain.price_policy import as_utc
+from steuerreport_v2.domain.tax_time import REPORTING_TIMEZONE_NAME, reporting_year_utc_bounds
 
 
 _ENTRIES = TypeAdapter(list[TaxValuationEntry])
@@ -124,4 +127,73 @@ def read_tax_valuation(store: DuckDbStore, event_id: str) -> TaxValuationEvidenc
         run_id=run_id, fifo_method=method, swap_valuation_method=swap_method,
         recorded_at=as_utc(created_at) if data is not None else None,
         entries=_ENTRIES.validate_json(data) if data is not None else [],
+    )
+
+
+def read_tax_year_valuations(
+    store: DuckDbStore, year: int, run_id: str | None,
+) -> TaxYearValuationEvidence:
+    """Export the applied records from one run, plus explicit gaps."""
+    starts_at, ends_at = (value.replace(tzinfo=None) for value in reporting_year_utc_bounds(year))
+    with store.connect() as con:
+        run = con.execute(
+            """select created_at, fifo_method, swap_valuation_method
+               from tax_run_summaries where run_id = ?""",
+            [run_id],
+        ).fetchone()
+        run_at, fifo_method, swap_method = run or (None, None, None)
+        rows = con.execute(
+            """
+            with selected_lines as (
+                select source_event_id, lot_id
+                from tax_lines
+                where created_at = $run_at and disposed_at >= $starts_at and disposed_at < $ends_at
+            ), fifo_events as (
+                select source_event_id from selected_lines
+                union
+                select lot.source_event_id
+                from selected_lines line join tax_lots lot on lot.lot_id = line.lot_id
+                union
+                select origin.source_event_id
+                from selected_lines line join tax_lots lot on lot.lot_id = line.lot_id
+                join tax_lots origin on origin.lot_id = lot.origin_lot_id
+            )
+            select event.event_id, event.event_type, event.event_time, event.raw_object_id,
+                   event.event_time >= $starts_at and event.event_time < $ends_at as in_year,
+                   valuation.recorded_at, valuation.entries_json
+            from canonical_events event
+            left join tax_event_valuation_evidence valuation
+              on valuation.event_id = event.event_id and valuation.run_id = $run_id
+            where (in_year and (
+                event.event_type in ('trade', 'fee') or coalesce(event.fee_quantity, 0) <> 0
+                or valuation.event_id is not null
+            )) or event.event_id in (select source_event_id from fifo_events)
+            order by event.event_time, event.event_id
+            """,
+            {"run_at": run_at, "run_id": run_id, "starts_at": starts_at, "ends_at": ends_at},
+        ).fetchall()
+    events = []
+    for event_id, event_type, event_at, raw_object_id, in_year, recorded_at, payload in rows:
+        event = TaxYearValuationEvent(
+            event_id=event_id, event_type=event_type, event_at=as_utc(event_at), raw_object_id=raw_object_id,
+            scope="reporting_year" if in_year else "fifo_link", status="not_recorded",
+        )
+        if payload is not None:
+            if run_at is None or recorded_at != run_at:
+                event.status = "inconsistent_run"
+            else:
+                try:
+                    entries = _ENTRIES.validate_json(payload)
+                except ValidationError:
+                    entries = []
+                if entries and all(event_id in (entry.source_event_id, entry.linked_event_id) for entry in entries):
+                    event.status = "recorded"
+                    event.entries = entries
+                else:
+                    event.status = "invalid"
+        events.append(event)
+    return TaxYearValuationEvidence(
+        year=year, reporting_timezone=REPORTING_TIMEZONE_NAME, run_id=run_id if run else None,
+        recorded_at=as_utc(run_at) if run_at is not None else None, fifo_method=fifo_method,
+        swap_valuation_method=swap_method, events=events,
     )
