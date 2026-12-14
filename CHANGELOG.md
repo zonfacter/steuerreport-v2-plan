@@ -15,6 +15,8 @@
 - Im Importassistenten bleiben die Bitget-Zeitzone, der Produktbereich und
   das Handelspaar je Datei erhalten. Eine Änderung erfordert eine neue
   Vorschau. Ein Wechsel der Quelle entfernt die alten Einstellungen.
+  Sind alle Dateien schon vorhanden, zeigt der Assistent das Ergebnis
+  direkt an und fordert keine weitere Prüfung an.
 - Der kontogebundene Spot-Import gleicht das Finanzbuch mit den
   Ausführungen ab. Bei übereinstimmenden Mengen und Gebühren bleibt
   jede Ausführung mit ihrem Preis erhalten. Die Reihenfolge der beiden

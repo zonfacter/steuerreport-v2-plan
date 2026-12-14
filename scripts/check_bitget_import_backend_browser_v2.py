@@ -121,6 +121,8 @@ def _exercise(page, connection, store, calls):
     upload.set_input_files(files[::-1])
     verify()
     expect(panel.get_by_text("Bereits vorhanden", exact=True)).to_have_count(2)
+    expect(panel.get_by_text("Keine neuen Buchungen.", exact=False)).to_be_visible(timeout=5000)
+    expect(panel.locator('li[aria-current="step"]')).to_contain_text("Ergebnis")
     expect(approval).to_be_disabled()
     assert calls.count("execute") == 2 and calls.count("preview") == 6
     assert {e.event_id for e in events} == {e.event_id for e in store.list_canonical_events()}
