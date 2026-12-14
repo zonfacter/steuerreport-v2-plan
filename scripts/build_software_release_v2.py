@@ -56,6 +56,8 @@ DOCUMENTS = {
     "docs/market-prices-native-docker.md",
     "docs/MARKTPREISE_TAGESABRUF.md",
     "docs/audit/LEGACY_NACHWEISE_2026-12-14.md",
+    "docs/audit/python-minimum-lock-issue47.md",
+    "docs/audit/2026-10-28/feature-parity.md",
     "docs/audit/ISSUE19_WORKFLOW_NACHINVENTUR_2026-11-15.md",
     "docs/ISSUE_44_FX_BACKFILL_GRENZEN.md",
     "docs/RELEASE_0.2.0rc51.md",

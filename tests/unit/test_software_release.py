@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import re
 import zipfile
 
 
@@ -91,6 +92,20 @@ def test_release_zip_is_reproducible_and_preserves_bytes(tmp_path):
     with zipfile.ZipFile(first) as archive:
         assert archive.testzip() is None
         assert archive.read("src/source.py") == source.read_bytes()
+
+
+def test_release_contains_local_links_from_entry_points():
+    builder = _builder()
+    for guide in ("README.md", "docs/PRODUKTABNAHME.md", "docs/RELEASE_0.2.0rc52.md",
+                  "docs/audit/LEGACY_NACHWEISE_2026-12-14.md", "docs/MARKTPREISE_TAGESABRUF.md",
+                  "docs/market-prices-native-docker.md", "docs/INBETRIEBNAHME.md"):
+        path = builder.ROOT / guide
+        for href in re.findall(r"\]\(([^ )]+)", path.read_text(encoding="utf-8")):
+            name = href.split("#", 1)[0]
+            if not name or name.startswith(("https:", "http:", "/", "mailto:")):
+                continue
+            target = (path.parent / name).resolve()
+            assert target.is_file() and builder.software_path(target.relative_to(builder.ROOT).as_posix()), (guide, href)
 
 
 def test_release_delivers_versioned_documents_and_nested_frontend_files(tmp_path):
