@@ -34,6 +34,7 @@ def main():
             if key.startswith("STEUERREPORT_"):
                 del os.environ[key]
         os.environ.update(STEUERREPORT_STATE_DIR=str(state), STEUERREPORT_PRIVATE_PROFILE=str(state / "profile.json"),
+                          STEUERREPORT_V1_FX_DB_FILE=str(state / "synthetic-v1.sqlite"),
                           STEUERREPORT_PRIVATE_CONFIG_DIR=str(state / "configs"), STEUERREPORT_V2_DB=str(state / "test.duckdb"))
         (state / "profile.json").write_text("{}\n")
         from fastapi import FastAPI
@@ -590,15 +591,18 @@ def main():
                 page.screenshot(path=str(args.output / f"recent-{width}.png"), full_page=True)
             page.wait_for_load_state("networkidle")
             assert not external and not errors, (external, errors)
+            v1_result = check_v1_originals(context, state, origin, args.output, provider_calls)
+            assert not external and not errors, (external, errors)
             context.close()
             browser.close()
         report = {"passed": True, "actual_price_router": True, "provider_boundary": "httpx.MockTransport", "real_external_requests": 0,
+                  "v1_originals": v1_result,
                   "mock_provider_calls": len(provider_calls), "canonical_events_unchanged": source_snapshot() == automatic_sources,
                   "raw_objects_unchanged": source_snapshot()["raw"] == automatic_sources["raw"],
                   "initial_events": 29, "additional_native_sol_fee_events": fee_count,
                   "automatic_fallback": {"scope": "tax_required", "strategy": "automatic", "section_budget": 2, "total_budget": 10,
                       "sections": 2, "http_requests": 3, "fx_requests": 1, "resolved_provider_id": "coingecko:solana", "auto_applied": False},
-                  "viewports": [390, 768, 1280, 1440], "screenshots": 24,
+                  "viewports": [390, 768, 1280, 1440], "screenshots": 26,
                   "import_original_guard": {"explicit_get_only": True, "exact_original_download": True,
                       "price_and_review_rows_unchanged": True, "time_and_method_not_admitted": True,
                       "four_widths_no_overflow": True},
@@ -614,6 +618,117 @@ def main():
                   "checks": ["loading_not_empty", "all_observed_transfers_and_fee_independent", "planning_and_pagination_read_only", "collection_not_limited_to_visible_page", "three_years", "fixed_eur_coverage", "original_mint_binding", "explicit_external_consent", "preview_isolated", "manual_sections_opt_out", "limited_section_and_cumulative_continue", "two_approvals_required", "complete_year_zip", "reload_status_no_refetch", "atomic_apply", "reload_year_and_saved_preview", "mapping_ui_roundtrip_preserves_original_mint", "year_url_roundtrip", "automatic_tax_required_pending_continue", "primary_missing_nearby_native_sol_fallback", "actual_resolved_provider_visible", "continue_reuses_fx", "no_automatic_apply", "raw_and_canonical_preserved", "auto_fallback_four_widths_no_overflow"], "browser_errors": errors}
         (args.output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report))
+
+
+def check_v1_originals(context, state, origin, output, provider_calls):
+    """Echte Cache-/Kursrouten, ein eigener synthetischer Bestand und zwei lokale Originale."""
+    from contextlib import closing
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+    from playwright.sync_api import expect
+    from steuerreport_v2.api.app import create_app
+    from steuerreport_v2.contracts.events import CanonicalEventCreate
+    from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
+    from steuerreport_v2.db.duckdb_store import DuckDbStore
+
+    cache = state / "synthetic-v1.sqlite"
+    with closing(sqlite3.connect(cache)) as con:
+        con.execute("create table fx_cache (rate_date, base_ccy, quote_ccy, rate, source, source_rate_date)")
+        con.executemany("insert into fx_cache values (?, ?, ?, ?, ?, ?)", [
+            ("2024-01-01", "BTC", "USD", "100", "yahoo_finance_history:BTC-USD", "2024-01-01"),
+            ("2023-12-29", "USD", "EUR", "0.9", "frankfurter_timeseries", "2023-12-29"),
+        ])
+        con.commit()
+    before = cache.read_bytes()
+    store = DuckDbStore(state / "separate-v1" / "finance.duckdb")
+    batch = store.create_import_batch(ImportBatchCreate(source="synthetic"))
+    raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json='{"network": "bitcoin", "asset": "BTC"}'))
+    store.add_canonical_event(CanonicalEventCreate(
+        source="synthetic", source_ref="first", event_type="reward", asset="BTC", quantity="1",
+        event_time=datetime(2024, 1, 1, 12, tzinfo=timezone.utc), raw_object_id=raw.raw_object_id,
+    ))
+    originals = store.list_raw_objects(limit=None)
+    events = store.list_canonical_events()
+    yahoo = {"chart": {"error": None, "result": [{
+        "meta": {"symbol": "BTC-USD", "currency": "USD", "dataGranularity": "1d",
+                 "instrumentType": "CRYPTOCURRENCY", "exchangeTimezoneName": "UTC"},
+        "timestamp": [1704067200], "indicators": {"quote": [{"close": [100]}]},
+    }]}}
+    fx = {"amount": 1, "base": "USD", "rates": {"2023-12-29": {"EUR": 0.9}}}
+    requests, failures = [], []
+    provider_start = len(provider_calls)
+
+    def upload(document):
+        return {"name": "synthetic.json", "mimeType": "application/json", "buffer": json.dumps(document).encode()}
+
+    with TestClient(create_app(store)) as client:
+        page = context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+
+        def dispatch(route):
+            request = route.request
+            uri = urlparse(request.url)
+            if uri.netloc != urlparse(origin).netloc or not uri.path.startswith((
+                    "/api/v1/prices/historical/", "/api/v1/prices/import/v1-fx-cache")):
+                route.fallback()
+                return
+            requests.append((request.method, uri.path))
+            path = uri.path + ("?" + uri.query if uri.query else "")
+            response = client.request(request.method, path, content=request.post_data,
+                                      headers={"Content-Type": "application/json"})
+            route.fulfill(status=response.status_code, body=response.content, content_type="application/json")
+
+        page.route("**/api/v1/prices/**", dispatch)
+        page.goto(origin + "/#portfolio?tab=prices&year=2024&asset=BTC", wait_until="domcontentloaded")
+        region = page.get_by_role("region", name="EUR-Preise ermitteln", exact=True)
+        region.get_by_role("button", name="Preisbedarf planen", exact=True).click()
+        region.get_by_role("button", name="V1-Originale prüfen", exact=True).click()
+        form = region.get_by_role("region", name="V1-Kursbelege prüfen", exact=True)
+        check = form.get_by_role("button", name="Originale mit V1 abgleichen", exact=True)
+        prepare = form.get_by_role("button", name="Isolierte V1-Kursvorschau erstellen", exact=True)
+        expect(check).to_be_disabled()
+        form.get_by_label("Yahoo-Tageskurs in USD").set_input_files(upload(yahoo))
+        expect(check).to_be_disabled()
+        assert not any("v1-fx-cache" in path for _, path in requests)
+        second = form.get_by_label("Frankfurter-Wechselkurs USD/EUR", exact=True)
+        second.set_input_files(upload(fx))
+        check.click()
+        expect(prepare).to_be_enabled()
+        expect(form).to_contain_text("2023-12-29")
+        second.set_input_files(upload({**fx, "rates": {"2023-12-29": {"EUR": 1}}}))
+        expect(prepare).to_have_count(0)
+        check.click()
+        expect(form.get_by_role("alert")).to_contain_text("weichen vom V1-Cache ab")
+        second.set_input_files(upload(fx))
+        check.click()
+        expect(prepare).to_be_enabled()
+        for width in (390, 1280):
+            page.set_viewport_size({"width": width, "height": 1000})
+            form.scroll_into_view_if_needed()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), ("v1", width)
+            page.screenshot(path=str(output / f"v1-originals-{width}.png"))
+        assert not store.list_price_points() and not store.list_review_decisions()
+        prepare.click()
+        expect(region.get_by_text("V1-Originalbelege von Yahoo und Frankfurter.", exact=False)).to_be_visible()
+        expect(region.get_by_text("UTC-Tagesreferenz · Uhrzeit unbelegt", exact=False)).to_be_visible()
+        assert not store.list_price_points() and not store.list_review_decisions()
+        apply = region.get_by_role("button", name="Preise und Neuberechnung übernehmen", exact=True)
+        region.get_by_label("Freigebende Person", exact=True).fill("Synthetische Browserprüfung")
+        region.get_by_role("checkbox", name="Die ausgewiesenen EUR-Preise", exact=False).check()
+        expect(apply).to_be_disabled()
+        region.get_by_role("checkbox", name="Die gezeigte Neuberechnung", exact=False).check()
+        apply.click()
+        expect(region.get_by_role("heading", name="Preisübernahme abgeschlossen")).to_be_visible()
+        page.close()
+    price, = store.list_price_points()
+    assert price.price_eur == 90 and price.asset == "BTC"
+    assert store.list_raw_objects(limit=None) == originals and store.list_canonical_events() == events
+    assert cache.read_bytes() == before and not failures and len(provider_calls) == provider_start
+    assert ("POST", "/api/v1/prices/import/v1-fx-cache") not in requests
+    assert sum(path.endswith("/apply") for _, path in requests) == 1
+    return {"actual_backend": True, "cache_preserved": True, "no_provider": True,
+            "changed_file_invalidates_match": True, "two_approvals": True, "viewports": [390, 1280]}
 
 
 if __name__ == "__main__":

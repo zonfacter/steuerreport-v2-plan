@@ -1294,6 +1294,22 @@ und TxIDs werden uebersprungen.
 
 `GET /api/v1/portfolio/snapshot`
 
+Die additive Eigenschaft `positions[].balance_source` benennt das Ledger (`ledger`)
+oder den konkret verwendeten gespeicherten Live-Anker. Bei älteren Antworten
+kann sie fehlen. `unpriced_live_assets` enthält je Quellenkennung eine Liste
+zusätzlicher Symbole ohne Ledger-Position und ohne Preiszeile. Die Anwendung
+weist sie separat aus, ohne sie als Eigentum zu buchen oder zu bewerten.
+
+`GET /api/v1/portfolio/value-history`
+
+`from_date` und `to_date` beziehen sich auf UTC. Auch bei expliziter Angabe des
+heutigen oder eines späteren Enddatums reicht der Verlauf höchstens bis zum
+Abfragezeitpunkt. `points[].valued_positions_count` zählt die bewerteten,
+in der Summe berücksichtigten Positionen. Bei `0` fehlt ein bewertbarer Bestand.
+Ältere Antworten können das Feld auslassen. Fehlende Tageskurse bleiben im
+Punkt als `missing_price_assets` sichtbar. Marktbeobachtungen werden getrennt
+gespeichert und fließen hier nicht ein.
+
 Berechnet Portfolio aus Balance-Ledger und Price-Ledger.
 Gekuerzte Account-Labels mit `...` werden nur dann mit einer vollen Wallet
 zusammengefuehrt, wenn Prefix und Suffix eindeutig genau eine volle Adresse
@@ -1670,6 +1686,11 @@ Kandidatenvorschau, Asset, UTC-Kurstag und die beiden Base64-kodierten Originale
 Zeitreihe in USD/EUR). Fuer Cachezeilen des V1-Einzeltagsabrufs (`frankfurter`)
 ist auch das urspruengliche Einzeltagsformat zulaessig. Dessen `date` belegt
 den FX-Quelltag und kann an Feiertagen vor dem angefragten Tag liegen.
+Bei Zeitreihen muessen vorhandene Anfangs- und Enddaten gemeinsam vorliegen
+und alle gemeldeten Kurstage einschliessen. Tagesangaben sind ISO-Kalendertage
+in der Form YYYY-MM-DD. Ein widersprechender Yahoo-Instrumenttyp, falscher
+Ticker, unvollstaendiger UTC-Tag oder nicht eindeutige Schlusskurse verhindern
+den Abgleich.
 Die Antwort weist Original-SHA-256, Asset-Tag und FX-Quelltag getrennt aus.
 Beide inhaltlich passenden Dateien bleiben Tagesreferenzen ohne
 nachgewiesene Kurs- oder Veroeffentlichungsuhrzeit. Der Abgleich prueft den Inhalt
@@ -1682,15 +1703,16 @@ berechnet den Pruefwert fuer die Antwort.
 `POST /api/v1/prices/historical/v1-fx-previews`
 
 Erstellt aus dem Belegabgleich eine bestaetigungsfaehige Preisvorschau fuer
-genau einen nativen BTC/USD- oder ETH/USD-Tagesclose und die passende
-Frankfurter-USD/EUR-Referenz.
+genau einen nativen Tagesclose in USD und die passende Frankfurter-USD/EUR-
+Referenz. Unterstuetzt werden BTC auf Bitcoin, ETH auf Ethereum-Mainnet,
+SOL auf Solana, BCH auf Bitcoin Cash und DOGE auf Dogecoin.
 Zusaetzlich zum Belegabgleich erwartet der Aufruf `request_id`,
 `expected_asset_sha256` und `expected_fx_sha256` aus dessen Ergebnis. Jede
 beobachtete Handels-, Gegen- und Gebuehrenrolle des Assets muss am
-betroffenen UTC-Tag im Originalobjekt das native Netzwerk Bitcoin bzw.
-Ethereum-Mainnet belegen. Angaben zu fremden Netzwerken, Contract- oder
-Mint-Adressen sowie widerspruechliche Originalsymbole bleiben zur Pruefung
-offen. Mehrere Buchungsrollen duerfen denselben belegten Tageskurs teilen.
+betroffenen UTC-Tag im Originalobjekt aus derselben Importquelle das passende
+native Netzwerk belegen. Fremde Netzwerke, Contract- oder Mint-Adressen,
+abweichende Chain-IDs, gewrappte Token und widerspruechliche Originalsymbole
+bleiben zur Pruefung offen. Mehrere Buchungsrollen duerfen denselben belegten Tageskurs teilen.
 Widerspruechliche Cache-Zeilen, bereits abgedeckte Tage und andere
 Asset-/Anbieterkombinationen werden abgewiesen.
 
@@ -4333,17 +4355,20 @@ Weitere Layouts, Grenzen, Herkunftsregeln und Beispiele: [MEXC_IMPORT.md](MEXC_I
 `GET /api/v1/prices/market-observations` liest die zuletzt gespeicherte, zur aktuellen
 eindeutigen Anbieter-ID passende Beobachtung je Bestandsasset. Der GET startet
 keine Anbieteranfrage. `POST /api/v1/prices/market-observations/refresh` nimmt
-`request_id` (UUID), optional `assets` (bis 50 Symbole) und `max_requests`
+`request_id` (UUID), optional `provider` (`defillama` als Standard oder
+`coingecko`), `assets` (bis 50 Symbole) und `max_requests`
 (1 bis 12, Standard 4) entgegen. Ohne Assetfilter plant er bis zu 100 positive
 Bestandspositionen. Die JSON-Antwort enthält `observations`, `attempted_requests`,
 `skipped_assets`, `status`, `request_id` und `reason`.
 
 Beobachtungen unterscheiden Kurszeit beim Anbieter und Abrufzeit in UTC und
-enthalten Anbieter-ID, USD-Kurs, EUR-Kurs sowie FX-Referenztag und Rate.
+enthalten Anbieter-ID, `provider`, `source`, `trigger` (`manual` oder `daily`),
+USD-Kurs, EUR-Kurs sowie FX-Referenztag und Rate. CoinGecko erfordert einen
+belegten nativen Coin. Ein Anbieterwechsel erfolgt nur auf ausdrückliche Auswahl.
 Ein künftiger, unbelegter oder mehr als 72 Stunden alter Anbieterzeitpunkt
 erzeugt keine neue Beobachtung. Dieselbe UUID gibt den bereits gespeicherten
 Auftragsstatus zurück. Ein unterbrochener Auftrag behält seine Reservierungen.
-Gleichzeitige Abrufe liefern HTTP 409. Je UTC-Tag sind 60 HTTP-Sendungen
+Gleichzeitige Abrufe liefern HTTP 409. Je UTC-Tag sind höchstens 60 HTTP-Sendungen
 möglich, einschließlich Wiederholungen und FX-Abrufen. Zusätzlich gelten die
 gemeinsamen Providerlimits. Das private Auftragsjournal hält Aufträge für
 sieben Tage und höchstens 256 Einträge vor.
@@ -4351,3 +4376,29 @@ sieben Tage und höchstens 256 Einträge vor.
 Der separate Marktpreisbestand enthält ausschließlich Portfolio-Beobachtungen.
 Die Transaktionsbewertung und bestehende Preis- und Archivbelege verwenden
 weiterhin ihre eigenen Preisquellen und Freigabewege.
+
+## Tagesabruf und Verlauf der Marktbeobachtungen
+
+Die folgenden Routen verwenden ebenfalls `/api/v1/prices/market-observations`.
+Alle GET-Aufrufe lesen ausschließlich lokale Daten.
+
+- `GET /history?days=30` liefert `from_date`, `through_date` und tatsächliche
+  `observations` je Anbieter für 1 bis 90 UTC-Kalendertage. Jede Reihe bleibt an eine
+  aktuell zuordenbare Bestandsposition gebunden. Tage ohne Messwert fehlen.
+- `GET /schedule` liefert `settings`, `revision`, `next_run_at`,
+  `last_scheduled_at`, `latest_run`, das UTC-Budget (`budget_day`,
+  `requests_today`), `clock_backwards` und bei unklarem Restore einen
+  `recovery_key`. Der Ausgangszustand ist deaktiviert.
+- `POST /schedule` prüft `expected_revision` (anfangs `null`) und speichert
+  `settings` mit `enabled`, `time_local` (HH:MM), `timezone` (IANA),
+  `provider` (`defillama` oder `coingecko`, jeweils mit Frankfurter für USD/EUR), `assets`,
+  `max_requests` (2 bis 12) und `daily_limit` (1 bis 60 für alle
+  Marktbeobachtungen). Jede Aktivierung braucht `confirm_external=true`.
+  Bei unklarer Revision ist die Wiederaufnahme an `confirm_recovery`
+  mit dem aktuell angezeigten Schlüssel gebunden. Das Budget bleibt dann
+  bis zum nächsten UTC-Tag ausgeschöpft. Konflikte liefern HTTP 409.
+- `POST /cancel` erwartet die UUID `request_id`. Eine Antwort mit dieser ID
+  bestätigt den Abbruchwunsch. Den Abschluss meldet der Auftragsstatus
+  `cancelled`. Abgelaufene oder fremde IDs liefern HTTP 409.
+
+[Betriebsgrenzen und Wiederaufnahme](MARKTPREISE_TAGESABRUF.md)

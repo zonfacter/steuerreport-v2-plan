@@ -206,6 +206,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - name: Browser for the offline image smoke test
+        run: |
+          python -m pip install playwright==1.64.1
+          python -m playwright install --with-deps chromium
       - name: Build twice and validate isolated containers
         env:
           DOCKER_BUILDKIT: "1"
@@ -251,7 +255,8 @@ jobs:
             python scripts/container_release_v2.py smoke --container "$name" --version "$version" \
               --output "$proof/smoke-$suffix.json"
             python scripts/check_container_user_path_v2.py --container "$name" --version "$version" \
-              --source-sha "$revision" --output "$proof/user-path-$suffix.json"
+              --source-sha "$revision" --browser --output "$proof/user-path-$suffix.json"
+            docker exec -i "$name" python - --docker < scripts/check_market_schedule_v2.py > "$proof/market-schedule-$suffix.json"
             docker exec "$name" python -m steuerreport_v2.db.offline_snapshot --help > "$proof/offline-clone-help-$suffix.txt"
             docker exec "$name" python -c 'import json,sys,urllib.request; payload=json.dumps({"connector_id":"binance","api_key":"synthetic-key","api_secret":"synthetic-secret"}).encode(); req=urllib.request.Request("http://127.0.0.1:8010/api/v1/admin/cex-credentials",data=payload,headers={"Content-Type":"application/json"},method="POST"); response=json.load(urllib.request.urlopen(req,timeout=30)); sys.exit(0 if response.get("status") == "ok" else 1)'
             volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/state"}}{{.Name}}{{end}}{{end}}' "$name")"
@@ -289,6 +294,7 @@ jobs:
             !${{ runner.temp }}/docker-layer-proof/*.raw.json
             ${{ runner.temp }}/docker-layer-proof/smoke-*.json
             ${{ runner.temp }}/docker-layer-proof/user-path-*.json
+            ${{ runner.temp }}/docker-layer-proof/market-schedule-*.json
             ${{ runner.temp }}/docker-layer-proof/vault-*.txt
             ${{ runner.temp }}/docker-layer-proof/offline-clone-help-*.txt
             ${{ runner.temp }}/portable-state-a/result.json
@@ -409,6 +415,10 @@ jobs:
         if: matrix.group == 'workflows'
         working-directory: .
         run: python scripts/check_solana_limits_browser_v2.py --output "${RUNNER_TEMP}/solana-limits-browser"
+      - name: Daily market observations, budget and cancellation with mock providers
+        if: matrix.group == 'valuation'
+        working-directory: .
+        run: python scripts/check_market_schedule_v2.py
       - name: Historical EUR prices against isolated backend and mock providers
         if: matrix.group == 'valuation'
         working-directory: .

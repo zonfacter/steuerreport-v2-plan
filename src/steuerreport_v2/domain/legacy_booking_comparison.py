@@ -2,27 +2,37 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
 from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Context, Decimal, DecimalException, ROUND_HALF_EVEN, localcontext
-import hashlib
-import json
-import os
+from decimal import (
+    ROUND_HALF_EVEN,
+    ROUND_HALF_UP,
+    Context,
+    Decimal,
+    DecimalException,
+    localcontext,
+)
 from pathlib import Path
-import re
-import sqlite3
-import sys
 
 import duckdb
 from pydantic import TypeAdapter
 
 from steuerreport_v2.contracts.tax_valuation import TaxValuationEntry
-from steuerreport_v2.db.offline_snapshot import OfflineDatabaseCloneError, offline_database_stamp
+from steuerreport_v2.db.offline_snapshot import (
+    OfflineDatabaseCloneError,
+    offline_database_stamp,
+)
+from steuerreport_v2.domain.derived_prices import DERIVED_EVENT_QUOTE_SOURCE
 from steuerreport_v2.domain.tax_time import as_utc, reporting_tax_year
 from steuerreport_v2.paths import PROJECT_ROOT
-
 
 _EVENT_FIELDS = (
     "source", "source_ref", "event_time", "event_type", "asset", "quantity",
@@ -30,6 +40,27 @@ _EVENT_FIELDS = (
 )
 _TAX_FIELDS = ("quantity", "acquisition_cost_eur", "disposal_proceeds_eur", "gain_loss_eur")
 _LOT_FIELDS = ("quantity_total", "quantity_remaining", "cost_basis_eur_total")
+_DERIVATIVE_FIELDS = ("quantity", "amount_eur")
+# Nur bewusste Projektionen für Datenbanken mit nachgewiesener gemeinsamer Herkunft.
+# Rohinhalte, Entscheidungen und Archivtexte bleiben vollständig in der Quelldatenbank.
+_COPY_FIELDS = {
+    "raw_import_batches": (("batch_id",), ("source", "file_hash")),
+    "raw_objects": (("raw_object_id",), ("batch_id", "row_number", "payload_json")),
+    "review_decisions": (("id",), ("payload_json", "created_at", "updated_at")),
+    "ai_correction_overrides": (("kind", "target_id"), ("original_json", "corrected_json", "change_set_id")),
+    "price_ledger": (("price_id",), ("asset", "price_eur", "priced_at", "source", "confidence")),
+    "historical_price_origins": (("price_id",), ("price_fingerprint", "origin_json")),
+    "tax_filing_snapshots": (("snapshot_id",), (
+        "year", "revision", "state", "filing_kind", "source_kind", "source_snapshot_id",
+        "package_sha256", "package_size_bytes", "manifest_sha256", "runtime_fingerprint_sha256",
+        "summary_json", "manifest_json", "metadata_json", "package_generated_at", "created_at", "submitted_at",
+        "taxable_private_disposals_eur", "taxable_disposal_proceeds_eur", "acquisition_cost_eur",
+        "rewards_mining_staking_income_eur", "derivative_pnl_eur", "tax_free_private_disposals_eur",
+        "tax_free_lines_count", "export_ready",
+    )),
+    "tax_filing_snapshot_files": (("snapshot_id", "path"), ("size_bytes", "sha256", "source_endpoint")),
+    "tax_filing_snapshot_events": (("snapshot_id", "event_id"), ("event_type", "payload_json", "created_at")),
+}
 _SHA = re.compile(r"[0-9a-f]{64}")
 _VALUATION_ENTRIES = TypeAdapter(list[TaxValuationEntry])
 
@@ -58,6 +89,9 @@ class BookingSnapshot:
     backend: str = "duckdb_v2"
     lots_available: bool = True
     trade_fees: dict[str, dict] | None = None
+    derivative_run: dict | None = None
+    derivative_lines: list[dict] | None = None
+    copy_inventory: dict | None = None
 
 
 def _encoded(value):
@@ -157,7 +191,57 @@ def _reported_run(con):
         raise BookingComparisonError("tax_run_unbound")
     if not rows:
         return None
-    return {key: rows[0].get(key) for key in ("run_id", "tax_lines_count", "fifo_method", "swap_valuation_method")}
+    return {key: rows[0].get(key) for key in (
+        "run_id", "tax_lines_count", "fifo_method", "swap_valuation_method", "input_fingerprint_digest",
+    )}
+
+
+def _read_copy_inventory(con, tables):
+    columns = defaultdict(set)
+    for table, field in con.execute("""
+        select table_name, column_name from information_schema.columns where table_schema='main'
+    """).fetchall():
+        columns[table].add(field)
+    inventory = {}
+    for table, (keys, fields) in _COPY_FIELDS.items():
+        if table not in tables or not set(keys + fields) <= columns[table]:
+            continue
+        # Die Spaltennamen stammen ausschließlich aus der konstanten Liste oben.
+        selected = [f"sha256({name})" if name.endswith("_json") else name for name in fields]
+        rows = con.execute(f"select {', '.join([*keys, *selected])} from {table}")
+        records = {}
+        if table == "price_ledger":
+            inventory["prices_without_event_quotes"] = {}
+        while batch := rows.fetchmany(1024):
+            for row in batch:
+                key = row[:len(keys)]
+                if key in records or not all(isinstance(item, str) and item for item in key):
+                    raise BookingComparisonError("copy_inventory_identity_invalid")
+                records[key] = hashlib.sha256(_json(row[len(keys):]).encode()).digest()
+                if table == "price_ledger" and row[len(keys) + fields.index("source")] != DERIVED_EVENT_QUOTE_SOURCE:
+                    inventory["prices_without_event_quotes"][key] = records[key]
+        inventory[table] = records
+    return inventory
+
+
+def _copy_inventory_comparison(left, right):
+    comparison = {}
+    for table in (*_COPY_FIELDS, "prices_without_event_quotes"):
+        before, after = left.get(table), right.get(table)
+        if before is None or after is None:
+            comparison[table] = {"status": "unavailable"}
+            continue
+        common = before.keys() & after.keys()
+        changed = sorted(key for key in common if before[key] != after[key])
+        missing = sorted(before.keys() - after.keys())
+        comparison[table] = {
+            "status": "no_legacy_rows" if not before else "differences" if changed or missing else "preserved",
+            "preserved": len(common) - len(changed),
+            "changed_keys": [list(key) for key in changed],
+            "missing_keys": [list(key) for key in missing],
+            "added_keys": [list(key) for key in sorted(after.keys() - before.keys())],
+        }
+    return comparison
 
 
 def _count_optional(con, tables, name, *, run_id=None):
@@ -295,7 +379,101 @@ def _bind_tax_line_basis(line, lot, events):
     )
 
 
-def _read_snapshot(path, year):
+def _stored_decimal(value):
+    """Das Speicherformat von derivative_lines und derivative_run_summaries."""
+    return value.quantize(Decimal("1e-18"), rounding=ROUND_HALF_UP)
+
+
+def _read_derivatives(con, tables, events, year):
+    if not {"derivative_lines", "derivative_run_summaries"} <= tables:
+        return None, None
+    runs = list(_rows(con, "select * from derivative_run_summaries", (
+        "run_id", "derivative_lines_count", "realized_pnl_eur", "missing_price_count",
+    )))
+    if not runs and not _count_optional(con, tables, "derivative_lines"):
+        return None, None
+    if len(runs) != 1:
+        raise BookingComparisonError("derivative_run_unbound")
+    run = runs[0]
+    run_time = run.get("created_at")
+    timestamp_unavailable = not isinstance(run_time, datetime)
+    required = ("event_id", "source", "source_ref", "event_time", "account", "asset", "quantity",
+                "price_eur", "value_eur", "price_source")
+    selected = []
+    count = missing = conflicts = 0
+    stored = products = calculated = Decimal(0)
+    full_matches = default_matches = True
+    default_precision = Context(prec=28, rounding=ROUND_HALF_EVEN)
+    with localcontext(Context(prec=100)):
+        for line in _rows(con, "select * from derivative_lines", required):
+            count += 1
+            # DerivativesManager vergibt denselben Zeitstempel an den Lauf
+            # und alle seine Zeilen. Die Tabellen haben keine gemeinsame ID.
+            if not isinstance(line.get("created_at"), datetime):
+                timestamp_unavailable = True
+            elif isinstance(run_time, datetime) and line["created_at"] != run_time:
+                raise BookingComparisonError("derivative_run_unbound")
+            event = events.get(line["event_id"])
+            qty, price, value = line["quantity"], line["price_eur"], line["value_eur"]
+            if not isinstance(line["event_time"], datetime):
+                raise BookingComparisonError("derivative_time_unavailable")
+            if not all(isinstance(num, Decimal) and num.is_finite() for num in (qty, price, value)):
+                raise BookingComparisonError("comparison_amount_not_exact")
+            product = qty * price
+            # DerivativesManager berechnet im üblichen Decimal-Kontext, bevor
+            # DuckDB die Zeile auf 18 Nachkommastellen abbildet. Immer den
+            # gesamten Lauf nach derselben Rechenvariante prüfen.
+            default_product = default_precision.multiply(qty, price)
+            full_value, default_value = _stored_decimal(product), _stored_decimal(default_product)
+            full_matches &= full_value == value
+            default_matches &= default_value == value
+            stored += value
+            products += product
+            calculated += default_product
+            missing += line["price_source"] is None
+            if (not event or event.values["event_type"] != "derivative"
+                    or any(event.values[key] != line[key] for key in ("source", "source_ref", "event_time"))):
+                status = "event_conflict"
+            elif line["price_source"] is None and price == value == 0:
+                status = "missing_price"
+            elif not (line["price_source"] or "").strip() or price <= 0 or value not in (full_value, default_value):
+                status = "valuation_conflict"
+            else:
+                status = "recorded_eur"
+            conflicts += status in {"event_conflict", "valuation_conflict"}
+            if year is None or reporting_tax_year(line["event_time"]) == year:
+                position = {key: line[key] for key in required}
+                position.update(status=status, amount_eur=value if status == "recorded_eur" else None)
+                selected.append(position)
+        if count != run["derivative_lines_count"] or missing != run["missing_price_count"]:
+            raise BookingComparisonError("derivative_run_unbound")
+        if timestamp_unavailable:
+            return {
+                "run_id": run["run_id"], "line_count": count, "missing_prices": missing,
+                "reconciliation": "timestamp_unavailable",
+            }, None
+        # Der historische Lauf kann vor der Speicherung summiert haben. Nur
+        # das exakt belegte Ergebnis akzeptieren, niemals einen Toleranzbereich.
+        total = run["realized_pnl_eur"]
+        if not isinstance(total, Decimal) or not total.is_finite():
+            raise BookingComparisonError("comparison_amount_not_exact")
+        possible_totals = {_stored_decimal(amount) for valid, amount in (
+            (full_matches, products), (default_matches, calculated),
+        ) if valid}
+        if conflicts or not possible_totals or (total != stored and total not in possible_totals):
+            reconciliation = "reconciliation_failed"
+        elif missing:
+            reconciliation = "missing_price"
+        else:
+            reconciliation = "exact" if total == stored else "single_rounding_of_products"
+        return {
+            "run_id": run["run_id"], "line_count": count, "missing_prices": missing,
+            "conflicting_lines": conflicts, "reconciliation": reconciliation,
+            "stored_run_total_eur": total, "stored_row_total_eur": stored, "run_minus_rows_eur": total - stored,
+        }, selected
+
+
+def _read_snapshot(path, year, *, copy_inventory=False, include_derivatives=True):
     path = path.expanduser().absolute()
     stamp = offline_database_stamp(path)
     before = _hash_file(path)
@@ -332,10 +510,15 @@ def _read_snapshot(path, year):
         if run is not None and "run_id" in evidence_columns:
             evidence = _count_optional(con, tables, "tax_event_valuation_evidence", run_id=run["run_id"])
         trade_fees = _read_trade_fees(con, evidence_columns, run, events)
+        derivative_run, derivative_lines = (
+            _read_derivatives(con, tables, events, year) if include_derivatives else (None, None)
+        )
+        inventory = _read_copy_inventory(con, tables) if copy_inventory else None
         con.rollback()
     if stamp != offline_database_stamp(path) or before != _hash_file(path):
         raise BookingComparisonError("comparison_source_changed")
-    return BookingSnapshot(before, events, lots, tax_lines, run, unmatched, evidence, trade_fees=trade_fees)
+    return BookingSnapshot(before, events, lots, tax_lines, run, unmatched, evidence, trade_fees=trade_fees,
+                           derivative_run=derivative_run, derivative_lines=derivative_lines, copy_inventory=inventory)
 
 
 def _v1_stamp(path):
@@ -440,9 +623,12 @@ def _verify_lineage(left, right, manifest_path, evidence_path):
         raise BookingComparisonError("lineage_requires_v2_sources")
     try:
         with manifest_path.open("rb") as stream:
-            manifest = json.loads(stream.read(16 * 1024 + 1))
+            payload = stream.read(16 * 1024 + 1)
+            if len(payload) > 16 * 1024:
+                raise ValueError("lineage_manifest_size")
+            manifest = json.loads(payload, object_pairs_hook=_unique_pairs)
         proof_sha = _hash_file(evidence_path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise BookingComparisonError("lineage_evidence_invalid") from None
     expected = {"version": 1, "legacy_sha256": left.sha256, "docker_sha256": right.sha256, "evidence_sha256": proof_sha}
     if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest != expected:
@@ -511,7 +697,7 @@ def _total(rows, field):
     values = [row[field] for row in rows if row[field] is not None]
     if any(not isinstance(value, Decimal) or not value.is_finite() for value in values):
         raise BookingComparisonError("comparison_amount_not_exact")
-    return sum(values, Decimal("0")), len(rows) - len(values)
+    return sum(values, Decimal(0)), len(rows) - len(values)
 
 
 def _metrics(left, right, fields):
@@ -599,15 +785,40 @@ def _comparison_groups(left, right, matches, *, tax, native_lots=True):
     return result
 
 
-def _annual_reconciliation(left, right, groups):
+def _derivative_groups(left, right, matches):
+    grouped = defaultdict(lambda: {"legacy": [], "docker": []})
+    bound_docker = {right_id for right_id, _ in matches.values()}
+    for side, rows in (("legacy", left), ("docker", right)):
+        for row in rows:
+            event_id = row["event_id"]
+            if side == "legacy" and event_id in matches:
+                identity = ("bound", matches[event_id][0])
+            elif side == "docker" and event_id in bound_docker:
+                identity = ("bound", event_id)
+            else:
+                identity = (side, event_id)
+            key = reporting_tax_year(row["event_time"]), row["asset"], identity
+            grouped[key][side].append({name: value for name, value in row.items() if name != "event_id"})
+    result = []
+    for key, sides in sorted(grouped.items()):
+        before, after = sorted(sides["legacy"], key=_json), sorted(sides["docker"], key=_json)
+        result.append({
+            "identity": key, "legacy": before, "docker": after,
+            "same": before == after and all(row["status"] == "recorded_eur" for row in before),
+            "metrics": _metrics(before, after, _DERIVATIVE_FIELDS),
+        })
+    return result
+
+
+def _annual_reconciliation(left, right, groups, *, date_field="disposed_at", amount_fields=_TAX_FIELDS):
     def totals(rows):
         grouped = defaultdict(list)
         for row in rows:
-            grouped[(reporting_tax_year(row["disposed_at"]), row["asset"])].append(row)
+            grouped[(reporting_tax_year(row[date_field]), row["asset"])].append(row)
         return grouped
 
     legacy, docker = totals(left), totals(right)
-    aggregate = {key: _metrics(legacy.get(key, []), docker.get(key, []), _TAX_FIELDS)
+    aggregate = {key: _metrics(legacy.get(key, []), docker.get(key, []), amount_fields)
                  for key in legacy.keys() | docker.keys()}
     from_details = defaultdict(Counter)
     for group in groups:
@@ -615,6 +826,8 @@ def _annual_reconciliation(left, right, groups):
         for field, counts in group["metrics"].items():
             for name in ("legacy_known", "docker_known", "legacy_missing", "docker_missing"):
                 from_details[year_asset][field, name] += counts[name]
+    if aggregate.keys() != from_details.keys():
+        raise BookingComparisonError("reconciliation_failed")
     for key, fields in aggregate.items():
         for field, counts in fields.items():
             if any(from_details[key][field, name] != value for name, value in counts.items() if name != "delta"):
@@ -668,7 +881,7 @@ def _annual_trade_fees(details, year):
         docker = [row["docker"] for row in rows if row["docker"] is not None and row["docker"]["year"] == reporting_year]
         totals = _metrics(legacy, docker, ("amount_eur",))["amount_eur"]
         comparable = [row for row in rows if row["status"] == "comparable"]
-        delta = sum((row["delta_eur"] for row in comparable), Decimal("0")) if comparable else None
+        delta = sum((row["delta_eur"] for row in comparable), Decimal(0)) if comparable else None
         if len(comparable) != len(rows):
             totals["delta"] = None
         elif totals["delta"] != delta:
@@ -680,18 +893,21 @@ def _annual_trade_fees(details, year):
 
 def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, lineage_evidence=None, legacy_job=None):
     """Vergleicht gespeicherte Ergebnisse. Erstellt keine Preise, Lots oder Freigaben."""
+    inventory_requested = lineage_manifest is not None and lineage_evidence is not None and legacy_job is None
     if legacy_job is not None:
         left = _read_v1_snapshot(legacy_db, legacy_job, year)
         year = left.run["tax_year"]
     else:
-        left = _read_snapshot(legacy_db, year)
-    right = _read_snapshot(docker_db, year)
+        left = _read_snapshot(legacy_db, year, copy_inventory=inventory_requested)
+    right = _read_snapshot(docker_db, year, copy_inventory=inventory_requested, include_derivatives=legacy_job is None)
     lineage_sha = _verify_lineage(left, right, lineage_manifest, lineage_evidence)
+    inventory = _copy_inventory_comparison(left.copy_inventory, right.copy_inventory) if lineage_sha else None
     matches, unresolved = _match_events(left.events, right.events, lineage_sha, compare_v1=legacy_job is not None)
     pairs = _event_changes(left.events, right.events, matches)
     tax_available = left.run is not None and right.run is not None
     lot_available = tax_available and left.lots_available and right.lots_available
     native_fee_scope = left.trade_fees is not None and right.trade_fees is not None
+    derivative_scope = left.derivative_lines is not None and right.derivative_lines is not None
     with localcontext() as arithmetic:
         arithmetic.prec = 100
         lots = _comparison_groups(left.lots, right.lots, matches, tax=False) if lot_available else []
@@ -699,7 +915,17 @@ def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, 
         annual = _annual_reconciliation(left.tax_lines, right.tax_lines, tax) if tax_available else []
         fees = _trade_fee_comparisons(left.trade_fees, right.trade_fees, matches, year) if native_fee_scope else []
         annual_fees = _annual_trade_fees(fees, year)
+        derivatives = _derivative_groups(left.derivative_lines, right.derivative_lines, matches) if derivative_scope else []
+        annual_derivatives = _annual_reconciliation(
+            left.derivative_lines, right.derivative_lines, derivatives,
+            date_field="event_time", amount_fields=_DERIVATIVE_FIELDS,
+        ) if derivative_scope else []
     fee_status = dict(Counter(row["status"] for row in fees)) if native_fee_scope else None
+    derivative_status = {
+        side: snapshot.derivative_run["reconciliation"] if snapshot.derivative_run else "unavailable"
+        for side, snapshot in (("legacy", left), ("docker", right))
+    }
+    tax_reconciliation = "exact" if tax_available else "unavailable"
     summary = {
         "status": "comparison_completed", "same_method_verified": False, "tax_approval": False, "year": year,
         "legacy_backend": left.backend,
@@ -729,19 +955,28 @@ def compare_bookings(legacy_db, docker_db, *, year=None, lineage_manifest=None, 
         "docker_unmatched_disposals_all_years": right.unmatched_disposals,
         "legacy_valuation_evidence_rows": left.valuation_evidence_rows,
         "docker_valuation_evidence_rows": right.valuation_evidence_rows,
-        "reconciliation": "exact" if tax_available else "unavailable",
+        "tax_line_reconciliation": tax_reconciliation,
+        "reconciliation": "reconciliation_failed" if "reconciliation_failed" in derivative_status.values()
+        else tax_reconciliation,
         "trade_fee_comparison_status_counts": fee_status,
+        "derivative_comparison_available": derivative_scope,
+        "derivative_groups_with_deltas": sum(not row["same"] for row in derivatives) if derivative_scope else None,
+        "derivative_run_reconciliation": derivative_status,
+        "copy_inventory_status": {key: item["status"] for key, item in inventory.items()} if inventory else None,
     }
     return {
         "version": 1, "summary": summary,
-        "legacy": {"database_sha256": left.sha256, "run": left.run},
-        "docker": {"database_sha256": right.sha256, "run": right.run},
+        "legacy": {"database_sha256": left.sha256, "run": left.run, "derivative_run": left.derivative_run},
+        "docker": {"database_sha256": right.sha256, "run": right.run, "derivative_run": right.derivative_run},
         "lineage_evidence_sha256": lineage_sha,
+        "copy_inventory": inventory,
         "matched_booking_details": pairs, "unresolved_bookings": unresolved,
         "lot_comparisons_all_years": lots, "tax_line_comparisons": tax, "annual_asset_comparisons": annual,
         "trade_fee_comparisons": fees, "annual_trade_fee_comparisons": annual_fees,
+        "derivative_comparisons": derivatives, "annual_derivative_comparisons": annual_derivatives,
         "comparison_limits": ["stored_results_only", "no_method_equivalence_test", "no_external_archive_comparison",
-                              "no_independent_price_fx_evidence_comparison", "no_income_or_derivatives_comparison",
+                              "no_independent_price_fx_evidence_comparison", "no_income_classification_comparison",
+                              "derivative_scope_stored_v2_lines_only",
                               "fee_scope_explicit_trade_fields_and_bound_v2_evidence_only"],
     }
 

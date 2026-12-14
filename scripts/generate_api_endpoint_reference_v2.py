@@ -61,6 +61,10 @@ SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 PURPOSE_OVERRIDES = {
     ("GET", "/api/v1/prices/market-observations"): "Liest gespeicherte Marktpreise mit Anbieter- und Abrufzeit",
+    ("GET", "/api/v1/prices/market-observations/history"): "Liest tatsächliche Marktbeobachtungen je UTC-Tag",
+    ("GET", "/api/v1/prices/market-observations/schedule"): "Liest Zeitplan, Tagesbudget und letzten Auftrag",
+    ("POST", "/api/v1/prices/market-observations/schedule"): "Speichert Tagesplan und HTTP-Limit mit Versionsprüfung",
+    ("POST", "/api/v1/prices/market-observations/cancel"): "Fordert den Abbruch eines konkreten Marktpreisabrufs an",
     ("POST", "/api/v1/prices/market-observations/refresh"): "Ruft Marktpreisbeobachtungen mit gemeinsamem Anbieterlimit und Auftragsbudget ab",
     ("POST", "/api/v1/prices/backfill/current-portfolio/status"): "Liest dokumentiertes Ergebnis oder unklaren Ausgang eines Preisauftrags ohne Anbieterabruf, Preisspeicherung oder Neuberechnung",
     ("POST", "/api/v1/prices/backfill/external/status"): "Liest Ergebnis oder Speicherbeleg eines historischen Direktabrufs ohne Anbieterabruf, Preisspeicherung oder Neuberechnung",
@@ -269,6 +273,10 @@ def default_purpose(route: Route) -> str:
 
 
 def default_effect(route: Route) -> str:
+    if route.method == "POST" and route.path == "/api/v1/prices/market-observations/schedule":
+        return "privater Zeitplan mit ausdrücklicher Aktivierung zukünftiger externer Abrufe"
+    if route.path == "/api/v1/prices/market-observations/cancel":
+        return "Abbruchsignal in der privaten Marktpreisablage"
     if route.path == "/api/v1/prices/market-observations/refresh":
         return "externer Abruf und private Marktpreisablage; kein Preis-Ledger und keine Steuerpipeline"
     if route.method == "POST" and route.path in {

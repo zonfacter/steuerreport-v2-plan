@@ -57,12 +57,19 @@ import {createRoot} from "react-dom/client";
 import {PriceWorkspace} from "./src/workspace/PriceWorkspace";
 createRoot(document.getElementById("root")).render(<React.StrictMode><PriceWorkspace onCurrentPrices={()=>{throw Error("unexpected-provider-action")}}/></React.StrictMode>);'''
     options = {"stdin": {"contents": harness, "resolveDir": str(root / "frontend"), "loader": "tsx"},
-               "bundle": True, "write": False, "format": "iife", "jsx": "automatic", "nodePaths": [str(modules)],
+               "bundle": True, "write": False, "outfile": "recent.js",
+               "format": "iife", "jsx": "automatic", "nodePaths": [str(modules)],
                "define": {"import.meta.env.VITE_API_BASE": json.dumps(ORIGIN)}}
     code = f'''import {{build}} from {json.dumps((modules / "esbuild/lib/main.js").as_uri())};
-const r=await build({json.dumps(options)});process.stdout.write(r.outputFiles[0].text);'''
-    bundle = subprocess.check_output(["node", "--input-type=module", "-e", code], text=True)
-    styles = (root / "frontend/src/styles.css").read_text() + (root / "frontend/src/workspace/workspace.css").read_text()
+const r=await build({json.dumps(options)});
+process.stdout.write(JSON.stringify(Object.fromEntries(r.outputFiles.map(f=>[f.path.split(".").pop(),f.text]))));'''
+    files = json.loads(subprocess.check_output(["node", "--input-type=module", "-e", code], encoding="utf-8"))
+    # esbuild trennt Komponentenstile vom JavaScript. Beide Ausgaben bleiben im Speicher.
+    bundle = files["js"]
+    assert ".wsMarketSchedule" in files["css"], "Zeitplanstile fehlen im isolierten Preisbereich"
+    styles = ((root / "frontend/src/styles.css").read_text(encoding="utf-8")
+              + (root / "frontend/src/workspace/workspace.css").read_text(encoding="utf-8")
+              + files["css"])
     document = f'<!doctype html><html lang="de"><meta name="viewport" content="width=device-width,initial-scale=1"><style>{styles}</style><main id="root" style="max-width:1100px;margin:auto;padding:16px"></main><script>{bundle}</script></html>'
     mixed = [verified(1), verified(2, 3, True), unavailable(3, "historical_price_apply_decision_invalid"),
              unavailable(4), unavailable(5, "historical_price_evidence_changed")]

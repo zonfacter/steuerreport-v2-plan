@@ -50,7 +50,7 @@ test("dashboard labels synthetic missing, old and future prices and stored live 
       { ...row("EUR", "fiat", "1970-01-01T00:00:00Z"), price_sources: ["fiat:EUR"] }
     ] },
     "dashboard-market-observations": { observations: [
-      { asset: "RECENT", price_eur: "11.125", observed_at: new Date(now - 86400000).toISOString(), fetched_at: new Date(now).toISOString(), source: "Fixture", provider_id: "test:recent", fx_date: "2026-10-30" },
+      { asset: "RECENT", price_eur: "11.125", observed_at: new Date(now - 86400000).toISOString(), fetched_at: new Date(now).toISOString(), source: "coingecko:frankfurter", provider_id: "test:recent", fx_date: "2026-10-30" },
       { asset: "OLD", price_eur: "0.001", observed_at: new Date(now - 5 * 86400000).toISOString(), fetched_at: new Date(now).toISOString(), source: "Fixture", provider_id: "test:old" },
       { asset: "UNKNOWN", price_eur: "1", observed_at: null, fetched_at: new Date(now).toISOString(), source: "Fixture", provider_id: "test:unknown" },
     ] },
@@ -75,7 +75,10 @@ test("dashboard labels synthetic missing, old and future prices and stored live 
     assert.match(html, /Kurszeit beim Anbieter:/);
     assert.match(html, /Abrufzeit:/);
     assert.match(html, /11,125/);
-    assert.match(html, /20,00 EUR/);
+    assert.ok(html.includes('href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">Powered by CoinGecko</a>'));
+    assert.equal(html.split("Powered by CoinGecko").length - 1, 1);
+    assert.match(html, /Bewertung zur Prüfung/);
+    assert.doesNotMatch(html, /20,00 EUR/);
     assert.match(html, /CONFLICT<\/button>(?:(?!<\/tr>).)*Nicht bewertet(?:(?!<\/tr>).)*Widersprüchliche Kurse zum selben Zeitpunkt/);
     assert.match(html, /2 übereinstimmende Preiszeilen zu diesem Zeitpunkt/);
     assert.match(html, /gespeicherte Live-Anker/);

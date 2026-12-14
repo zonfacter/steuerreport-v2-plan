@@ -64,7 +64,7 @@ export function priceRejectionReasons(diagnostic?: DashboardPriceDiagnostic) {
 }
 
 export function isUnvaluedStoredPrice(state: DashboardPriceState) {
-  return state === "missing" || state === "rejected" || state === "conflict";
+  return state === "missing" || state === "rejected" || state === "conflict" || state === "future";
 }
 
 export function portfolioStoredPriceSummary(
@@ -87,17 +87,27 @@ export function portfolioStoredPriceSummary(
   return { coverage, counts, assetsByState, hasValuedAssets };
 }
 
-export function dashboardHistoryWindow(year: string, now = new Date()) {
-  if (!/^(20\d{2}|2100)$/.test(year) || !Number.isFinite(now.getTime())) return null;
+export function dashboardHistoryWindow(year: string, now = new Date(), days = "") {
+  if (!Number.isFinite(now.getTime())) return null;
   const today = now.toISOString().slice(0, 10);
+  if (days) {
+    if (!["7", "30", "90", "365"].includes(days)) return null;
+    const start = new Date(now);
+    start.setUTCDate(start.getUTCDate() - Number(days) + 1);
+    const interval = Number(days) <= 30 ? "day" : days === "90" ? "week" : "month";
+    return { from: start.toISOString().slice(0, 10), to: today, openEnd: true, interval };
+  }
+  if (!/^(20\d{2}|2100)$/.test(year)) return null;
   const currentYear = today.slice(0, 4);
   if (year > currentYear) return null;
   const openEnd = year === currentYear;
   return { from: `${year}-01-01`, to: openEnd ? today : `${year}-12-31`, openEnd };
 }
 
-export function dashboardHistoryPath(window: { from: string; to: string; openEnd: boolean }) {
-  const query = new URLSearchParams({ from_date: window.from, interval: "month", max_points: "13" });
+export function dashboardHistoryPath(window: { from: string; to: string; openEnd: boolean; interval?: string }) {
+  const interval = window.interval ?? "month";
+  const maxPoints = interval === "day" ? "30" : interval === "week" ? "14" : "13";
+  const query = new URLSearchParams({ from_date: window.from, interval, max_points: maxPoints });
   if (!window.openEnd) query.set("to_date", window.to);
   return `/api/v1/portfolio/value-history?${query}`;
 }
@@ -109,6 +119,22 @@ export function dashboardHistoryPoints<T extends { date: string; as_of: string }
   if (!window || !requestedKey || dataKey !== requestedKey || !Number.isFinite(now.getTime())) return [];
   return (data?.points || []).filter((point) => {
     const asOf = /(?:Z|[+-]\d\d:\d\d)$/.test(point.as_of) ? Date.parse(point.as_of) : NaN;
-    return point.date >= window.from && point.date <= window.to && Number.isFinite(asOf) && asOf <= now.getTime();
+    return point.date >= window.from && point.date <= window.to && Number.isFinite(asOf)
+      && asOf <= now.getTime() && new Date(asOf).toISOString().slice(0, 10) === point.date;
+  });
+}
+
+/** A missing or partial valuation must break the line, even with a numeric subtotal. */
+export function ledgerChartSeries(points: Record<string, unknown>[], now = new Date()) {
+  return points.map((point) => {
+    const date = String(point.date ?? "");
+    const positions = Number(point.positions_count ?? 0);
+    const missing = Array.isArray(point.missing_price_assets) ? point.missing_price_assets.length : 0;
+    const value = Number(point.total_value_eur);
+    const valid = date && date <= now.toISOString().slice(0, 10)
+      && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(value)
+      && point.total_value_eur != null && String(point.total_value_eur).trim() !== "";
+    const valued = !!valid && positions > 0 && point.valued_positions_count !== 0;
+    return { date, positions, missing, value, valued, complete: valued && missing === 0 };
   });
 }

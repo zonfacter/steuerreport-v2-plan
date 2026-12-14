@@ -167,9 +167,15 @@ def observed_requirements(
             if (verified is not None and verified.network == "solana"
                     and asset in identity_index.verified_legacy_solscan_assets and asset not in identity_index.problems):
                 mints = [verified.contract]
-        mint, identifier, reason = _identity_and_provider(
-            asset, mints, invalid_type, solana_observed, query.provider, mappings
-        ) if asset != "EUR" else (None, None, None)
+        # Nur ein ausdrücklich belegtes natives SOL darf den historischen wSOL-Proxy überspringen.
+        # Echte und fehlerhafte Mint-Angaben durchlaufen weiterhin die vollständige Prüfung.
+        if (asset == "SOL" and not mints and not invalid_type and identity_index is not None
+                and asset in identity_index.native_assets and asset not in identity_index.problems):
+            mint, identifier, reason = None, "solana" if query.provider == "coingecko" else "coingecko:solana", None
+        else:
+            mint, identifier, reason = _identity_and_provider(
+                asset, mints, invalid_type, solana_observed, query.provider, mappings
+            ) if asset != "EUR" else (None, None, None)
         provenance_mints = set(mints) | ({mint} if mint else set())
         if (asset in risk_keys or asset in spam_symbols
                 or provenance_mints & spam_mints

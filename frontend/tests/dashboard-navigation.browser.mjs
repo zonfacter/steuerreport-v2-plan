@@ -53,7 +53,9 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
           row("OLDER", "10", "stale", -5), row("MISSING", "0", "missing", null),
           row("REJECTED", "0", "missing", null),
         ];
-        data = { total_value_eur: assets.length ? "30" : "0", positions: assets,
+        data = { total_value_eur: assets.length ? "30" : "0",
+          positions: assets.map((row) => ({ ...row, balance_source: row.asset === "RECENT" ? "solana_wallet" : "ledger" })),
+          unpriced_live_assets: assets.length ? { solana_wallet: ["UNVERIFIED"] } : {},
           asset_summary: assets, account_summary: [], excluded_account_summary: [],
           valuation_coverage_status: assets.length ? "partial" : "empty", missing_price_assets: assets.length ? ["MISSING", "REJECTED"] : [],
           price_selection_diagnostics: assets.length ? [{ asset: "REJECTED", candidate_count: 1, future_count: 1 }] : [],
@@ -117,6 +119,23 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     await page.waitForFunction((year) => new URLSearchParams(location.hash.split("?")[1]).get("history_year") === year, String(current));
     assert.equal(await page.getByLabel("Gemeinsames Steuerjahr").inputValue(), "2024");
 
+    const rolling = page.getByLabel("Zeitraum der Ledger-Historie");
+    await rolling.selectOption("30");
+    await page.waitForFunction(() => location.hash.includes("history_days=30"));
+    await page.getByText("Stichtag:", { exact: false }).waitFor();
+    assert.equal(await historyYear.count(), 0);
+    assert.equal(await page.getByLabel("Gemeinsames Steuerjahr").inputValue(), "2024");
+    const start = new Date();
+    start.setUTCDate(start.getUTCDate() - 29);
+    assert.ok(requests.some((url) => url.pathname.endsWith("/value-history") &&
+      url.searchParams.get("from_date") === start.toISOString().slice(0, 10) &&
+      url.searchParams.get("interval") === "day" && !url.searchParams.has("to_date")));
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Zeitraum der Ledger-Historie"]')?.value === "30");
+    await page.getByText("Stichtag:", { exact: false }).waitFor();
+    await rolling.selectOption("");
+    await historyYear.waitFor();
+
     portfolioMode = "stored";
     await page.goto(`${origin}/#dashboard?tab=holdings&year=2024`);
     await page.reload();
@@ -128,6 +147,9 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     await holding("OLDER").getByText("Marktkurs veraltet", { exact: true }).waitFor();
     await holding("MISSING").getByText("Keine Marktbeobachtung gespeichert", { exact: true }).waitFor();
     await holding("RECENT").getByText("6,125", { exact: true }).waitFor();
+    await holding("RECENT").getByText("Gespeicherter Live-Anker · solana_wallet").waitFor();
+    await page.getByLabel("Ungeprüfte Wallet-Symbole").getByText(/UNVERIFIED/).waitFor();
+    assert.equal(await holding("UNVERIFIED").count(), 0);
     const statusReads = requests.filter((url) => url.pathname === "/api/v1/workspace/status").length;
     observedPrice = "7.375";
     await page.evaluate(() => window.dispatchEvent(new Event("steuerreport:market-observations-refresh")));
@@ -148,6 +170,10 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     await savedValue.getByRole("heading", { name: "Bewertung zur Prüfung" }).waitFor();
     await savedValue.getByText(/Kurszeitpunkt liegt in der Zukunft/).waitFor();
     assert.equal(await savedValue.getByRole("heading", { name: "30,00 EUR" }).count(), 0);
+    await page.goto(`${origin}/#dashboard?tab=holdings&year=2024`);
+    await page.getByRole("heading", { name: "Bewertung zur Prüfung" }).waitFor();
+    assert.equal(await page.getByRole("heading", { name: "30,00 EUR" }).count(), 0);
+    await holding("RECENT").getByText("Nicht bewertet").waitFor();
     assert.deepEqual(blocked, []);
   } finally {
     if (browser) await browser.close();

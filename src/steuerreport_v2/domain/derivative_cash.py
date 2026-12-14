@@ -8,6 +8,7 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.importers.source_profiles import normalize_column_name
 
 
+BITGET_LIQUIDATIONS = frozenset({"burst_close_long", "burst_close_short"})
 BITGET_NEUTRAL_ACTIONS = frozenset({"adjust_margin_ifm", "adjust_down_leverage", "adjust_up_leverage"})
 BITGET_DERIVATIVE_ACTIONS = frozenset({"open_long", "close_long", "open_short", "close_short", "contract_margin_settle_fee"})
 
@@ -28,12 +29,13 @@ def bitget_native_futures_financial_row(row: dict) -> bool:
 
 
 def bitget_usdt_liquidation_fee_evidenced(row: dict) -> bool:
-    """Browser financial record with an explicit USDT settlement coin and contract."""
+    """Eine fehlende Gebührenwährung nur aus einem vollständigen USDT-M-Beleg ableiten."""
+    contract = str(row.get("futures") or "").strip().upper()
     if not (
         bitget_native_futures_financial_row(row)
-        and str(row.get("type") or "").strip().lower() == "burst_close_long"
+        and str(row.get("type") or "").strip().lower() in BITGET_LIQUIDATIONS
         and str(row.get("coin") or "").strip().upper() == "USDT"
-        and str(row.get("futures") or "").strip().upper().endswith("USDT")
+        and contract.endswith("USDT") and contract[:-4].isalnum()
     ):
         return False
     try:
@@ -41,6 +43,14 @@ def bitget_usdt_liquidation_fee_evidenced(row: dict) -> bool:
                    for column in ("amount", "wallet balance"))
     except InvalidOperation:
         return False
+
+
+def bitget_liquidation_needs_fee_proof(row: dict) -> bool:
+    """Auch beim erneuten Normalisieren alter Belege die CSV-Prüfung anwenden."""
+    return (
+        str(row.get("type") or "").strip().lower().startswith("burst_close")
+        and not any(str(row.get(field) or "").strip() for field in ("fee_asset", "fee asset", "fee deducted in"))
+    )
 
 
 def derivative_raw_rows(store: DuckDbStore) -> dict[str, dict]:
@@ -98,6 +108,11 @@ def derivative_cash(event: CanonicalEvent, row: dict | None) -> DerivativeCash:
         return DerivativeCash((primary,), "unresolved", "fee_asset_missing")
     same_asset = event.fee_asset.upper() == event.asset.upper()
     if event.source.lower() == "bitget":
+        if bitget_liquidation_needs_fee_proof(row) and (
+            not bitget_usdt_liquidation_fee_evidenced(row)
+            or event.asset.upper() != "USDT" or not same_asset
+        ):
+            return DerivativeCash((primary,), "unresolved", "liquidation_fee_currency_unproven")
         if row.get("surplus/deduction (after fee)") not in (None, ""):
             if same_asset:
                 return DerivativeCash((primary,), "bitget_after_fee")

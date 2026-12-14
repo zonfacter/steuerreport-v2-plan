@@ -189,18 +189,20 @@ class PortfolioService:
             account = canonical_account_label(balance.account, account_aliases)
             key = (account, balance.asset)
             grouped_balances[key] = grouped_balances.get(key, Decimal("0")) + balance.quantity
+        balance_sources: dict[tuple[str, str], str] = {}
+        unpriced_live_assets: dict[str, list[str]] = {}
         self._apply_live_balance_anchor(
-            grouped_balances,
+            grouped_balances, sources=balance_sources, unpriced=unpriced_live_assets,
             account=self.KNOWN_JUP_WALLET,
             connector_id="jup_wallet",
         )
         self._apply_live_balance_anchor(
-            grouped_balances,
+            grouped_balances, sources=balance_sources, unpriced=unpriced_live_assets,
             account=self.PRIMARY_SOLANA_WALLET,
             connector_id="solana_wallet",
         )
-        self._apply_expected_zero_live_anchors(grouped_balances)
-        self._apply_binance_live_product_anchor(grouped_balances)
+        self._apply_expected_zero_live_anchors(grouped_balances, balance_sources, unpriced_live_assets)
+        self._apply_binance_live_product_anchor(grouped_balances, sources=balance_sources)
         selection = self._current_portfolio_prices()
         prices = selection.selected
         positions: list[PortfolioPosition] = []
@@ -214,12 +216,14 @@ class PortfolioService:
                 continue
             if self._is_transfer_counterparty_account(account) or self._is_current_source_excluded_account(account, asset):
                 continue
+            balance_source = balance_sources.get((account, asset), "ledger")
             price = fiat_price_point(asset) or prices.get(asset)
             if price is None:
                 missing.add(asset)
                 diagnostic = selection.diagnostics.get(asset)
                 position = PortfolioPosition(
                     account=account,
+                    balance_source=balance_source,
                     asset=asset,
                     quantity=quantity,
                     price_conflict=diagnostic.latest_timestamp_conflict if diagnostic else False,
@@ -234,6 +238,7 @@ class PortfolioService:
             value = quantity * price.price_eur
             position = PortfolioPosition(
                 account=account,
+                balance_source=balance_source,
                 asset=asset,
                 quantity=quantity,
                 price_eur=price.price_eur,
@@ -251,6 +256,7 @@ class PortfolioService:
 
         return PortfolioSnapshot(
             positions=positions,
+            unpriced_live_assets=unpriced_live_assets,
             total_value_eur=total,
             asset_summary=self._asset_summary(positions),
             account_summary=self._account_summary(positions),
@@ -394,23 +400,20 @@ class PortfolioService:
         max_points: int = 72,
     ) -> PortfolioValueHistoryReport:
         ledger_start, _ = self._ledger_date_bounds()
-        current_time = None if to_date else datetime.now(timezone.utc)
-        requested_to = self._normalize_as_of(to_date).date() if to_date else current_time.date()
-        default_from = max(
-            min(ledger_start or requested_to, requested_to),
-            requested_to - timedelta(days=730),
-        )
-        requested_from = (
-            self._normalize_as_of(from_date).date()
-            if from_date
-            else default_from
-        )
-        if requested_from > requested_to:
-            if current_time is not None:
-                requested_from = requested_to
-            else:
-                requested_from, requested_to = requested_to, requested_from
+        now = datetime.now(timezone.utc)
+        requested_to = self._normalize_as_of(to_date).date() if to_date else now.date()
+        requested_from = self._normalize_as_of(from_date).date() if from_date else None
+        if to_date and requested_from and requested_from > requested_to:
+            requested_from, requested_to = requested_to, requested_from
 
+        # Auch ein explizites heutiges Enddatum kann keine künftigen
+        # Ereignisse oder Preise am Ende des Tages belegen.
+        requested_to = min(requested_to, now.date())
+        if requested_from is None:
+            bounded_start = date.fromordinal(max(1, requested_to.toordinal() - 730))
+            requested_from = max(ledger_start or requested_to, bounded_start)
+        requested_from = min(requested_from, requested_to)
+        current_time = now if requested_to == now.date() else None
         normalized_interval = self._normalize_history_interval(interval, requested_from, requested_to)
         safe_max_points = min(max(int(max_points), 2), 366)
         markers = self._history_mark_dates(
@@ -445,6 +448,7 @@ class PortfolioService:
             position_accounts: set[str] = set()
             position_assets: set[str] = set()
             positions_count = 0
+            valued_count = 0
             for (account, asset), quantity in grouped_balances.items():
                 if self._is_zero_quantity(quantity):
                     continue
@@ -456,8 +460,8 @@ class PortfolioService:
                     allow_derived=False,
                 )
                 if price is None:
-                    missing.add(asset)
                     if not self._is_portfolio_excluded_account(account):
+                        missing.add(asset)
                         positions_count += 1
                         position_accounts.add(account)
                         position_assets.add(asset)
@@ -467,6 +471,7 @@ class PortfolioService:
                     excluded_total += value
                 else:
                     total += value
+                    valued_count += 1
                     positions_count += 1
                     position_accounts.add(account)
                     position_assets.add(asset)
@@ -476,6 +481,7 @@ class PortfolioService:
                     as_of=marker_at,
                     total_value_eur=total,
                     positions_count=positions_count,
+                    valued_positions_count=valued_count,
                     assets_count=len(position_assets),
                     accounts_count=len(position_accounts),
                     excluded_value_eur=excluded_total,
@@ -498,7 +504,7 @@ class PortfolioService:
                 "Balance-Ledger bis Stichtag, unabhaengig belegte EUR-Preise am selben "
                 "UTC-Kalendertag bis zum Stichtag; EUR als fester Referenzwert. "
                 "Positionen ohne zulaessigen Preis fehlen im ausgewiesenen Teilwert. "
-                "Ohne ausdrueckliches Enddatum endet der aktuelle Punkt zum Abfragezeitpunkt. "
+                "Der heutige Punkt endet auch bei spaeterem Enddatum zum Abfragezeitpunkt. "
                 "Transfer-/Bridge-Gegenparteien aus dem "
                 "Besitzwert ausgeklammert. Event-Quotes werden nicht als Portfolio-"
                 "Stichtagspreise verwendet. "
@@ -1404,6 +1410,8 @@ class PortfolioService:
         *,
         account: str,
         connector_id: str,
+        sources: dict[tuple[str, str], str] | None = None,
+        unpriced: dict[str, list[str]] | None = None,
     ) -> None:
         if not self._connector_live_snapshot_is_current(connector_id):
             return
@@ -1422,17 +1430,25 @@ class PortfolioService:
                 and fiat_price_point(asset) is None
                 and prices.get(asset.upper()) is None
             ):
+                # Unbekannte Wallet-Token können Spam sein. Sichtbar machen,
+                # ohne daraus Eigentum, Steuerlose oder einen Nullwert abzuleiten.
+                if unpriced is not None and not self._is_zero_quantity(quantity):
+                    unpriced.setdefault(connector_id, []).append(asset)
                 continue
             grouped_balances[(account, asset)] = quantity
+            if sources is not None:
+                sources[(account, asset)] = connector_id
 
     def _apply_expected_zero_live_anchors(
         self,
         grouped_balances: dict[tuple[str, str], Decimal],
+        sources: dict[tuple[str, str], str],
+        unpriced: dict[str, list[str]],
     ) -> None:
         for account, connector_id in (("bitget", "bitget"), ("pionex", "pionex")):
             if self._connector_live_snapshot_is_current(connector_id):
                 self._apply_live_balance_anchor(
-                    grouped_balances,
+                    grouped_balances, sources=sources, unpriced=unpriced,
                     account=account,
                     connector_id=connector_id,
                 )
@@ -1444,6 +1460,8 @@ class PortfolioService:
     def _apply_binance_live_product_anchor(
         self,
         grouped_balances: dict[tuple[str, str], Decimal],
+        *,
+        sources: dict[tuple[str, str], str] | None = None,
     ) -> None:
         if not self._connector_live_snapshot_is_current("binance"):
             return
@@ -1460,17 +1478,17 @@ class PortfolioService:
             account = self._live_snapshot_account_label(snapshot)
             key = (account, snapshot["asset"])
             grouped_balances[key] = grouped_balances.get(key, Decimal("0")) + snapshot["quantity"]
+            if sources is not None:
+                sources[key] = "binance"
 
     def _connector_live_snapshot_is_current(self, connector_id: str) -> bool:
         latest_at = self._latest_live_snapshot_at(connector_id)
         if latest_at is None:
             return False
-        if connector_id not in self.CEX_LIVE_CONNECTORS:
-            return True
-        comparable = latest_at
-        if comparable.tzinfo is None:
-            comparable = comparable.replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - comparable).days <= self.LIVE_STALE_AFTER_DAYS
+        elapsed = datetime.now(timezone.utc) - self._comparable_utc(latest_at)
+        if elapsed < timedelta(0):
+            return False
+        return connector_id not in self.CEX_LIVE_CONNECTORS or elapsed.days <= self.LIVE_STALE_AFTER_DAYS
 
     def _latest_live_balance_snapshot_rows(self, connector_id: str) -> list[dict[str, object]]:
         anchor_status, anchor_at = self._latest_live_connector_anchor(connector_id)
@@ -3189,11 +3207,9 @@ class PortfolioService:
         ordered = sorted(day for day in markers if start <= day <= end)
         if len(ordered) <= max_points:
             return ordered
-        stride = max(1, len(ordered) // max_points)
-        downsampled = ordered[::stride]
-        if ordered[-1] not in downsampled:
-            downsampled.append(ordered[-1])
-        return downsampled[: max_points - 1] + [ordered[-1]] if len(downsampled) > max_points else downsampled
+        # Die beiden Ränder bleiben erhalten. Ein ganzzahlig abgerundeter
+        # Schritt mit abgeschnittenem Ende würde die letzte Zeitspanne verzerren.
+        return [ordered[index * (len(ordered) - 1) // (max_points - 1)] for index in range(max_points)]
 
     def _add_months(self, source: date, months: int) -> date:
         month_index = source.month - 1 + months

@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import re
 import zipfile
 
 
@@ -68,6 +69,13 @@ def test_release_excludes_case_work_runtime_and_originals():
         "frontend/public/ki-einsatzleitfaden.pdf", "docs/KI_EINSATZLEITFADEN.md",
         "frontend/public/import-vorlagen/import-vorlagen.xlsx",
         "frontend/public/import-vorlagen/bitget.csv",
+        "frontend/public/import-vorlagen/mexc.csv",
+        "docs/RELEASE_0.2.0rc52.md", "docs/PRODUKTABNAHME.md",
+        "docs/portfolio-current-price-selection.md", "docs/market-prices-native-docker.md",
+        "docs/MARKTPREISE_TAGESABRUF.md",
+        "docs/audit/LEGACY_NACHWEISE_2026-12-14.md",
+        "docs/audit/ISSUE19_WORKFLOW_NACHINVENTUR_2026-11-15.md",
+        "docs/ISSUE_44_FX_BACKFILL_GRENZEN.md",
     ):
         assert builder.software_path(name), name
 
@@ -84,6 +92,37 @@ def test_release_zip_is_reproducible_and_preserves_bytes(tmp_path):
     with zipfile.ZipFile(first) as archive:
         assert archive.testzip() is None
         assert archive.read("src/source.py") == source.read_bytes()
+
+
+def test_release_contains_local_links_from_entry_points():
+    builder = _builder()
+    for guide in ("README.md", "docs/PRODUKTABNAHME.md", "docs/RELEASE_0.2.0rc52.md",
+                  "docs/audit/LEGACY_NACHWEISE_2026-12-14.md", "docs/MARKTPREISE_TAGESABRUF.md",
+                  "docs/market-prices-native-docker.md", "docs/INBETRIEBNAHME.md"):
+        path = builder.ROOT / guide
+        for href in re.findall(r"\]\(([^ )]+)", path.read_text(encoding="utf-8")):
+            name = href.split("#", 1)[0]
+            if not name or name.startswith(("https:", "http:", "/", "mailto:")):
+                continue
+            target = (path.parent / name).resolve()
+            assert target.is_file() and builder.software_path(target.relative_to(builder.ROOT).as_posix()), (guide, href)
+
+
+def test_release_delivers_versioned_documents_and_nested_frontend_files(tmp_path):
+    builder = _builder()
+    assert builder.software_path(".gitattributes")
+    for path in builder.DOCUMENTS | builder.PUBLIC_DOCUMENTS:
+        assert (builder.ROOT / path).is_file(), path
+    frontend = tmp_path / "source/frontend/dist"
+    (frontend / "assets").mkdir(parents=True)
+    (frontend / "index.html").write_bytes(b"<title>test</title>")
+    (frontend / "assets/app.js").write_bytes(b"// test")
+    (tmp_path / "SOURCE_MANIFEST.json").write_text('{"files":[],"version":"test"}')
+    builder.package(tmp_path)
+    with zipfile.ZipFile(tmp_path / "distributions/steuerreport-v2-test-frontend.zip") as archive:
+        assert archive.testzip() is None
+        assert archive.namelist() == ["assets/app.js", "index.html"]
+        assert archive.read("assets/app.js") == b"// test"
 
 
 def test_privacy_guard_rejects_new_hardcoded_wallet_defaults(tmp_path):

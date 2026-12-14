@@ -824,6 +824,9 @@ class ExternalPriceBackfillService:
                 plan[symbol] = configured, "token_risk_spam_review"
             elif symbol in problems:
                 plan[symbol] = None, problems[symbol]
+            elif (configured and configured.operator_mapping
+                  and symbol not in identities.identities and symbol not in identities.native_assets):
+                plan[symbol] = None, "price_mapping_identity_unbound"
             else:
                 plan[symbol] = self._current_asset_choice(
                     symbol, configured, mappings.get(symbol, {}), identities.identities.get(symbol),

@@ -180,7 +180,10 @@ def _confirmed_input(client, request):
     ("BTC", "bitcoin", False),
     ("ETH", "ethereum", False),
     ("ETH", "ethereum", True),
-], ids=["btc", "eth", "eth-frankfurter-single-day"])
+    ("BCH", "bitcoin-cash", False),
+    ("DOGE", "dogecoin", False),
+    ("SOL", "solana", False),
+], ids=["btc", "eth", "eth-frankfurter-single-day", "bch", "doge", "sol"])
 def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(
     tmp_path, monkeypatch, symbol, network, single_day,
 ):
@@ -240,6 +243,8 @@ def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(
     assert not preview["writes_financial_data"] and not store.list_price_points()
     assert checks["asset_original"]["provider_id"] == f"{symbol}-USD"
     assert preview["rows"][0]["asset"] == symbol
+    assert preview["rows"][0]["native_network"] == network
+    assert preview["rows"][0]["identity_basis"] == "original_native_network"
     assert str(cache) not in response.text and submit["asset_original_base64"] not in response.text
     assert checks["asset_original"]["price_observed_at"] is checks["fx_original"]["fx_observed_at"] is None
     assert preview["rows"][0]["valuation_origin"]["price_observed_at"] is None
@@ -317,6 +322,14 @@ def test_v1_fx_confirmed_preview_recalculates_once_and_preserves_old_package(
         reopened, = DuckDbStore(store.path).list_price_points()
         assert reopened.price_id == price.price_id and reopened.price_eur == expected_eur
     assert acquired.source_sha256 == [submit["expected_asset_sha256"], submit["expected_fx_sha256"]]
+    report = client.get(preview_route + f"/prices/{price.price_id}/evidence")
+    assert report.status_code == 200, report.text
+    linked = report.json()["data"]["originals"]
+    assert {item["sha256"] for item in linked} == set(acquired.source_sha256)
+    for item in linked:
+        content = client.get(item["download_url"])
+        assert content.status_code == 200
+        assert hashlib.sha256(content.content).hexdigest() == item["sha256"]
     gate = AsOfPriceGateService(store).report(as_of=day.replace(hour=13))
     candidate, = [row for row in gate.candidates if row.asset == symbol]
     assert not gate.strict_ready and not candidate.price_time.strict_eligible

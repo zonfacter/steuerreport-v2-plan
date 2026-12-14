@@ -52,10 +52,12 @@ def _request(content, connection, scope, filename="native.csv", *, encoded=False
     )
 
 
-def test_native_usdt_m_liquidation_preserves_signed_cash_and_fee(application):
+@pytest.mark.parametrize("action", ["burst_close_long", "burst_close_short"])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_native_usdt_m_liquidation_preserves_signed_cash_and_fee(application, action, encoded):
     store, service, connection = application
-    content = _FUTURES_HEADER + "FIXTURE,2025-01-02T12:00:00Z,USDT,DEMOUSDT,Single-asset,burst_close_long,-8.40,-0.15,91.45\n"
-    request = _request(content, connection, "usdt_futures")
+    content = _FUTURES_HEADER + f"FIXTURE,2025-01-02T12:00:00Z,USDT,DEMOUSDT,Single-asset,{action},-8.40,-0.15,91.45\n"
+    request = _request(content, connection, "usdt_futures", encoded=encoded)
     assert service.preview(request).can_execute
     import_result = service.execute(request)
     event, = store.list_canonical_events()
@@ -64,24 +66,42 @@ def test_native_usdt_m_liquidation_preserves_signed_cash_and_fee(application):
         "derivative", Decimal("-8.40"), "USDT", Decimal("-0.15"),
     )
     raw = derivative_raw_rows(store)[event.event_id]
-    assert derivative_cash(event, raw).policy == "bitget_signed_separate_fee"
-    position, = BalanceLedgerBuilder(store).positions()
+    cash = derivative_cash(event, raw)
+    assert cash.policy == "bitget_signed_separate_fee"
+    assert cash.legs == (("USDT", Decimal("-8.40")), ("USDT", Decimal("-0.15")))
+    assert cash.review_reason is None
+    original, = store.list_raw_objects(import_result.batch.batch_id)
+    assert original.row_number == 1 and original.raw_object_id == event.raw_object_id
+    assert json.loads(original.payload_json)["Type"] == action
+    assert not service.preview(request).can_execute
+    assert len(store.list_import_batches()) == 1
+    replay, = RawNormalizer(store).normalize_batch(import_result.batch.batch_id)
+    assert replay.event_id == event.event_id
+    assert store.list_canonical_events() == [event]
+    insufficient = derivative_cash(event, {**raw, "wallet balance": ""})
+    assert insufficient.legs == (("USDT", Decimal("-8.40")),)
+    assert insufficient.review_reason == "liquidation_fee_currency_unproven"
+    ledger = BalanceLedgerBuilder(store)
+    ledger.rebuild()
+    position, = ledger.positions()
     assert position.quantity == Decimal("-8.55")
-    assert store.list_raw_objects(import_result.batch.batch_id)[0].row_number == 1
+    assert len(store.list_canonical_events()) == 1
 
 
+@pytest.mark.parametrize("action", ["burst_close_long", "burst_close_short"])
 @pytest.mark.parametrize(("filename", "coin", "symbol", "scope", "message"), [
     ("native.csv", "BTC", "DEMOUSD", "usdt_futures", "Abrechnungswaehrung widerspricht USDT-M"),
     ("native.csv", "USDC", "DEMOUSDC", "usdt_futures", "Abrechnungswaehrung widerspricht USDT-M"),
     ("Exported Coin-M Futures transactions fixture.csv", "USDT", "DEMOUSDT", "usdt_futures", "nicht unterstuetzt"),
     ("native.csv", "USDT", "DEMOUSDT", "spot", "Futures-Beleg widerspricht"),
     ("native.csv", "USDT", "DEMOUSD", "usdt_futures", "ohne belegte Gebuehrenwaehrung"),
+    ("native.csv", "USDT", "USDT", "usdt_futures", "ohne belegte Gebuehrenwaehrung"),
 ])
 def test_liquidation_fee_requires_the_proven_product_and_settlement(
-    application, filename, coin, symbol, scope, message,
+    application, filename, coin, symbol, scope, message, action,
 ):
     store, service, connection = application
-    content = _FUTURES_HEADER + f"FIXTURE,2025-01-02T12:00:00Z,{coin},{symbol},Single-asset,burst_close_long,-2,-0.2,5\n"
+    content = _FUTURES_HEADER + f"FIXTURE,2025-01-02T12:00:00Z,{coin},{symbol},Single-asset,{action},-2,-0.2,5\n"
     preview = service.preview(_request(content, connection, scope, filename))
     assert not preview.can_execute
     assert preview.preview is not None
@@ -89,13 +109,22 @@ def test_liquidation_fee_requires_the_proven_product_and_settlement(
     assert store.list_import_batches() == []
 
 
-def test_liquidation_with_incomplete_cash_record_stays_open(application):
-    _, service, connection = application
-    content = _FUTURES_HEADER + "FIXTURE,2025-01-02T12:00:00Z,USDT,DEMOUSDT,Single-asset,burst_close_long,-8.40,-0.15,\n"
+@pytest.mark.parametrize(("action", "amount", "balance"), [
+    ("burst_close_long", "-8.40", ""),
+    ("burst_close_short", "-8.40", ""),
+    ("burst_close_short", "-8.40", "NaN"),
+    ("burst_close_short", "Infinity", "0"),
+    ("burst_close_other", "-8.40", "91.45"),
+    ("burst_close_short_extra", "-8.40", "91.45"),
+])
+def test_liquidation_without_exact_direction_and_cash_record_stays_open(application, action, amount, balance):
+    store, service, connection = application
+    content = _FUTURES_HEADER + f"FIXTURE,2025-01-02T12:00:00Z,USDT,DEMOUSDT,Single-asset,{action},{amount},-0.15,{balance}\n"
     preview = service.preview(_request(content, connection, "usdt_futures"))
     assert not preview.can_execute
     assert preview.preview is not None
     assert any("ohne belegte Gebuehrenwaehrung" in reason for reason in preview.preview.blocking_reasons)
+    assert store.list_import_batches() == []
 
 
 @pytest.mark.parametrize("encoded", [False, True])

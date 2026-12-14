@@ -1,5 +1,9 @@
 # #19: Nachinventur der Fachbedienwege
 
+Der [Nachtrag vom 14. Dezember 2026](LEGACY_NACHWEISE_2026-12-14.md)
+ordnet die früheren Hilfswege ein und dokumentiert, welche Nachweise zur
+Laufzeit, Kursübernahme und Archivintegrität inzwischen vorliegen.
+
 Quellinventur an Basis `8f3681d2d12be430cbb627ed731091bf0ba77a3f`.
 Keine erneute reale Legacy-DB-, Container- oder Providerpruefung. Die Tabelle
 beschreibt implementierte Wege und vorhandenen Testcode, keinen vollstaendigen

@@ -184,3 +184,25 @@ def test_current_apply_rechecks_identity_changed_during_provider_call(current):
     assert current.calls[0][:2] == ("coins.llama.fi", f"/prices/current/{WRAPPED_ID}")
     assert result["data"]["pipeline_status"] == "not_started"
     assert not current.store.list_price_points() and not current.rebuilds
+
+
+def test_current_cex_ticker_without_network_is_not_sent_to_provider(current):
+    observe(current.store, "BTC", source="bitget", original={"asset": "BTC"})
+    response = request_current(current, ["BTC"])
+    row, = response["data"]["jobs"]
+    assert row["status"] == "skipped"
+    assert row["additional_reasons"] == ["price_mapping_exchange_evidence_missing"]
+    assert not current.calls and not current.store.list_price_points() and not current.rebuilds
+
+
+def test_current_operator_mapping_alone_never_creates_a_price(current):
+    from steuerreport_v2.contracts.historical_prices import PriceMapping
+    from steuerreport_v2.domain.historical_prices import HistoricalPriceService
+
+    observe(current.store, "AMBIGUOUS", source="synthetic", original={"asset": "AMBIGUOUS"})
+    HistoricalPriceService(current.store).save_mapping(PriceMapping(asset="AMBIGUOUS", coingecko_id="price-test"))
+    result = request_current(current, ["AMBIGUOUS"])
+    job, = result["data"]["jobs"]
+    assert job["reason"] == "current_price_identity_unproved"
+    assert job["additional_reasons"] == ["price_mapping_identity_unbound"]
+    assert not current.calls and not current.rebuilds and not current.store.list_price_points()

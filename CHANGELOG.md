@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.2.0rc52 - 2026-12-14 (Releasekandidat)
+
+- Bitget erkennt getrennt ausgewiesene USDT-Gebühren für Long- und
+  Short-Liquidationen anhand derselben Finanzbelege. Der erneute Import
+  behält Konto, Rohzeile und den einmaligen Gebührenabzug.
+- Die Ledger-Historie reicht bis zum Abfragezeitpunkt. Sie bietet vier
+  rollierende Zeiträume und kennzeichnet Lücken. Bestände zeigen ihre
+  Mengenquelle und ungeprüfte Wallet-Symbole getrennt.
+- Ein optionaler Tagesabruf sammelt Marktbeobachtungen außerhalb der
+  Steuerdatenbank. Die Einrichtung umfasst Zeitzone, Tageslimit und
+  Abbruch. Die Voreinstellung bleibt ausgeschaltet.
+- Die historische Kursprüfung vergleicht V1-Kandidaten mit den Originalen
+  für den USD-Kurs und den EUR-Wechselkurs direkt im Browserablauf.
+  Widersprüchliche Identitäten bleiben offen.
+- Der Offlinevergleich prüft zusätzlich die gespeicherten Derivatebeträge
+  und die Erhaltung der Quellen und Archivbezüge.
+- Die Imageprüfung lädt nach dem Neustart die archivierte PDF-Datei
+  über die ausgelieferte Oberfläche und prüft ihre SHA-256-Summe.
+- Das Softwarepaket enthält die MEXC-Vorlage. Benutzerhandbuch, Importhilfe
+  und KI-Leitfaden tragen dieselbe Version.
+
 ## 0.2.0rc51 - 2026-12-13 (Releasekandidat)
 
 - Gebühren im erhaltenen Token eines Krypto-Swaps zeigen im Kursnachweis

@@ -1,8 +1,9 @@
 # Historische EUR-Preise
 
-Stand: 28.10.2026, Bedienablauf fuer 0.2.0rc32 (Releasekandidat).
-Keine steuerliche oder rechtliche Freigabe. Lokale Ergebnisse und gesonderte
-Releasebelege sind in den rc32-Releasehinweisen getrennt ausgewiesen.
+Ergänzt am 14.12.2026 um den Belegabgleich für den V1-Preiscache.
+Der ursprüngliche Bedienablauf vom 28.10.2026 beschreibt 0.2.0rc32.
+Die Belege für diesen älteren Releasekandidaten gelten ausschließlich für
+den damaligen Stand. Keine steuerliche oder rechtliche Freigabe.
 
 Entwicklungshinweis vom 15.11.2026: Dieser Vorschau-/Uebernahmeablauf bleibt
 vom Journal der aelteren direkten Preisbackfills getrennt. Die neue lesende
@@ -10,6 +11,17 @@ Auskunft fuer historische **Direktabrufe** ist im Expertenbereich und unter
 `/api/v1/prices/backfill/external/status` vorgesehen. Ihre Kennung ist nicht
 die UUID einer hier beschriebenen Sammlung/Vorschau. Details und Grenzen:
 [Preisauftraege und Speicherbelege](ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md).
+
+## Originalbelege aus der Altinstallation
+
+Für einen offenen Tag mit belegtem nativem Netzwerk lässt sich direkt in
+der Tabelle **V1-Originale prüfen** wählen. Das funktioniert für BTC, ETH,
+SOL, BCH und DOGE. Die [Quellenübersicht mit Einrichtung und Prüffall](market-prices-native-docker.md)
+beschreibt die V1-Datenbank sowie das erwartete Format beider JSON-Dateien.
+Ein Yahoo-Tagesabschluss und eine Frankfurter-Tagesreferenz bleiben ohne
+bestätigte Kursuhrzeit. Der Vergleich löst keinen externen Abruf aus.
+Nach dem Abgleich kann eine isolierte Vorschau erstellt werden. Übernahme
+und Neuberechnung bleiben gesonderte Entscheidungen.
 
 ## Ohne KI Bedienen
 
@@ -135,9 +147,10 @@ Serverabschnitt gegebenenfalls ueber seine Vorgangs-ID pruefen.
    Auftrag. Alte Vorschauen ohne Gesamtbudget werden nicht automatisch
    fortgesetzt. Ein erreichtes Gesamtbudget wird beim Fortsetzen nicht
    zurueckgesetzt; ein weiterer Suchlauf erfordert eine neue bewusste Planung.
-9. Heutige Portfolio-Marktpreise separat planen/abrufen. Dieser bestehende
-   Abruf kann Preise speichern und die Pipeline neu berechnen; vorherige
-   Bestaetigung beachten. Er ersetzt keine fehlenden historischen Bewertungen.
+9. Heutige Portfolio-Marktpreise getrennt über die
+   [Marktbeobachtung](MARKTPREISE_TAGESABRUF.md) planen. Sie ersetzt keine
+   historische Bewertung. Der ältere direkte Portfolio-Backfill kann
+   demgegenüber Preise ins Ledger schreiben und die Pipeline neu berechnen.
 
 Die globalen und anbieterspezifischen Limits werden unter Einrichtung ->
 Abrufsteuerung eingestellt. Die Einrichtung verlinkt auch die Preiszuordnung.

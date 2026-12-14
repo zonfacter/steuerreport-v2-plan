@@ -6421,6 +6421,94 @@
         "title": "ApiResponse[LocalAiYearPackageQaStatus]",
         "type": "object"
       },
+      "ApiResponse_MarketCancellation_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketCancellation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[MarketCancellation]",
+        "type": "object"
+      },
+      "ApiResponse_MarketObservationHistory_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketObservationHistory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[MarketObservationHistory]",
+        "type": "object"
+      },
       "ApiResponse_MarketObservationSnapshot_": {
         "properties": {
           "data": {
@@ -6463,6 +6551,50 @@
           }
         },
         "title": "ApiResponse[MarketObservationSnapshot]",
+        "type": "object"
+      },
+      "ApiResponse_MarketScheduleStatus_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketScheduleStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[MarketScheduleStatus]",
         "type": "object"
       },
       "ApiResponse_MobileConnectorPairing_": {
@@ -41450,6 +41582,21 @@
         "title": "ManualPriceEvidenceFile",
         "type": "object"
       },
+      "MarketCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "MarketCancellation",
+        "type": "object"
+      },
       "MarketObservation": {
         "properties": {
           "asset": {
@@ -41484,8 +41631,11 @@
             "type": "string"
           },
           "provider": {
-            "const": "defillama",
             "default": "defillama",
+            "enum": [
+              "defillama",
+              "coingecko"
+            ],
             "title": "Provider",
             "type": "string"
           },
@@ -41496,9 +41646,21 @@
             "type": "string"
           },
           "source": {
-            "const": "defillama:frankfurter",
             "default": "defillama:frankfurter",
+            "enum": [
+              "defillama:frankfurter",
+              "coingecko:frankfurter"
+            ],
             "title": "Source",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "manual",
+            "enum": [
+              "manual",
+              "daily"
+            ],
+            "title": "Trigger",
             "type": "string"
           },
           "usd_eur": {
@@ -41520,6 +41682,34 @@
         "title": "MarketObservation",
         "type": "object"
       },
+      "MarketObservationHistory": {
+        "properties": {
+          "from_date": {
+            "format": "date",
+            "title": "From Date",
+            "type": "string"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/MarketObservation"
+            },
+            "title": "Observations",
+            "type": "array"
+          },
+          "through_date": {
+            "format": "date",
+            "title": "Through Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_date",
+          "through_date",
+          "observations"
+        ],
+        "title": "MarketObservationHistory",
+        "type": "object"
+      },
       "MarketObservationRefresh": {
         "additionalProperties": false,
         "properties": {
@@ -41539,6 +41729,15 @@
             "minimum": 1.0,
             "title": "Max Requests",
             "type": "integer"
+          },
+          "provider": {
+            "default": "defillama",
+            "enum": [
+              "defillama",
+              "coingecko"
+            ],
+            "title": "Provider",
+            "type": "string"
           },
           "request_id": {
             "format": "uuid",
@@ -41574,7 +41773,10 @@
                   "market_provider_unavailable",
                   "market_quotes_incomplete",
                   "market_no_eligible_assets",
-                  "market_run_interrupted"
+                  "market_run_interrupted",
+                  "market_run_cancelled",
+                  "market_clock_backwards",
+                  "market_history_full"
                 ],
                 "type": "string"
               },
@@ -41610,13 +41812,284 @@
               "running",
               "complete",
               "partial",
-              "interrupted"
+              "interrupted",
+              "cancelled"
             ],
             "title": "Status",
             "type": "string"
           }
         },
         "title": "MarketObservationSnapshot",
+        "type": "object"
+      },
+      "MarketRunStatus": {
+        "properties": {
+          "attempted_requests": {
+            "default": 0,
+            "maximum": 12.0,
+            "minimum": 0.0,
+            "title": "Attempted Requests",
+            "type": "integer"
+          },
+          "provider": {
+            "default": "defillama",
+            "enum": [
+              "defillama",
+              "coingecko"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "market_budget_exhausted",
+                  "market_provider_unavailable",
+                  "market_quotes_incomplete",
+                  "market_no_eligible_assets",
+                  "market_run_interrupted",
+                  "market_run_cancelled",
+                  "market_clock_backwards",
+                  "market_history_full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "default": "running",
+            "enum": [
+              "idle",
+              "running",
+              "complete",
+              "partial",
+              "interrupted",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "manual",
+            "enum": [
+              "manual",
+              "daily"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "started_at"
+        ],
+        "title": "MarketRunStatus",
+        "type": "object"
+      },
+      "MarketSchedule": {
+        "additionalProperties": false,
+        "properties": {
+          "assets": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Assets",
+            "type": "array"
+          },
+          "daily_limit": {
+            "default": 60,
+            "maximum": 60.0,
+            "minimum": 1.0,
+            "title": "Daily Limit",
+            "type": "integer"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "max_requests": {
+            "default": 4,
+            "maximum": 12.0,
+            "minimum": 2.0,
+            "title": "Max Requests",
+            "type": "integer"
+          },
+          "provider": {
+            "default": "defillama",
+            "enum": [
+              "defillama",
+              "coingecko"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "time_local": {
+            "default": "08:00",
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Time Local",
+            "type": "string"
+          },
+          "timezone": {
+            "default": "Europe/Berlin",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Timezone",
+            "type": "string"
+          }
+        },
+        "title": "MarketSchedule",
+        "type": "object"
+      },
+      "MarketScheduleStatus": {
+        "properties": {
+          "budget_day": {
+            "format": "date",
+            "title": "Budget Day",
+            "type": "string"
+          },
+          "clock_backwards": {
+            "title": "Clock Backwards",
+            "type": "boolean"
+          },
+          "last_scheduled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Scheduled At"
+          },
+          "latest_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketRunStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run At"
+          },
+          "recovery_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Key"
+          },
+          "requests_today": {
+            "title": "Requests Today",
+            "type": "integer"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/MarketSchedule"
+          }
+        },
+        "required": [
+          "settings",
+          "revision",
+          "recovery_key",
+          "clock_backwards",
+          "next_run_at",
+          "last_scheduled_at",
+          "latest_run",
+          "requests_today",
+          "budget_day"
+        ],
+        "title": "MarketScheduleStatus",
+        "type": "object"
+      },
+      "MarketScheduleUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_external": {
+            "default": false,
+            "title": "Confirm External",
+            "type": "boolean"
+          },
+          "confirm_recovery": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Recovery"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/MarketSchedule"
+          }
+        },
+        "required": [
+          "settings",
+          "expected_revision"
+        ],
+        "title": "MarketScheduleUpdate",
         "type": "object"
       },
       "MexcCandidate": {
@@ -44962,6 +45435,18 @@
             "title": "Asset",
             "type": "string"
           },
+          "balance_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mengenbasis im aktuellen Bestand. ledger oder Kennung des verwendeten gespeicherten Live-Ankers.",
+            "title": "Balance Source"
+          },
           "price_conflict": {
             "default": false,
             "description": "Widerspruechliche Kurse zum juengsten geeigneten Preiszeitpunkt.",
@@ -45875,6 +46360,17 @@
             "title": "Total Value Semantics",
             "type": "string"
           },
+          "unpriced_live_assets": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Zus\u00e4tzliche Live-Symbole je Quelle ohne Ledger-Eintrag oder Preiszeile. Nicht als Besitz best\u00e4tigt.",
+            "title": "Unpriced Live Assets",
+            "type": "object"
+          },
           "unresolved_truncated_accounts": {
             "items": {
               "type": "string"
@@ -46630,6 +47126,18 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Value Eur",
             "type": "string"
+          },
+          "valued_positions_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Anzahl der in die Summe eingerechneten Positionen, ohne ausgeschlossene Konten.",
+            "title": "Valued Positions Count"
           }
         },
         "required": [
@@ -88553,7 +89061,7 @@
     "description": "Versionierte V2-API fuer das Web-Cockpit und kuenftige Android-/iOS-Clients. Decimal-Werte werden verlustfrei als JSON-Strings transportiert. Die API ist ohne vorgeschaltete Authentifizierung ausschliesslich fuer ein vertrauenswuerdiges LAN bestimmt und darf nicht direkt im Internet exponiert werden.",
     "summary": "Nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und Beleg-API",
     "title": "Steuerreport V2 API",
-    "version": "0.2.0rc51"
+    "version": "0.2.0rc52"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -100250,6 +100758,100 @@
         "x-mobile-surface": "expert-or-internal"
       }
     },
+    "/api/v1/prices/market-observations/cancel": {
+      "post": {
+        "description": "Cancel market observations. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "cancel_market_observations_api_v1_prices_market_observations_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketCancellation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MarketCancellation_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Market Observations",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/market-observations/history": {
+      "get": {
+        "description": "Market observation history. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "market_observation_history_api_v1_prices_market_observations_history_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 90,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MarketObservationHistory_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Market Observation History",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
     "/api/v1/prices/market-observations/refresh": {
       "post": {
         "description": "Refresh market observations. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
@@ -100292,6 +100894,74 @@
         ],
         "x-data-effect": "write",
         "x-long-running": true,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/prices/market-observations/schedule": {
+      "get": {
+        "description": "Market observation schedule. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "market_observation_schedule_api_v1_prices_market_observations_schedule_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MarketScheduleStatus_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Market Observation Schedule",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": false,
+        "x-mobile-surface": "expert-or-internal"
+      },
+      "post": {
+        "description": "Configure market schedule. Der Aufruf kann Daten, Entscheidungen, Jobs oder Belegartefakte schreiben. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "configure_market_schedule_api_v1_prices_market_observations_schedule_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketScheduleUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MarketScheduleStatus_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Configure Market Schedule",
+        "tags": [
+          "Prices"
+        ],
+        "x-data-effect": "write",
+        "x-long-running": false,
         "x-mobile-surface": "expert-or-internal"
       }
     },

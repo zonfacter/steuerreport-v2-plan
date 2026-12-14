@@ -241,8 +241,33 @@ def test_live_anchor_with_only_rejected_price_is_visible_as_unpriced(tmp_path, m
     snapshot = PortfolioService(store).snapshot()
     assert snapshot.positions[0].quantity == Decimal("2")
     assert snapshot.positions[0].value_eur is None
+    assert snapshot.positions[0].balance_source == "solana_wallet"
+    assert snapshot.unpriced_live_assets == {}
     assert snapshot.missing_price_assets == ["TEST"]
     assert snapshot.valuation_coverage_status == "partial"
+
+
+def test_unpriced_live_only_symbols_are_diagnostics_not_owned_assets(tmp_path, monkeypatch):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    add_balance(store, "EUR", "25")
+    monkeypatch.setattr(PortfolioService, "_connector_live_snapshot_is_current",
+                        lambda self, connector_id: connector_id == "solana_wallet")
+    monkeypatch.setattr(PortfolioService, "_stored_live_balance_snapshots",
+                        lambda self, connector_id: {"UNVERIFIED": Decimal("99"), "ZERO": Decimal("0")})
+    snapshot = PortfolioService(store).snapshot()
+    assert snapshot.unpriced_live_assets == {"solana_wallet": ["UNVERIFIED"]}
+    assert [(p.asset, p.balance_source) for p in snapshot.positions] == [("EUR", "ledger")]
+    assert snapshot.total_value_eur == 25
+    assert snapshot.missing_price_assets == []
+    assert len(store.list_canonical_events()) == 1
+
+
+def test_future_wallet_and_exchange_balances_cannot_replace_the_ledger(tmp_path, monkeypatch):
+    service = PortfolioService(DuckDbStore(tmp_path / "synthetic.duckdb"))
+    monkeypatch.setattr(service, "_latest_live_snapshot_at",
+                        lambda connector: datetime.now(timezone.utc) + timedelta(days=1))
+    assert not service._connector_live_snapshot_is_current("solana_wallet")
+    assert not service._connector_live_snapshot_is_current("binance")
 
 
 def test_full_price_coverage_does_not_claim_old_price_is_fresh(tmp_path):
@@ -257,3 +282,46 @@ def test_full_price_coverage_does_not_claim_old_price_is_fresh(tmp_path):
     audit = PortfolioService(store).valuation_audit()
     assert audit.valuation_coverage_status == "complete"
     assert audit.rows[0].current_price_status == "outdated"
+
+
+def test_ledger_price_changes_invalidate_an_inflight_snapshot_without_timeouts(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    add_balance(store, "TEST", "2")
+    client = TestClient(create_app(store))
+    ready, finish = Event(), Event()
+    method = PortfolioService.snapshot
+    path = "/api/v1/portfolio/snapshot"
+
+    def snapshot(service):
+        result = method(service)
+        if not ready.is_set():
+            ready.set()
+            assert finish.wait(60)
+        return result
+
+    monkeypatch.setattr(PortfolioService, "snapshot", snapshot)
+    # Der bisherige Lesestand wird erst nach Abschluss des Imports zurückgegeben.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(client.get, path)
+        try:
+            assert ready.wait(60)
+            saved = client.post("/api/v1/prices", json={
+                "asset": "TEST", "price_eur": "3", "priced_at": "2021-01-01T00:00:00Z", "source": "manual-test",
+            })
+            assert saved.status_code == 200
+        finally:
+            finish.set()
+        assert first.result().json()["data"]["missing_price_assets"] == ["TEST"]
+    assert Decimal(client.get(path).json()["data"]["total_value_eur"]) == 6
+    name = saved.json()["data"]["price"]["price_id"]
+    assert client.delete(f"/api/v1/prices/{name}").json()["data"]["deleted"]
+    assert client.get(path).json()["data"]["missing_price_assets"] == ["TEST"]
+    posted = client.post("/api/v1/prices/import/csv", json={
+        "content": "asset,price_eur,priced_at,source\nTEST,4,2021-01-01,unit-test\n",
+        "default_source": "unit-test",
+    })
+    assert posted.json()["data"]["imported_prices"] == 1
+    assert Decimal(client.get(path).json()["data"]["total_value_eur"]) == 8

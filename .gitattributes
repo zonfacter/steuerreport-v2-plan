@@ -20,3 +20,12 @@ tests/unit/test_tax_filing_audit_additional_review.py -text
 tests/unit/test_tax_filing_audit_identity_review.py -text
 tests/unit/test_tax_filing_audit_independent_review.py -text
 tests/unit/test_tax_filing_audit_io_review.py -text
+
+# Byteweise geprüfte Generatorausgaben müssen auch im Windows-Archiv LF behalten.
+frontend/public/import-vorlagen/*.csv text eol=lf
+frontend/public/importformate.html text eol=lf
+frontend/public/ki-einsatzleitfaden.html text eol=lf
+docs/IMPORTFORMATE.md text eol=lf
+docs/KI_EINSATZLEITFADEN.md text eol=lf
+docs/openapi/steuerreport-v2-openapi.json text eol=lf
+docs/626_API_ENDPOINT_REFERENZ_VOLLSTAENDIG_2026-07-05.md text eol=lf

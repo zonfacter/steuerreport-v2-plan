@@ -18,14 +18,14 @@ CASE_MODULES = {
     "lawyer_disclosure", "legal_email_archive", "legal_tax_documents",
     "property_documents",
 }
-ROOT_FILES = {".env.example", ".gitignore", ".dockerignore", ".gitleaks.toml", "Dockerfile", "compose.yml", "compose.ghcr.yml", "requirements-runtime.lock", "AGENTS.md", "README.md", "CHANGELOG.md", "pyproject.toml"}
+ROOT_FILES = {".gitattributes", ".env.example", ".gitignore", ".dockerignore", ".gitleaks.toml", "Dockerfile", "compose.yml", "compose.ghcr.yml", "requirements-runtime.lock", "AGENTS.md", "README.md", "CHANGELOG.md", "pyproject.toml"}
 PUBLIC_DOCUMENTS = {
     "frontend/public/benutzerleitfaden.html", "frontend/public/benutzerleitfaden.pdf",
     "frontend/public/import-vorlage.csv", "frontend/public/importformate.pdf",
     "frontend/public/ki-einsatzleitfaden.pdf",
     "frontend/public/import-vorlagen/import-vorlagen.xlsx",
     *(f"frontend/public/import-vorlagen/{source}.csv" for source in (
-        "manual-csv", "binance", "bitget", "pionex", "coinbase", "helium", "solana_rpc",
+        "manual-csv", "binance", "bitget", "pionex", "coinbase", "helium", "solana_rpc", "mexc",
     )),
 }
 DOCUMENTS = {
@@ -50,6 +50,16 @@ DOCUMENTS = {
     "docs/ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md",
     "docs/audit/BUCHUNGEN-ALT-DOCKER-OFFLINE.md",
     "docs/RELEASE_0.2.0rc46.md",
+    "docs/RELEASE_0.2.0rc52.md",
+    "docs/PRODUKTABNAHME.md",
+    "docs/portfolio-current-price-selection.md",
+    "docs/market-prices-native-docker.md",
+    "docs/MARKTPREISE_TAGESABRUF.md",
+    "docs/audit/LEGACY_NACHWEISE_2026-12-14.md",
+    "docs/audit/python-minimum-lock-issue47.md",
+    "docs/audit/2026-10-28/feature-parity.md",
+    "docs/audit/ISSUE19_WORKFLOW_NACHINVENTUR_2026-11-15.md",
+    "docs/ISSUE_44_FX_BACKFILL_GRENZEN.md",
     "docs/RELEASE_0.2.0rc51.md",
     "docs/RELEASE_0.2.0rc50.md",
     "docs/RELEASE_0.2.0rc49.md",
@@ -221,7 +231,7 @@ def package(output: Path) -> None:
         raise ValueError("Build the frontend before packaging.")
     write_zip(
         dist / f"steuerreport-v2-{manifest['version']}-frontend.zip",
-        [(str(path.relative_to(frontend)), path) for path in frontend.rglob("*") if path.is_file()],
+        [(path.relative_to(frontend).as_posix(), path) for path in frontend.rglob("*") if path.is_file()],
     )
     sums = []
     for path in sorted(dist.iterdir()):

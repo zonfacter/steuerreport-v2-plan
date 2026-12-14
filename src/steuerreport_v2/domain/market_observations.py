@@ -1,155 +1,94 @@
 """Expliziter Portfolio-Marktpreisabruf mit eigener privater Ablage."""
 from __future__ import annotations
 
-from contextlib import contextmanager
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-import fcntl
 import json
-import os
-from pathlib import Path
 import re
-import tempfile
+from threading import Event
 import time
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, Field
 
 from steuerreport_v2.contracts.market_observations import (
-    MarketObservation, MarketObservationRefresh, MarketObservationSnapshot, MarketReason, MarketStatus,
+    MarketObservation, MarketObservationHistory, MarketObservationRefresh, MarketObservationSnapshot,
+    MarketProvider, MarketReason, MarketRunStatus, MarketScheduleStatus, MarketScheduleUpdate, MarketTrigger,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
-from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
+from steuerreport_v2.domain.asset_identity import AssetIdentityIndex, NATIVE_PRICE_IDENTITIES
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.external_price_backfill import (
-    DEFAULT_CONFIG, DEFILLAMA_COINS_BASE_URL, FRANKFURTER_BASE_URL,
+    COINGECKO_BASE_URL, DEFAULT_CONFIG, DEFILLAMA_COINS_BASE_URL, FRANKFURTER_BASE_URL,
     ExternalPriceBackfillService, checked_eur_price,
 )
 from steuerreport_v2.domain.historical_fx import select_fx_reference
-from steuerreport_v2.domain.request_limits import RequestLimitError
+from steuerreport_v2.domain.market_journal import (
+    MAX_ASSETS, MAX_DAILY_REQUESTS, MAX_OBSERVATIONS,
+    MarketCancellationSignal, MarketClockError, MarketJournal, MarketRecoveryRequired,
+    MarketRefreshBusy, MarketRevisionConflict, MarketRun, MarketState, _refresh_lock,
+)
+from steuerreport_v2.domain.request_limits import RequestCancelled, RequestLimitError
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
-from steuerreport_v2.paths import PROJECT_ROOT
-from steuerreport_v2.private_settings import private_state_root
 
 
-MAX_OBSERVATIONS = 4096
-MAX_JOURNAL_RUNS = 256
-MAX_DAILY_REQUESTS = 60
-MAX_ASSETS = 100
-MAX_STATE_BYTES = 4 * 1024 * 1024
 QUOTE_AGE = timedelta(days=3)
 PROVIDER_ID = re.compile(
     r"(?:coingecko:[a-z0-9][a-z0-9_-]{0,99}|solana:[1-9A-HJ-NP-Za-km-z]{32,44}|ethereum:0x[0-9a-f]{40})"
 )
 
 
-class MarketRefreshBusy(RuntimeError):
-    pass
+@dataclass(frozen=True)
+class _Instrument:
+    defillama_id: str
+    native_id: str | None
+    original: bool
+
+    def key(self, provider: MarketProvider, trigger: MarketTrigger) -> str | None:
+        if provider == "coingecko":
+            return self.native_id
+        if trigger == "daily" and not self.original:
+            return None
+        return self.defillama_id
 
 
-class MarketJournalFull(RuntimeError):
-    pass
-
-
-class _Run(BaseModel):
-    request_id: UUID
-    started_at: AwareDatetime
-    attempted_requests: int = Field(default=0, ge=0, le=12)
-    skipped_assets: list[str] = Field(default_factory=list, max_length=MAX_ASSETS)
-    status: MarketStatus = "running"
-    reason: MarketReason | None = None
-
-
-class _State(BaseModel):
-    observations: list[MarketObservation] = Field(default_factory=list, max_length=MAX_OBSERVATIONS)
-    runs: list[_Run] = Field(default_factory=list, max_length=MAX_JOURNAL_RUNS)
-    budget_day: date | None = None
-    requests_today: int = Field(default=0, ge=0, le=MAX_DAILY_REQUESTS)
-
-
-def _read_state(path: Path) -> _State:
-    if path.parent.is_symlink() or path.is_symlink():
-        raise OSError("market_state_path_invalid")
-    try:
-        with path.open("rb") as file:
-            data = file.read(MAX_STATE_BYTES + 1)
-    except FileNotFoundError:
-        return _State()
-    if len(data) > MAX_STATE_BYTES:
-        raise ValueError("market_state_too_large")
-    return _State.model_validate_json(data)
-
-
-def _write_state(path: Path, state: _State) -> None:
-    content = state.model_dump_json().encode()
-    if len(content) > MAX_STATE_BYTES:
-        raise ValueError("market_state_too_large")
-    descriptor, temporary = tempfile.mkstemp(prefix=".state-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(content)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
-
-@contextmanager
-def _refresh_lock(path: Path):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.parent.is_symlink():
-        raise OSError("market_state_path_invalid")
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise MarketRefreshBusy("market_refresh_in_progress") from None
-        yield
-    finally:
-        os.close(descriptor)
-
-
-def _refresh_active(path: Path) -> bool:
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return False
-    try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        return False
-    finally:
-        os.close(descriptor)
+def _unique_keys(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("duplicate_market_key")
+        result[key] = value
+    return result
 
 
 def _provider_payload(client: httpx.Client, url: str, *, params=None) -> object:
     response = client.get(url, params=params, headers={"accept": "application/json"})
     response.raise_for_status()
-    return json.loads(response.content, parse_float=Decimal)
+    return json.loads(response.content, parse_float=Decimal, object_pairs_hook=_unique_keys)
 
 
-def _market_quotes(client: httpx.Client, plan: dict[str, str], clock) -> tuple[dict[str, tuple[Decimal, datetime]], datetime]:
+def _market_quotes(
+    client: httpx.Client, plan: dict[str, str], clock, provider: MarketProvider,
+) -> tuple[dict[str, tuple[Decimal, datetime]], datetime]:
     ids = ",".join(sorted(set(plan.values())))
-    document = _provider_payload(client, f"{DEFILLAMA_COINS_BASE_URL}/prices/current/{ids}")
+    if provider == "coingecko":
+        coins = _provider_payload(client, f"{COINGECKO_BASE_URL}/simple/price", params={
+            "ids": ids, "vs_currencies": "usd", "include_last_updated_at": "true",
+        })
+        time_key, price_key = "last_updated_at", "usd"
+    else:
+        document = _provider_payload(client, f"{DEFILLAMA_COINS_BASE_URL}/prices/current/{ids}")
+        coins = document.get("coins") if isinstance(document, dict) else None
+        time_key, price_key = "timestamp", "price"
     now = clock()
-    coins = document.get("coins") if isinstance(document, dict) else None
     if not isinstance(coins, dict):
         return {}, now
     quotes: dict[str, tuple[Decimal, datetime]] = {}
     for asset, provider_id in plan.items():
         row = coins.get(provider_id)
-        timestamp = row.get("timestamp") if isinstance(row, dict) else None
-        price = row.get("price") if isinstance(row, dict) else None
+        timestamp = row.get(time_key) if isinstance(row, dict) else None
+        price = row.get(price_key) if isinstance(row, dict) else None
         if type(timestamp) is not int or type(price) not in {int, Decimal}:
             continue
         try:
@@ -162,8 +101,10 @@ def _market_quotes(client: httpx.Client, plan: dict[str, str], clock) -> tuple[d
     return quotes, now
 
 
-def _collect(client: httpx.Client, plan: dict[str, str], clock) -> list[MarketObservation]:
-    quotes, fetched_at = _market_quotes(client, plan, clock)
+def _collect(
+    client: httpx.Client, plan: dict[str, str], clock, run: MarketRun,
+) -> list[MarketObservation]:
+    quotes, fetched_at = _market_quotes(client, plan, clock, run.provider)
     if not quotes:
         return []
     days = [stamp.date() for _, stamp in quotes.values()]
@@ -173,12 +114,15 @@ def _collect(client: httpx.Client, plan: dict[str, str], clock) -> list[MarketOb
     end = max(days)
     document = _provider_payload(client, f"{FRANKFURTER_BASE_URL}/{start}..{end}",
                                  params={"from": "USD", "to": "EUR"})
-    rates = document.get("rates") if isinstance(document, dict) and document.get("base") == "USD" and document.get("amount") == 1 else None
+    if (not isinstance(document, dict) or document.get("base") != "USD"
+            or type(document.get("amount")) not in {int, Decimal} or document["amount"] != 1):
+        return []
+    rates = document.get("rates")
     if not isinstance(rates, dict):
         return []
     observations = [
         {"date": day, "base": "USD", "quote": "EUR", "rate": value["EUR"], "source": "frankfurter"}
-        for day, value in rates.items() if isinstance(value, dict) and "EUR" in value
+        for day, value in rates.items() if isinstance(value, dict) and type(value.get("EUR")) in {int, Decimal}
     ]
     result = []
     for asset, (usd, stamp) in quotes.items():
@@ -186,6 +130,7 @@ def _collect(client: httpx.Client, plan: dict[str, str], clock) -> list[MarketOb
         price = checked_eur_price(usd, fx.rate_eur_per_usd) if fx else None
         if fx is not None and price is not None:
             result.append(MarketObservation(
+                provider=run.provider, source=f"{run.provider}:frankfurter", trigger=run.trigger,
                 asset=asset, provider_id=plan[asset], price_usd=usd, price_eur=price,
                 observed_at=stamp, fetched_at=fetched_at, fx_date=fx.reference_date, usd_eur=fx.rate_eur_per_usd,
             ))
@@ -196,24 +141,25 @@ class MarketObservationService:
     def __init__(self, store: DuckDbStore, *, clock=lambda: datetime.now(UTC)) -> None:
         self.store = store
         self.clock = clock
-        self.directory = private_state_root() / "market-observations"
-        if self.directory.resolve().is_relative_to(PROJECT_ROOT.resolve()):
-            raise ValueError("market_state_path_invalid")
-        self.path = self.directory / "state.json"
-        self.lock_path = self.directory / "refresh.lock"
-        self.prices = ExternalPriceBackfillService(store)
+        self.journal = MarketJournal(store.path)
 
-    def _plan(self, requested: list[str], connection, *, limit=MAX_ASSETS) -> tuple[dict[str, str], list[str]]:
+    def _plan(self, requested: list[str], snapshot: DuckDbStore, *, limit=MAX_ASSETS) -> tuple[dict[str, _Instrument], set[str]]:
+        prices = ExternalPriceBackfillService(snapshot)
         positions = {
-            entry.asset.upper() for entry in BalanceLedgerBuilder(self.store).positions()
+            entry.asset.upper() for entry in BalanceLedgerBuilder(snapshot).positions()
             if entry.quantity > 0 and entry.asset.upper() != "EUR"
         }
         selected = sorted(positions & set(requested) if requested else positions)[:limit]
-        identities = AssetIdentityIndex(self.store, connection=connection)
-        aliases = self.prices._alias_map(self.prices._load_assets(str(DEFAULT_CONFIG)))
-        choices = self.prices._current_asset_plan(
-            aliases, selected, self.prices._token_risk_statuses(), connection=connection, identity_index=identities,
-        )
+        with snapshot.connect() as connection:
+            identities = AssetIdentityIndex(snapshot, connection=connection)
+            private = {
+                value.lower() for row in connection.execute("select distinct wallet, account from canonical_events").fetchall()
+                for value in row if value
+            }
+            aliases = prices._alias_map(prices._load_assets(str(DEFAULT_CONFIG)))
+            choices = prices._current_asset_plan(
+                aliases, selected, prices._token_risk_statuses(), connection=connection, identity_index=identities,
+            )
         plan = {}
         for asset, (configured, reason) in choices.items():
             if reason or not configured:
@@ -223,111 +169,239 @@ class MarketObservationService:
                 provider_id = f"coingecko:{configured.coingecko_id}"
             if not provider_id or not PROVIDER_ID.fullmatch(provider_id):
                 continue
-            # Symbols without a contract are eligible through bundled native listings.
-            # Contract IDs require the original recorded network+contract.
+            # Keep bundled public listings for pre-existing manual DeFiLlama users.
+            # Daily dispatches require original native or contract evidence.
             identity = identities.identities.get(asset)
             if identity is not None:
-                if provider_id != identity.provider_id:
+                if provider_id != identity.provider_id or identity.contract.lower() in private:
                     continue
-            elif not provider_id.startswith("coingecko:") or configured.operator_mapping is not None:
+            elif not provider_id.startswith("coingecko:"):
                 continue
-            plan[asset] = provider_id
-        return plan, sorted(set(requested or selected) - plan.keys())
+            native = NATIVE_PRICE_IDENTITIES.get(asset)
+            native_id = (native[1] if native and asset in identities.native_assets
+                         and configured.coingecko_id == native[1] else None)
+            if configured.operator_mapping is not None and not (identity or native_id):
+                continue
+            plan[asset] = _Instrument(provider_id, native_id, identity is not None or native_id is not None)
+        return plan, set(requested or positions)
 
-    def _snapshot(self, state: _State, run: _Run | None) -> MarketObservationSnapshot:
+    @staticmethod
+    def _matches(item: MarketObservation, plan: dict[str, _Instrument]) -> bool:
+        binding = plan.get(item.asset)
+        return binding is not None and binding.key(item.provider, item.trigger) == item.provider_id
+
+    def _visible_observations(self, state: MarketState) -> list[MarketObservation]:
+        if not state.observations:
+            return []
+        assets = sorted({item.asset for item in state.observations})
+        with self.store.read_existing_snapshot() as snapshot:
+            plan, _ = self._plan(assets, snapshot, limit=MAX_OBSERVATIONS)
+        now = self.clock()
+        return [item for item in state.observations
+                if self._matches(item, plan) and item.observed_at <= item.fetched_at <= now]
+
+    def _snapshot(self, state: MarketState, run: MarketRun | None) -> MarketObservationSnapshot:
         latest = {}
-        if state.observations:
-            observed_assets = sorted({item.asset for item in state.observations})
-            with self.store.connect() as connection:
-                plan, _ = self._plan(observed_assets, connection, limit=MAX_OBSERVATIONS)
-            for item in state.observations:
-                current = latest.get(item.asset)
-                if plan.get(item.asset) == item.provider_id and item.observed_at <= self.clock() and (
-                    current is None or item.observed_at > current.observed_at
-                ):
-                    latest[item.asset] = item
+        for item in self._visible_observations(state):
+            current = latest.get(item.asset)
+            if current is None or (item.observed_at, item.fetched_at) > (current.observed_at, current.fetched_at):
+                latest[item.asset] = item
         values = [latest[symbol] for symbol in sorted(latest)]
         if run is None:
             return MarketObservationSnapshot(observations=values)
-        state_status, reason = run.status, run.reason
-        if state_status == "running" and not _refresh_active(self.lock_path):
-            state_status, reason = "interrupted", "market_run_interrupted"
-        return MarketObservationSnapshot(observations=values, request_id=run.request_id, status=state_status,
-                                         reason=reason, attempted_requests=run.attempted_requests,
+        status = self._run_status(run)
+        return MarketObservationSnapshot(observations=values, request_id=run.request_id, status=status.status,
+                                         reason=status.reason, attempted_requests=run.attempted_requests,
                                          skipped_assets=run.skipped_assets)
 
+    def _run_status(self, run: MarketRun) -> MarketRunStatus:
+        if run.status == "running" and not self.journal.active():
+            return run.model_copy(update={"status": "interrupted", "reason": "market_run_interrupted"})
+        return run
+
     def snapshot(self) -> MarketObservationSnapshot:
-        state = _read_state(self.path)
+        state = self.journal.read()
         return self._snapshot(state, state.runs[-1] if state.runs else None)
 
-    def refresh(self, request: MarketObservationRefresh) -> MarketObservationSnapshot:
-        with _refresh_lock(self.lock_path):
-            state = _read_state(self.path)
-            now = self.clock()
-            # An interrupted worker keeps its deducted attempts. Replaying a
-            # retained ID returns the previous outcome and never repeats I/O.
+    def history(self, days: int) -> MarketObservationHistory:
+        end = self.clock().astimezone(UTC).date()
+        start = end - timedelta(days=days - 1)
+        rows = [item for item in self._visible_observations(self.journal.read())
+                if start <= item.observed_at.astimezone(UTC).date() <= end]
+        return MarketObservationHistory(from_date=start, through_date=end, observations=rows)
+
+    def schedule_status(self) -> MarketScheduleStatus:
+        state, recovery = self.journal.read_schedule()
+        now = self.clock().astimezone(UTC)
+        backwards = state.clock_backwards(now)
+        return MarketScheduleStatus(
+            settings=state.schedule, revision=state.revision, recovery_key=recovery, clock_backwards=backwards,
+            next_run_at=None if recovery or backwards else state.next_run(now),
+            last_scheduled_at=state.last_scheduled_at,
+            latest_run=self._run_status(state.runs[-1]) if state.runs else None,
+            budget_day=now.date(), requests_today=state.requests_today if state.budget_day == now.date() else 0,
+        )
+
+    def configure(self, update: MarketScheduleUpdate) -> MarketScheduleStatus:
+        with _refresh_lock(self.journal.lock_path):
+            state = self.journal.read()
+            now = self.clock().astimezone(UTC)
+            if update.expected_revision != state.revision:
+                raise MarketRevisionConflict("market_revision_conflict")
+            if state.clock_backwards(now) and update.settings.enabled:
+                raise MarketClockError("market_clock_backwards")
+            recovery = self.journal.recovery_key(state)
+            if recovery != update.confirm_recovery:
+                raise MarketRecoveryRequired("market_recovery_required")
+            state.schedule = update.settings
+            state.revision = uuid4()
+            state.effective_after = now
+            state.last_seen_at = max(state.last_seen_at or now, now)
+            if recovery:
+                # Unbekannte ältere Reservierungen niemals am selben UTC-Tag freigeben.
+                state.budget_day = max(state.budget_day or now.date(), now.date())
+                state.requests_today = MAX_DAILY_REQUESTS
+                state.effective_after = datetime.combine(state.budget_day, datetime.max.time(), UTC)
             for run in state.runs:
                 if run.status == "running":
                     run.status, run.reason = "interrupted", "market_run_interrupted"
+            self.journal.save(state)
+        return self.schedule_status()
+
+    def cancel(self, request_id: UUID) -> None:
+        self.journal.cancel(request_id)
+
+    def tick(self, stopping: Event | None = None) -> MarketObservationSnapshot | None:
+        # Kein Lock, kein DB-Zugriff und kein Verzeichnis bei deaktiviertem Plan.
+        initial = self.journal.read()
+        if not initial.schedule.enabled:
+            return None
+        instant = self.clock().astimezone(UTC)
+        due = initial.next_run(instant)
+        if due is None or due > instant:
+            return None
+        try:
+            with _refresh_lock(self.journal.lock_path):
+                state = self.journal.read()
+                now = self.clock().astimezone(UTC)
+                if (not state.schedule.enabled or state.clock_backwards(now)
+                        or (stopping is not None and stopping.is_set()) or self.journal.recovery_key(state)):
+                    return None
+                slot = state.next_run(now)
+                if slot is None or slot > now:
+                    return None
+                settings = state.schedule
+                request = MarketObservationRefresh(request_id=uuid4(), max_requests=settings.max_requests,
+                                                   assets=settings.assets, provider=settings.provider)
+                run = state.start(now, request.request_id, daily=True, provider=request.provider)
+                self.journal.save(state)
+                return self._refresh(request, state, run, stopping)
+        except MarketRefreshBusy:
+            return None  # Der nächste Takt prüft das kurze Zeitfenster erneut.
+
+    def refresh(self, request: MarketObservationRefresh) -> MarketObservationSnapshot:
+        with _refresh_lock(self.journal.lock_path):
+            state = self.journal.read()
             for run in state.runs:
                 if run.request_id == request.request_id:
+                    if run.status == "running":
+                        run.status, run.reason = "interrupted", "market_run_interrupted"
                     return self._snapshot(state, run)
-            state.runs = [run for run in state.runs if run.started_at >= now - timedelta(days=7)]
-            if len(state.runs) == MAX_JOURNAL_RUNS:
-                raise MarketJournalFull("market_refresh_rate_limited")
-            run = _Run(request_id=request.request_id, started_at=now)
-            state.runs.append(run)
-            _write_state(self.path, state)
-            return self._refresh(request, state, run)
+            if self.journal.recovery_key(state):
+                raise MarketRecoveryRequired("market_recovery_required")
+            run = state.start(self.clock().astimezone(UTC), request.request_id, daily=False, provider=request.provider)
+            self.journal.save(state)
+            return self._refresh(request, state, run, None)
 
-    def _refresh(self, request: MarketObservationRefresh, state: _State, run: _Run) -> MarketObservationSnapshot:
+    def _refresh(
+        self, request: MarketObservationRefresh, state: MarketState, run: MarketRun, stopping: Event | None,
+    ) -> MarketObservationSnapshot:
+        signal = MarketCancellationSignal(self.journal, run.request_id, stopping)
         assets = [asset.upper() for asset in request.assets]
-        with self.store.connect() as connection:
-            plan, skipped = self._plan(assets, connection)
+        with self.store.read_existing_snapshot() as snapshot:
+            instruments, selected = self._plan(assets, snapshot)
+        plan = {asset: key for asset, binding in instruments.items()
+                if (key := binding.key(run.provider, run.trigger))}
+        skipped = selected - plan.keys()
         found: list[MarketObservation] = []
         reason: MarketReason | None = None
 
         def reserve() -> None:
-            day = self.clock().date()
-            if state.budget_day is None or day > state.budget_day:
-                state.budget_day, state.requests_today = day, 0
-            if state.requests_today >= MAX_DAILY_REQUESTS:
+            now = self.clock().astimezone(UTC)
+            if state.clock_backwards(now):
+                raise RequestLimitError("market_clock_backwards")
+            if state.budget_day is None or now.date() > state.budget_day:
+                state.budget_day, state.requests_today = now.date(), 0
+            if state.requests_today >= state.schedule.daily_limit:
                 raise RequestLimitError("market_daily_budget_exhausted")
+            state.last_seen_at = now
             state.requests_today += 1
             run.attempted_requests += 1
-            _write_state(self.path, state)
+            self.journal.save(state)
 
         if not plan:
             reason = "market_no_eligible_assets"
         else:
             symbols = list(plan)
-            with outbound_scope(deadline=time.time() + 30, max_requests=request.max_requests, reserve_request=reserve):
-                with managed_client(timeout=8, max_response_bytes=512 * 1024) as client:
-                    for offset in range(0, len(symbols), 25):
-                        batch = {asset: plan[asset] for asset in symbols[offset:offset + 25]}
-                        try:
-                            found.extend(_collect(client, batch, self.clock))
-                        except RequestLimitError as exc:
-                            reason = ("market_budget_exhausted" if str(exc) in {
-                                "request_budget_exhausted", "market_daily_budget_exhausted",
-                            } else "market_provider_unavailable")
-                            break
-                        except (httpx.HTTPError, ValueError):
-                            reason = "market_provider_unavailable"
-                            break
+            try:
+                with outbound_scope(deadline=time.time() + 30, max_requests=request.max_requests,
+                                    reserve_request=reserve, cancel=signal):
+                    with managed_client(timeout=8, max_response_bytes=512 * 1024) as client:
+                        for offset in range(0, len(symbols), 25):
+                            batch = {asset: plan[asset] for asset in symbols[offset:offset + 25]}
+                            found.extend(_collect(client, batch, self.clock, run))
+            except RequestCancelled:
+                reason = "market_run_cancelled"
+            except RequestLimitError as exc:
+                if str(exc) == "market_clock_backwards":
+                    reason = "market_clock_backwards"
+                elif str(exc) in {"request_budget_exhausted", "market_daily_budget_exhausted"}:
+                    reason = "market_budget_exhausted"
+                else:
+                    reason = "market_provider_unavailable"
+            except (httpx.HTTPError, ValueError):
+                reason = "market_provider_unavailable"
 
-        with self.store.connect() as connection:
-            current, _ = self._plan(assets, connection)
-            accepted = [item for item in found if current.get(item.asset) == item.provider_id]
-            cached = {(item.asset, item.provider_id, item.observed_at.date()): item
-                      for item in state.observations if item.observed_at >= self.clock() - timedelta(days=90)}
-            for item in accepted:
-                key = item.asset, item.provider_id, item.observed_at.date()
-                if key not in cached or item.observed_at > cached[key].observed_at:
-                    cached[key] = item
-            state.observations = sorted(cached.values(), key=lambda item: item.observed_at)[-MAX_OBSERVATIONS:]
-            run.skipped_assets = sorted(set(skipped) | (plan.keys() - {item.asset for item in accepted}))[:MAX_ASSETS]
-            run.reason = reason or ("market_quotes_incomplete" if run.skipped_assets else None)
-            run.status = "partial" if run.reason else "complete"
-            _write_state(self.path, state)
+        with self.store.read_existing_snapshot() as snapshot:
+            current, _ = self._plan(assets, snapshot)
+            with _refresh_lock(self.journal.signal_lock, wait=True):
+                if signal.is_set() or reason == "market_run_cancelled":
+                    run.status, run.reason = "cancelled", "market_run_cancelled"
+                else:
+                    accepted = [item for item in found if self._matches(item, current)]
+                    saved, full = _retain_observations(state, accepted)
+                    run.skipped_assets = sorted(skipped | (plan.keys() - saved))[:MAX_ASSETS]
+                    if full:
+                        reason = "market_history_full"
+                    run.reason = reason or ("market_quotes_incomplete" if run.skipped_assets else None)
+                    run.status = "partial" if run.reason else "complete"
+                self.journal.save(state)
         return self._snapshot(state, run)
+
+
+def _retain_observations(state: MarketState, accepted: list[MarketObservation]) -> tuple[set[str], bool]:
+    """Je UTC-Tag die neueste tatsächliche Beobachtung. Keine globale Löschung über die Hostuhr."""
+    cache = {(item.asset, item.provider, item.provider_id, item.observed_at.astimezone(UTC).date()): item
+             for item in state.observations}
+    saved: set[str] = set()
+    full = False
+    for item in accepted:
+        key = item.asset, item.provider, item.provider_id, item.observed_at.astimezone(UTC).date()
+        previous = cache.get(key)
+        if previous is None:
+            series = [entry for entry in cache if entry[:3] == key[:3]]
+            if len(series) >= 90 or len(cache) >= MAX_OBSERVATIONS:
+                if not series or min(series)[3] >= key[3]:
+                    full = True
+                    continue
+                del cache[min(series)]
+        elif item.observed_at <= previous.observed_at:
+            if (item.observed_at == previous.observed_at and item.price_eur == previous.price_eur
+                    and item.price_usd == previous.price_usd and item.usd_eur == previous.usd_eur
+                    and item.fx_date == previous.fx_date):
+                saved.add(item.asset)
+            continue
+        cache[key] = item
+        saved.add(item.asset)
+    state.observations = sorted(cache.values(), key=lambda item: (item.observed_at, item.asset))
+    return saved, full
