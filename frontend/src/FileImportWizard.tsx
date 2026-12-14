@@ -202,8 +202,13 @@ export function FileImportWizard({ onComplete }: { onComplete: () => void | Prom
 
   function resetItem(item: Item, selectedSource: string): Item {
     const problem = fileProblem(item.file, selectedSource);
-    return { ...item, exportTimezone: undefined, bitgetProductScope: undefined, bitgetMarginPair: undefined,
-      status: problem ? "error" : "pending", preview: undefined, review: undefined, decisions: undefined, error: problem };
+    // Eingaben derselben Quelle behalten. Eine Änderung macht nur die bisherige Prüfung ungültig.
+    const clearSourceFields = selectedSource === source ? {} : {
+      exportTimezone: undefined, bitgetProductScope: undefined, bitgetMarginPair: undefined,
+      exportKind: undefined, timezone: undefined, sheet: undefined, sheets: undefined,
+    };
+    return { ...item, ...clearSourceFields, status: problem ? "error" : "pending",
+      preview: undefined, review: undefined, decisions: undefined, error: problem };
   }
 
   function configureItem(id: string, value: Partial<Item>) {

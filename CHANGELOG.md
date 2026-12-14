@@ -12,6 +12,9 @@
 - Die Archivprüfung unterscheidet Finanzbücher von Belegkopien. Bei
   Bitget prüft sie Dateiaufbau und Konto. Die Zuordnung zu einem Import
   erfordert eine passende Datei mit identischem Inhalt.
+- Im Importassistenten bleiben die Bitget-Zeitzone, der Produktbereich und
+  das Handelspaar je Datei erhalten. Eine Änderung erfordert eine neue
+  Vorschau. Ein Wechsel der Quelle entfernt die alten Einstellungen.
 - Der kontogebundene Spot-Import gleicht das Finanzbuch mit den
   Ausführungen ab. Bei übereinstimmenden Mengen und Gebühren bleibt
   jede Ausführung mit ihrem Preis erhalten. Die Reihenfolge der beiden
