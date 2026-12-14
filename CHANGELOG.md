@@ -12,7 +12,9 @@
   Mengenquelle und ungeprüfte Wallet-Symbole getrennt.
 - Ein optionaler Tagesabruf sammelt Marktbeobachtungen außerhalb der
   Steuerdatenbank. Die Einrichtung umfasst Zeitzone, Tageslimit und
-  Abbruch. Die Voreinstellung bleibt ausgeschaltet.
+  Abbruch. Die Voreinstellung bleibt ausgeschaltet. Nach einer
+  Wiederherstellung kann der Benutzer den pausierten Plan bestätigen,
+  auch während der Hintergrunddienst den nächsten Termin prüft.
 - Die historische Kursprüfung vergleicht V1-Kandidaten mit den Originalen
   für den USD-Kurs und den EUR-Wechselkurs direkt im Browserablauf.
   Widersprüchliche Identitäten bleiben offen.

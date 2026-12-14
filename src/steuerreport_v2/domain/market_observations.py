@@ -278,7 +278,10 @@ class MarketObservationService:
             return None
         instant = self.clock().astimezone(UTC)
         due = initial.next_run(instant)
-        if due is None or due > instant:
+        # Ein nach Restore pausierter Timer darf die Bestätigung nicht durch
+        # die Abrufsperre blockieren. Unter der Sperre erneut prüfen, bevor
+        # ein inzwischen geänderter Stand eine Reservierung auslösen könnte.
+        if due is None or due > instant or self.journal.recovery_key(initial):
             return None
         try:
             with _refresh_lock(self.journal.lock_path):
