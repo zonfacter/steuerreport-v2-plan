@@ -9,6 +9,18 @@
   Nachweis nicht. Frühere bestätigte Nullbuchungen bleiben bei fehlender
   Zuordnungsdatei anhand desselben Belegs nachvollziehbar.
 
+- Die Archivprüfung unterscheidet Finanzbücher von Belegkopien. Bei
+  Bitget prüft sie Dateiaufbau und Konto. Die Zuordnung zu einem Import
+  erfordert eine passende Datei mit identischem Inhalt.
+- Der kontogebundene Spot-Import gleicht das Finanzbuch mit den
+  Ausführungen ab. Bei übereinstimmenden Mengen und Gebühren bleibt
+  jede Ausführung mit ihrem Preis erhalten. Die Reihenfolge der beiden
+  Dateien ändert den Bestand nicht. Ein vorliegender Ausführungsbeleg
+  allein löst keine Bestandsbuchung aus.
+- Bei alten Bitget-Spot-Importen ohne Kontobindung kann ein Betreiber
+  beide Originale auf einer getrennten Datenkopie abgleichen. Der
+  Prüfplan zeigt die Auswirkung pro Jahr und prüft bei der Übernahme
+  erneut Dateiinhalt und Ausgangsstand. [Anleitung](docs/BITGET_SPOT_ARCHIV.md)
 - Bitget erkennt getrennt ausgewiesene USDT-Gebühren für Long- und
   Short-Liquidationen anhand derselben Finanzbelege. Der erneute Import
   behält Konto, Rohzeile und den einmaligen Gebührenabzug.

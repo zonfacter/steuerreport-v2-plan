@@ -39,22 +39,25 @@ LAYOUTS = {
         "headers": "Timestamp UTC+8 (Completion),Coin,Quantity,Type,Transaction hash(txid),Account",
         "example": "2025-01-15 18:00:00,USDT,100,Deposit,beispiel-bitget,beispiel-konto",
         "note": (
-            "Beispiel fuer Ein-/Auszahlungshistorie. Der gefuehrte Import verlangt pro Datei eine bestehende Bitget-Verbindung, "
-            "einen Produktscope und eine Exportzeitzone. Neue Dateien werden dem Produktkonto der Verbindung zugeordnet. "
-            "Bei Isolated-Margin-Importen fuehrt jedes Handelspaar ein eigenes Konto. Der Produktscope belegt kein wirtschaftliches Eigentum. "
-            "Bei USDT-M-Liquidationen (burst_close_long oder burst_close_short) braucht die Ableitung der "
-            "Gebuehrenwaehrung einen USDT-Kontrakt, die Abrechnung in USDT, Betrag und Wallet-Saldo. "
-            "Die separate Gebuehr geht einmal mit ihrem Vorzeichen in den Saldo ein. "
-            "Fuer Cross Margin Finanzdatei und Orderhistorie derselben Bitget-Verbindung und demselben Produktkonto zuordnen. "
-            "Der Import gleicht eindeutige Mengen, Zeitpunkte und Salden ab und bewahrt offene Nachweise zur Pruefung. "
-            "Spot-Orderuebersichten und Ausfuehrungsdetails erzeugen keine Bestandsbuchungen. "
-            "Vollstaendige Handelsgegenbeine brauchen belegte Vorzeichen, Mengen und eine eindeutige Referenz. "
-            "Fehlende oder mehrdeutige Gegenbeine bleiben fachlich offen. Originalzeilen bleiben als Belege erhalten. "
-            "Zeitwerte mit eigenem Offset behalten diesen. Widersprueche zum UTC-Spaltenkopf, ungueltige oder mehrdeutige "
-            "Zeitwerte blockieren die Vorschau. Bei IANA-Zonen gilt der Offset zum Ereigniszeitpunkt. "
-            "Belastete Gebuehren brauchen eine belegte Waehrung. Bei nativen Spot-Finanzzeilen kann ein exakter Saldoabgleich den Abzug beweisen. "
-            "Ein ausgewiesenes Asset allein belegt keine Verbindung "
-            "zu einer separaten Spot-Gebuehr. Direkte Legacy-Rohpfade koennen den nicht verifizierten UTC+08-Fallback mit Warnung verwenden."
+            "Wählen Sie für jede Datei die Bitget-Verbindung, den Produktbereich und die Exportzeitzone. "
+            "Das Beispiel unten zeigt eine Einzahlung. Bei Isolated-Margin-Importen hat jedes Handelspaar "
+            "ein eigenes Konto. Die Kontowahl allein belegt kein wirtschaftliches Eigentum.\n\n"
+            "Spot-Supportexport. Wählen Sie Spot und UTC+08:00. Importieren Sie Spot Financial Record.csv "
+            "und Spot Trading History.csv einzeln für dieselbe Verbindung. Die Reihenfolge ist frei. "
+            "Das Finanzbuch belegt Bewegungen und Gebühren. Die Ausführungen liefern die Preise. "
+            "Stimmen Konto, Zeitpunkt, Mengen und Gebühren vollständig überein, zählt jede Ausführung einmal. "
+            "Der USDT-Anzeigewert ist kein zusätzliches Gegenbein. Die Ausführungsdatei allein bewegt keinen Bestand.\n\n"
+            "Spot-Webexport. Orderübersichten und Ausführungsdetails dienen als Belege. Ein vollständiger Trade "
+            "erfordert eindeutige Referenzen, Mengen und Vorzeichen. Der laufende Saldo kann die Gebührenwährung "
+            "belegen. Bei offenen Gegenbuchungen oder Gebühren prüfen Sie die angezeigten Originalzeilen.\n\n"
+            "Cross Margin. Ordnen Sie die Finanzdatei und die Orderhistorie demselben Konto zu. "
+            "Der Abgleich berücksichtigt Mengen, Zeitpunkte und Salden. Bei USDT-M-Liquidationen "
+            "(burst_close_long oder burst_close_short) braucht die Ableitung der Gebührenwährung einen USDT-Kontrakt, "
+            "die Abrechnung in USDT, den Betrag und den Wallet-Saldo. Die Gebühr zählt einmal mit ihrem Vorzeichen.\n\n"
+            "Zeitangaben. Ein expliziter Offset bleibt erhalten. Widersprüche zum Spaltenkopf sowie ungültige "
+            "oder mehrdeutige Zeiten verhindern die Übernahme. Bei IANA-Zonen gilt der Offset zum Ereigniszeitpunkt. "
+            "Für ältere Rohimporte kann der ungeprüfte UTC+08-Fallback mit Warnung gelten. Frühere Importe ohne "
+            "Kontobindung bleiben getrennt. Prüfen Sie solche Bestände vor einem erneuten Import."
         ),
     },
     "pionex": {
@@ -154,7 +157,7 @@ def render() -> dict[str, bytes]:
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     html = ["<!doctype html><html lang='de'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>",
             "<title>Steuerreport - Importformate und Spaltenlayouts</title><style>",
-            "*{box-sizing:border-box}body{margin:0;background:#fff;color:#19241e;font:16px/1.6 Arial,sans-serif;letter-spacing:0}main{max-width:960px;margin:auto;padding:28px 24px 60px}h1{font-size:30px;line-height:1.2}h2{font-size:23px;margin-top:36px;border-top:1px solid #cdd8d1;padding-top:18px}a{color:#176348}nav ul{display:flex;flex-wrap:wrap;gap:12px 24px;padding:0;list-style:none}table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px}td,th{vertical-align:top;text-align:left;border-bottom:1px solid #cdd8d1;padding:9px;overflow-wrap:anywhere}th:first-child{width:31%}code,pre{font:13px/1.6 monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap;background:#f1f5f2;padding:12px}li{margin-bottom:12px}h2,h3{break-after:avoid}tr,pre{break-inside:avoid}@page{size:A4;margin:16mm}@media(max-width:600px){main{padding:20px 14px}h1{font-size:25px}table{font-size:12px}td,th{padding:6px}}@media print{body{font-size:10pt}main{padding:0}h1{font-size:22pt}h2{font-size:15pt}table{font-size:8.5pt}pre{font-size:8pt}.downloads{display:none}a{color:inherit;text-decoration:none}}",
+            "*{box-sizing:border-box}body{margin:0;background:#fff;color:#19241e;font:16px/1.6 Arial,sans-serif;letter-spacing:0}main{max-width:960px;margin:auto;padding:28px 24px 60px}h1{font-size:30px;line-height:1.2}h2{font-size:23px;margin-top:36px;border-top:1px solid #cdd8d1;padding-top:18px}a{color:#176348}nav ul{display:flex;flex-wrap:wrap;gap:12px 24px;padding:0;list-style:none}table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px}td,th{vertical-align:top;text-align:left;border-bottom:1px solid #cdd8d1;padding:9px;overflow-wrap:anywhere}th:first-child{width:31%}code,pre{font:13px/1.6 monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap;background:#f1f5f2;padding:12px}li{margin-bottom:12px}h2,h3{break-after:avoid}tr,pre,section p{break-inside:avoid}@page{size:A4;margin:16mm}@media(max-width:600px){main{padding:20px 14px}h1{font-size:25px}table{font-size:12px}td,th{padding:6px}}@media print{body{font-size:10pt}main{padding:0}h1{font-size:22pt}h2{font-size:15pt}table{font-size:8.5pt}pre{font-size:8pt}.downloads{display:none}a{color:inherit;text-decoration:none}}",
             f"</style></head><body><main><header><p>Steuerreport / Version {escape(version)}</p><h1>Importformate und Spaltenlayouts</h1>",
             "<p>Verbindliche technische Referenz der im normalen Dateiimport angebotenen Profile. Keine Zusage fuer beliebige Exporte eines Anbieters.</p>",
             f"<p class='downloads'><a href='/benutzerleitfaden.html#formate'>Benutzerleitfaden</a> | <a href='/importformate.pdf' download>Formatreferenz als PDF</a> | <a href='/import-vorlagen/import-vorlagen.xlsx' download>Leere Excel-Vorlagen ({len(SOURCES)} Blaetter)</a></p></header><nav aria-label='Importprofile'><ul>"]
@@ -170,9 +173,10 @@ def render() -> dict[str, bytes]:
     for source in SOURCES:
         profile = PROFILES[source]
         note = LAYOUTS[source]["note"]
+        paragraphs = "".join(f"<p>{escape(part)}</p>" for part in note.split("\n\n"))
         example = csv_text(source, example=True)
         html.extend([f"<section id='{source}'><h2>{escape(profile.label)} <code>{source}</code></h2>",
-                     f"<p>{escape(note)}</p><p class='downloads'><a href='/import-vorlagen/{source}.csv' download>Leere CSV-Vorlage fuer {escape(profile.label)}</a></p>",
+                     f"{paragraphs}<p class='downloads'><a href='/import-vorlagen/{source}.csv' download>Leere CSV-Vorlage fuer {escape(profile.label)}</a></p>",
                      "<h3>Konkretes Layout und fiktives Beispiel</h3><p>Nur Erlaeuterung, keine echten Transaktionen. Die herunterladbare Vorlage enthaelt ausschliesslich die erste Zeile.</p>",
                      f"<pre>{escape(example)}</pre><h3>Erkannte Spaltennamen</h3><table><thead><tr><th>Feld / Bedeutung</th><th>Alternative Namen in Profil-Suchreihenfolge</th></tr></thead><tbody>"])
         md.extend([f"## {profile.label} (`{source}`)", "", note, "", f"Leere CSV: `frontend/public/import-vorlagen/{source}.csv`", "", "Fiktives Beispiel, nicht Bestandteil der leeren Vorlage:", "", "```csv", example.rstrip(), "```", "", "| Feld / Bedeutung | Alternative Namen in Profil-Suchreihenfolge |", "| --- | --- |"])

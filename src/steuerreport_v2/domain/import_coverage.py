@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import time
 import warnings
 from pathlib import Path
 
 from steuerreport_v2.contracts.coverage import ImportCoverageRow, ImportCoverageSummary
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.import_file_roles import archive_role
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.file_raw_importer import FileRawImporter
 
@@ -70,9 +72,18 @@ class ImportCoverageService:
         )
 
     def _preview_file(self, path: Path) -> ImportCoverageRow:
-        source = self._guess_source(path)
+        role = archive_role(path)
+        source = role.source if role else self._guess_source(path)
+        if role and role.category != "curated_primary":
+            return ImportCoverageRow(
+                file_path=str(path), source=source, file_format=path.suffix.lower().removeprefix("."),
+                row_count=0, can_import=False, missing_required_groups=[], columns=[], error=role.reason,
+            )
         try:
-            content_base64 = base64.b64encode(path.read_bytes()).decode("ascii")
+            content = path.read_bytes()
+            if role and role.file_hash != "sha256:" + hashlib.sha256(content).hexdigest():
+                raise ValueError("Die geprüfte Datei hat sich vor der Vorschau geändert.")
+            content_base64 = base64.b64encode(content).decode("ascii")
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 preview = FileRawImporter(CsvRawImporter(self.store)).preview_base64(
@@ -88,6 +99,7 @@ class ImportCoverageService:
                 can_import=preview.can_import,
                 missing_required_groups=preview.missing_required_groups,
                 columns=preview.columns,
+                error=" ".join(preview.blocking_reasons[:2]) or None,
             )
         except Exception as exc:
             return ImportCoverageRow(

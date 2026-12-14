@@ -11,6 +11,7 @@ from duckdb import DuckDBPyConnection
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
 from steuerreport_v2.importers.bitget_products import bitget_margin_financial_row, bitget_prior_product_movements
+from steuerreport_v2.importers.bitget_support import is_support_execution, is_support_ledger, support_identity
 from steuerreport_v2.importers.bitget_trade_evidence import (
     bitget_financial_keys,
     is_bitget_order_detail,
@@ -54,6 +55,8 @@ def bitget_overlap_reason(
         evidence.add(payload)
 
     with store.connect() as con:
+        if reason := _support_overlap(con, rows, connection_id):
+            return reason
         if evidence:
             existing = con.execute(
                 """select distinct b.connection_id, b.import_context_json
@@ -101,6 +104,51 @@ def bitget_overlap_reason(
         if any((event_time.date(), coin.strip().upper()) in stored for coin in (asset, quote) if coin):
             return ("Für diesen Bitget-Produktbereich liegen bereits Buchungen zum selben Tag und Asset vor. "
                     "API-Historie oder Archivbelege und die Kontenzuordnung vor einer Übernahme prüfen.")
+    return None
+
+
+def _support_overlap(
+    con: DuckDBPyConnection, rows: Sequence[Mapping[str, str | None]], connection_id: str | None,
+) -> str | None:
+    uid = None
+    references: set[tuple[bool, str]] = set()
+    for raw in rows:
+        row = normalized_bitget_row(raw)
+        if not is_support_ledger(row):
+            continue
+        try:
+            current, ref = support_identity(row)
+        except ValueError as exc:
+            return str(exc)
+        if uid is not None and current != uid:
+            return "Das Bitget-Finanzbuch enthält mehrere Kontonummern. Konten getrennt importieren."
+        uid = current
+        if ref:
+            key = is_support_execution(row), ref
+            if key in references:
+                return "Die Bitget-Buchungsnummer steht mehrfach im Finanzbuch. Originalexport prüfen."
+            references.add(key)
+    if uid is None:
+        return None
+    # Die UID gehört zum Börsenkonto. Ein neuer Dateiname oder Zugang darf
+    # eine bestehende Kontozuordnung desselben Finanzbuchs nicht umgehen.
+    existing = con.execute(
+        """select b.connection_id, r.payload_json
+           from raw_import_batches b join raw_objects r using (batch_id)
+           where b.source='bitget' and contains(lower(r.payload_json), '"uid"')"""
+    ).fetchall()
+    for prior, payload in existing:
+        row = normalized_bitget_row(json.loads(payload))
+        if not is_support_ledger(row):
+            continue
+        try:
+            previous_uid, ref = support_identity(row)
+        except ValueError:
+            continue  # Unvollständige Altbelege begründen keine Kontobindung.
+        if prior is not None and (str(prior) == str(connection_id)) != (uid == previous_uid):
+            return "Die Bitget-Kontonummer widerspricht der bisherigen Zuordnung des Finanzbuchs."
+        if uid == previous_uid and ref and (is_support_execution(row), ref) in references:
+            return "Diese Bitget-Buchungsnummer ist für das Börsenkonto bereits gespeichert."
     return None
 
 

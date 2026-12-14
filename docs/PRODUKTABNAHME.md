@@ -18,6 +18,16 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
    Die [Importhilfe](IMPORTFORMATE.md) beschreibt die unterstützten Formate.
    Bei Bitget den USDT-M-Bereich von Spot und Margin trennen. Bei einer
    Liquidation die ausgewiesene Gebühr mit dem Kontobeleg abgleichen.
+   Beim Bitget-Supportexport das Spot-Finanzbuch und die Ausführungen
+   derselben Verbindung mit UTC+08:00 zuordnen. In beiden Reihenfolgen prüfen.
+   Die Ausführungsdatei allein darf keinen Bestand erzeugen. Das Finanzbuch
+   liefert die Mengen und die in der jeweiligen Währung abgezogene Gebühr.
+   Bei vollständiger Übereinstimmung aller Bewegungen einer Kontosekunde
+   muss jede Ausführung ihren eigenen Preis behalten. Sonst bleiben die
+   einzelnen Beträge sichtbar und die Zuordnung offen. Frühere Importe ohne
+   Kontobindung mit demselben Finanzbuch nicht ein zweites Mal einspielen.
+   Dafür steht der [Abgleich des Altimports](BITGET_SPOT_ARCHIV.md)
+   auf einer isolierten Datenkopie zur Verfügung.
    Bei älteren Solana-RPC-Zeilen die erste Signatur, den ersten
    signierenden Schlüssel und die Gebühr in Lamports am
    [Transaktionsbeleg](https://solana.com/developers/docs/core/transactions/transaction-structure)
@@ -60,6 +70,8 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
 | Bereich | Reproduzierbarer Nachweis |
 | --- | --- |
 | Bitget USDT-M | [Long und Short, Rohbeleg, Vorzeichen und Reimport](../tests/unit/test_bitget_product_routes.py) |
+| Bitget Spot | [Finanzbuch, Ausführungen, Mehrfachausführung, Gebühren und Reimport](../tests/unit/test_bitget_support_postings.py) |
+| Importarchiv | [Kontozuordnung, Dateihash und Trennung der Belegkopien](../tests/unit/test_archived_import_roles.py) |
 | Dashboard | [Zeitraum und Abdeckung](../tests/unit/test_portfolio_history_today.py), [Browsernavigation](../frontend/tests/dashboard-navigation.browser.mjs) |
 | Aktuelle Kurse | [Tageswechsel, Budget, Abbruch und Wiederanlauf](../tests/unit/test_market_schedule.py), [Container und Browser](../scripts/check_market_schedule_v2.py) |
 | Historische Preise | [Identitätskonflikte und geänderte Originale](../tests/unit/test_price_identity_and_original_guards.py), [Bedienung](../scripts/check_historical_prices_browser_v2.py) |
