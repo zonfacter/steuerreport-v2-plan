@@ -26,6 +26,7 @@ from steuerreport_v2.contracts.bitget_strategy_fifo import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.tax_time import reporting_tax_year
+from steuerreport_v2.importers.bitget_support import BITGET_SUPPORT_FILES
 from steuerreport_v2.paths import configured_import_path
 
 
@@ -35,22 +36,7 @@ class BitgetStrategyFifoGapService:
     DEFAULT_ARTIFACT_ROOT = PROJECT_ROOT / "var/wallet_fifo_runs"
     DEFAULT_BLOCKPIT_REFERENCE_PATH = configured_import_path("blockpit_reference_file", "blockpit/transactions.csv")
     DEFAULT_SUPPORT_PACKAGE_ROOT = configured_import_path("bitget_support_root", "bitget/support")
-    SUPPORT_FILES = {
-        "Deposit-Withdrawal History.csv": ("transfer_evidence", False, False),
-        "Spot Financial Record.csv": ("spot_balance_ledger", True, False),
-        "Spot Trading History.csv": ("spot_execution_evidence", False, True),
-        "Futures Financial Record.csv": (
-            "derivative_cashflow_ledger",
-            True,
-            False,
-        ),
-        "Futures Trading History.csv": (
-            "derivative_execution_evidence",
-            False,
-            True,
-        ),
-        "Strategy.csv": ("strategy_summary_evidence", False, False),
-    }
+    SUPPORT_FILES = BITGET_SUPPORT_FILES
     CLASSIC_SPOT_HISTORY_ENDPOINT = "/api/v2/spot/trade/history-orders"
     UTA_HISTORY_ENDPOINT = "/api/v3/trade/history-orders"
     CLASSIC_SPOT_HISTORY_DOC = (

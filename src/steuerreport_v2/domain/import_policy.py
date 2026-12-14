@@ -9,6 +9,7 @@ from pathlib import Path
 from steuerreport_v2.contracts.import_policy import ImportPolicyAudit, ImportPolicyDecision
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_coverage import SUPPORTED_SUFFIXES
+from steuerreport_v2.domain.import_file_roles import archive_role
 
 
 @dataclass(frozen=True)
@@ -73,14 +74,14 @@ class ImportPolicyService:
 
     def audit(self, root_path: str) -> ImportPolicyAudit:
         root = Path(root_path)
-        imported_by_filename, imported_by_path = self._imported_indexes()
+        imported_by_filename, imported_by_path, bitget_files = self._imported_indexes()
         files = [
             path
             for path in sorted(root.rglob("*"))
             if path.is_file() and path.suffix.lower() in SUPPORTED_SUFFIXES
         ]
         decisions = [
-            self.classify(root, path, imported_by_filename, imported_by_path) for path in files
+            self.classify(root, path, imported_by_filename, imported_by_path, bitget_files) for path in files
         ]
         return ImportPolicyAudit(
             root_path=str(root),
@@ -113,8 +114,23 @@ class ImportPolicyService:
         path: Path,
         imported_by_filename: dict[str, list[tuple[str, str]]] | None = None,
         imported_by_path: dict[str, list[tuple[str, str]]] | None = None,
+        bitget_files: dict[tuple[str, str], list[str]] | None = None,
     ) -> ImportPolicyDecision:
         relative_path = path.relative_to(root).as_posix()
+        role = archive_role(path)
+        if role:
+            # Gleiche Dateinamen kommen in jedem Bitget-Konto vor. Nur der
+            # Originalhash zusammen mit passender Quelle und Dateireferenz zählt.
+            batch_ids = []
+            if role.file_hash and bitget_files:
+                for key in dict.fromkeys((path.as_posix(), relative_path, path.name)):
+                    batch_ids.extend(bitget_files.get((key, role.file_hash), []))
+            return ImportPolicyDecision(
+                file_path=str(path), relative_path=relative_path, category=role.category,
+                can_be_realimport=role.category == "curated_primary",
+                action=role.action, reason=role.reason, imported=bool(batch_ids),
+                imported_batch_ids=batch_ids, imported_sources=[role.source] if batch_ids else [],
+            )
         for rule in RULES:
             if fnmatch(relative_path, rule.pattern):
                 imported_matches = self._import_matches(
@@ -156,9 +172,13 @@ class ImportPolicyService:
 
     def _imported_indexes(
         self,
-    ) -> tuple[dict[str, list[tuple[str, str]]], dict[str, list[tuple[str, str]]]]:
+    ) -> tuple[
+        dict[str, list[tuple[str, str]]], dict[str, list[tuple[str, str]]],
+        dict[tuple[str, str], list[str]],
+    ]:
         if self.store is None:
-            return {}, {}
+            return {}, {}, {}
+        bitget_files: dict[tuple[str, str], list[str]] = {}
         by_filename: dict[str, list[tuple[str, str]]] = {}
         by_path: dict[str, list[tuple[str, str]]] = {}
         for batch in self.store.list_import_batches():
@@ -167,8 +187,10 @@ class ImportPolicyService:
             match = (batch.batch_id, batch.source)
             normalized_path = Path(batch.filename).as_posix()
             by_path.setdefault(normalized_path, []).append(match)
+            if batch.source == "bitget" and getattr(batch, "file_hash", None):
+                bitget_files.setdefault((normalized_path, batch.file_hash), []).append(batch.batch_id)
             by_filename.setdefault(Path(batch.filename).name, []).append(match)
-        return by_filename, by_path
+        return by_filename, by_path, bitget_files
 
     def _import_matches(
         self,

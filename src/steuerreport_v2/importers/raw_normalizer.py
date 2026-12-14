@@ -24,12 +24,18 @@ from steuerreport_v2.domain.derivative_cash import (
 from steuerreport_v2.domain.helium_fifo import helium_fifo_replay_anchors, solana_helium_replay_plan
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
 from steuerreport_v2.importers.bitget_cross_margin import refresh_cross_margin_account
+from steuerreport_v2.importers.bitget_support import (
+    is_support_execution, is_support_spot, spot_execution, spot_posting,
+)
+from steuerreport_v2.importers.bitget_support_matching import reconcile_support_spot
 from steuerreport_v2.importers.bitget_trade_evidence import (
     bitget_financial_side,
     bitget_order_detail_event,
     bitget_order_evidence_asset,
     is_bitget_spot_financial,
     normalize_bitget_financial_trades,
+    normalized_bitget_row,
+    support_posting_id,
 )
 from steuerreport_v2.importers.source_profiles import (
     SourceProfile,
@@ -118,13 +124,21 @@ class RawNormalizer:
                 if current is None:
                     raise ValueError(f"unknown import batch: {batch_id}")
                 return self._normalize_loaded_batch(current)
+        if (
+            batch.source == "bitget" and batch.import_context.get("product_scope") == "spot"
+            and bitget_scoped_account(batch.connection_id, batch.import_context) is not None
+        ):
+            with self.store.exclusive_access():
+                first = self.store.list_raw_objects(batch_id, limit=1)
+                row = normalized_bitget_row(json.loads(first[0].payload_json)) if first else {}
+                return self._normalize_loaded_batch(batch, support=is_support_spot(row) or is_support_execution(row))
         if is_cross_margin or batch.source == "solana_rpc":
             with self.store.exclusive_access():
                 return self._normalize_loaded_batch(batch, keep_cross_margin_ids=is_cross_margin)
         return self._normalize_loaded_batch(batch)
 
     def _normalize_loaded_batch(
-        self, batch: ImportBatch, *, keep_cross_margin_ids: bool = False,
+        self, batch: ImportBatch, *, keep_cross_margin_ids: bool = False, support: bool = False,
     ) -> tuple[list[CanonicalEvent], NormalizationReport]:
         batch_id = batch.batch_id
         anchors = helium_fifo_replay_anchors(self.store, batch_id) if batch.source == "solana_rpc" else {}
@@ -137,7 +151,7 @@ class RawNormalizer:
                 )
             # Invalidate success before parsing. Only a batch that actually
             # carries historical evidence needs a transactional replacement.
-            if not keep_cross_margin_ids and not previous:
+            if not keep_cross_margin_ids and not previous and not support:
                 self.store.delete_canonical_events_for_batch(batch_id)
         existing_raw_ids = (
             {event.raw_object_id for event in self.store.list_canonical_events(batch_id)}
@@ -246,7 +260,13 @@ class RawNormalizer:
                 margin_pair=batch.import_context.get("margin_pair"),
             )
         payloads = [event for event, _row in event_rows]
-        if batch.source == "helium":
+        if support:
+            if not bound_account or skipped or not batch.connection_id:
+                raise ValueError("Das Bitget-Finanzbuch konnte nicht vollständig normalisiert werden.")
+            events = reconcile_support_spot(
+                self.store, batch_id, str(batch.connection_id), bound_account, payloads, self._canonical_asset,
+            )
+        elif batch.source == "helium":
             events = self._replace_helium_batch(batch_id, event_rows)
         elif anchors or previous:
             keep_rows = solana_helium_replay_plan(
@@ -594,6 +614,28 @@ class RawNormalizer:
             return None
         profile = profile_for_source(source)
         normalized = {self._normalize_key(key): value for key, value in row.items()}
+        if bitget_trade_evidence_scope == "spot" and is_support_execution(normalized):
+            execution = spot_execution(normalized)
+            return CanonicalEventCreate(
+                source=source, asset=self._canonical_asset(execution.spent), event_type="unknown", quantity=Decimal(0),
+                account=bound_account, raw_object_id=raw_object_id, source_ref=execution.reference,
+                tx_id=support_posting_id(bound_account, "fill:" + execution.reference),
+                event_time=self._parse_event_datetime_for_row(
+                    str(normalized["timestamp utc+8 (created)"]), profile, normalized, default_timezone=default_timezone,
+                ),
+            )
+        if bitget_trade_evidence_scope == "spot" and is_support_spot(normalized):
+            posting = spot_posting(normalized)
+            coin = self._canonical_asset(posting.coin)
+            return CanonicalEventCreate(
+                source=source, asset=coin, account=bound_account, raw_object_id=raw_object_id,
+                event_type="unknown" if posting.trading else "transfer",
+                source_ref=posting.reference, tx_id=support_posting_id(bound_account, posting.reference),
+                event_time=self._parse_event_datetime_for_row(
+                    str(normalized["creation timestamp (+8 utc)"]), profile, normalized, default_timezone=default_timezone,
+                ),
+                quantity=posting.quantity, fee_asset=coin if posting.fee else None, fee_quantity=posting.fee or None,
+            )
         base_asset = bitget_order_evidence_asset(normalized, bitget_trade_evidence_scope)
         if base_asset:
             time_raw = self._first_value(normalized, list(profile.time_columns))

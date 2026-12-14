@@ -197,13 +197,20 @@ export function FileImportWizard({ onComplete }: { onComplete: () => void | Prom
   const selectedConnection = providerConnections.find((connection) => connection.id === connectionId);
   const connectionRequired = source === "binance" || source === "bitget";
   const connectionProviderLabel = source === "binance" ? "Binance" : "Bitget";
-  const stage = imported.length ? 4 : ready.length ? 3 : items.length ? 2 : 1;
+  const allDuplicates = items.length > 0 && items.every((item) => item.status === "duplicate");
+  const finished = imported.length > 0 && items.every((item) => ["imported", "duplicate", "empty"].includes(item.status));
+  const stage = finished || allDuplicates ? 4 : ready.length ? 3 : items.length ? 2 : 1;
   const update = (id: string, value: Partial<Item>) => setItems((rows) => rows.map((row) => row.id === id ? { ...row, ...value } : row));
 
   function resetItem(item: Item, selectedSource: string): Item {
     const problem = fileProblem(item.file, selectedSource);
-    return { ...item, exportTimezone: undefined, bitgetProductScope: undefined, bitgetMarginPair: undefined,
-      status: problem ? "error" : "pending", preview: undefined, review: undefined, decisions: undefined, error: problem };
+    // Eingaben derselben Quelle behalten. Eine Änderung macht nur die bisherige Prüfung ungültig.
+    const clearSourceFields = selectedSource === source ? {} : {
+      exportTimezone: undefined, bitgetProductScope: undefined, bitgetMarginPair: undefined,
+      exportKind: undefined, timezone: undefined, sheet: undefined, sheets: undefined,
+    };
+    return { ...item, ...clearSourceFields, status: problem ? "error" : "pending",
+      preview: undefined, review: undefined, decisions: undefined, error: problem };
   }
 
   function configureItem(id: string, value: Partial<Item>) {
@@ -310,7 +317,7 @@ export function FileImportWizard({ onComplete }: { onComplete: () => void | Prom
       <a href="/import-vorlagen/import-vorlagen.xlsx" download className="ghostButton"><Download size={16} /> Excel-Vorlagen</a>
     </div></div>
     <ol className="importStages" aria-label="Importfortschritt">{["Dateien", "Pruefung", "Freigabe", "Ergebnis"].map((label, index) => <li key={label} aria-current={stage === index + 1 ? "step" : undefined} className={stage > index + 1 ? "complete" : ""}><span>{stage > index + 1 ? <Check size={15} /> : index + 1}</span>{label}</li>)}</ol>
-    <p className="actionRequirement" role="status">{busy ? "Dateivorgang wird verarbeitet." : !source ? "Zuerst die Quelle fuer deine Dateien waehlen." : connectionRequired && connectionState === "loading" ? `${connectionProviderLabel}-Verbindungen werden geladen.` : connectionRequired && connectionState === "error" ? `${connectionProviderLabel}-Verbindungen konnten nicht geladen werden.` : connectionRequired && !connectionId ? `Eine konkrete ${connectionProviderLabel}-Verbindung auswaehlen; es gibt keinen automatischen Konten-Fallback.` : source === "bitget" && items.some((item) => !item.exportTimezone?.trim() || !item.bitgetProductScope || (item.bitgetProductScope === "isolated_margin" && !item.bitgetMarginPair?.trim())) ? "Fuer jede Bitget-Datei Exportzeitzone und Produktscope festlegen." : !items.length ? "Dateien auswaehlen oder hierher ziehen." : ready.length && !approved ? "Vorschau und Warnungen pruefen, dann die geprueften Dateien freigeben." : ready.length ? "Freigegebene Dateien sind bereit fuer den Import." : imported.length === items.length ? "Import abgeschlossen. Ergebnis und offene Hinweise pruefen." : items.every((item) => item.status === "empty") ? "Leere Exporte enthalten keine Datenzeilen und werden nicht importiert." : items.some((item) => ["error", "blocked"].includes(item.status)) ? "Dateihinweise klaeren oder betroffene Dateien aus der Auswahl entfernen." : "Dateien pruefen und danach die Vorschau kontrollieren."}</p>
+    <p className="actionRequirement" role="status">{busy ? "Dateivorgang wird verarbeitet." : !source ? "Zuerst die Quelle fuer deine Dateien waehlen." : connectionRequired && connectionState === "loading" ? `${connectionProviderLabel}-Verbindungen werden geladen.` : connectionRequired && connectionState === "error" ? `${connectionProviderLabel}-Verbindungen konnten nicht geladen werden.` : connectionRequired && !connectionId ? `Eine konkrete ${connectionProviderLabel}-Verbindung auswaehlen; es gibt keinen automatischen Konten-Fallback.` : source === "bitget" && items.some((item) => !item.exportTimezone?.trim() || !item.bitgetProductScope || (item.bitgetProductScope === "isolated_margin" && !item.bitgetMarginPair?.trim())) ? "Fuer jede Bitget-Datei Exportzeitzone und Produktscope festlegen." : !items.length ? "Dateien auswaehlen oder hierher ziehen." : ready.length && !approved ? "Vorschau und Warnungen pruefen, dann die geprueften Dateien freigeben." : ready.length ? "Freigegebene Dateien sind bereit fuer den Import." : allDuplicates ? "Keine neuen Buchungen. Alle Dateien sind bereits vorhanden. Für weitere Dateien „Neuer Import“ wählen." : finished ? "Import abgeschlossen. Ergebnis und offene Hinweise pruefen." : items.every((item) => item.status === "empty") ? "Leere Exporte enthalten keine Datenzeilen und werden nicht importiert." : items.some((item) => ["error", "blocked"].includes(item.status)) ? "Dateihinweise klaeren oder betroffene Dateien aus der Auswahl entfernen." : "Dateien pruefen und danach die Vorschau kontrollieren."}</p>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="importSelection"><label>Quelle<select aria-label="Importquelle" value={source} disabled={busy || imported.length > 0} onChange={(event) => { const selectedSource = event.target.value; generation.current += 1; setSource(selectedSource); setConnectionId(""); setMexcAccount(""); setApproved(false); setError(""); setItems((rows) => rows.map((row) => resetItem(row, selectedSource))); }}>
       <option value="">Quelle auswaehlen</option>{profiles.map((profile) => <option key={profile.source} value={profile.source}>{profile.label}</option>)}

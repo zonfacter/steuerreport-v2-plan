@@ -13,6 +13,7 @@ from steuerreport_v2.contracts.review import ReviewIssue
 from steuerreport_v2.domain.price_lookup import FIAT_EUR_ASSETS
 from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.importers.bitget_products import bitget_margin_financial_row
+from steuerreport_v2.importers.bitget_support import is_support_execution, is_support_spot
 from steuerreport_v2.importers.source_profiles import normalize_column_name
 
 
@@ -60,6 +61,8 @@ def is_bitget_spot_financial(row: Mapping[str, object]) -> bool:
 
 
 def bitget_financial_side(row: Mapping[str, object], *, isolated_margin: bool = False) -> int | None:
+    if is_support_spot(row) and _text(row, "action").lower() == "order_dealt_frozen_out":
+        return -1
     if is_bitget_spot_financial(row) or (isolated_margin and bitget_margin_financial_row(row)):
         return _BROWSER_LEG_DIRECTIONS.get(_text(row, "type").lower())
     if not {"coin", "asset", "currency"}.intersection(row) or not {"amount", "quantity"}.intersection(row):
@@ -152,6 +155,10 @@ def _fee(row: Mapping[str, object]) -> tuple[str | None, Decimal | None] | None:
     return next(iter(currencies)), quantity
 
 
+def support_posting_id(account: str | None, reference: str) -> str:
+    return _trade_id(account, reference, None, None)
+
+
 def bitget_order_detail_event(
     event: CanonicalEventCreate, row: Mapping[str, object],
 ) -> CanonicalEventCreate:
@@ -175,6 +182,10 @@ def normalize_bitget_financial_trades(
     fee_orders: set[str] = set()
     for raw_id, raw in raw_rows.items():
         row = normalized_bitget_row(raw)
+        if product_scope == "spot" and (is_support_spot(row) or is_support_execution(row)):
+            # Die Buchungsnummer ist je Bein verschieden. Weder Zeitgleichheit
+            # noch der USDT-Anzeigewert belegen eine gemeinsame Ausführung.
+            continue
         if product_scope == "spot" and is_bitget_spot_financial(row):
             spot_cash[raw_id] = row
             continue
@@ -348,7 +359,12 @@ def review_bitget_trade_evidence(
                 tax_year=reporting_tax_year(event.event_time), blocks_export=True,
                 message="Bitget-Gebühr konnte über den laufenden Bestand nicht eindeutig derselben Währung zugeordnet werden. Originalbeleg prüfen.",
             ))
-        if (is_bitget_order_detail(row) or is_bitget_order_history(row)) and _is_scoped(event):
+        if is_support_execution(row) and _is_scoped(event):
+            if event.event_type == "trade" and event.quote_asset and event.quote_quantity:
+                continue
+            code = "bitget_execution_evidence_unresolved"
+            message = "Das Spot-Finanzbuch belegt diese Bitget-Ausführung noch nicht vollständig. Konto, Zeitpunkt, Mengen und Gebühren prüfen."
+        elif (is_bitget_order_detail(row) or is_bitget_order_history(row)) and _is_scoped(event):
             trades = trades_by_ref[event.tx_id]
             if len(trades) == 1 and _detail_matches(event, row, trades[0]):
                 continue

@@ -18,7 +18,12 @@ _BOOKING_COLUMNS = frozenset(map(normalize_column_name, (
     "pair", "symbol", "futures", "margin mode", "balance", "available", "wallet balance",
     "order", "order id", "orderid", "trade id", "tradeid", "fill id", "fillid", "execution id", "exec id", "execid",
     "base asset", "base coin", "quote coin", "direction", "side", "price", "total", "trading volume",
-    "fee coin", "fee currency",
+    "fee coin", "fee currency", "uid", "order no.", "amount (usdt)", "fee (usdt)",
+    "executed price", "transacted amount", "fee (in usdt)", "timestamp utc+8 (updated)",
+    *(f"{name} ({unit})" for name in (
+        "balance before action", "balance after action", "amount before freeze", "amount after freeze",
+        "pre-lock amount", "amount locked",
+    ) for unit in ("coin quantity", "usdt")),
 )))
 
 
@@ -65,5 +70,10 @@ def dict_reader(content: str, dialect: csv.Dialect) -> BitgetCsvDictReader:
         dialect=dialect,
         skipinitialspace=True,
     )
+    header = reader.fieldnames or []
+    if header and header[0].strip() in {"Spot Financial Record", "Spot Trading History", "Futures Financial Record"}:
+        if any(value.strip() for value in header[1:]):
+            raise BitgetCsvStructureError("Mehrdeutige Titelzeile im Bitget-Finanzexport.")
+        reader.fieldnames = next(reader.reader, [])
     validate_booking_columns(reader.fieldnames or [])
     return reader

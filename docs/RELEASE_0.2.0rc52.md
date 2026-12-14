@@ -7,6 +7,14 @@
   Originalvorzeichen einmal in den Saldo übernommen. Die
   [Bitget-Typenliste](https://www.bitget.com/docs/uta/enum) beschreibt die
   beiden Richtungen. Ein Steuerentscheid über Derivate folgt daraus nicht.
+- **Bitget Spot** gleicht das Finanzbuch mit den Ausführungsbelegen des
+  gewählten Kontos ab. Beim Kauf und Verkauf bleibt die Kurswährung des
+  Handelspaars erhalten. Das [Werkzeug für ältere Importe](BITGET_SPOT_ARCHIV.md)
+  erfordert eine getrennte Wiederherstellung und beide Originaldateien.
+  Ein Update allein schreibt frühere Jahresstände nicht um.
+- **Solana** prüft beim erneuten Einlesen, wer die Netzwerkgebühr
+  tatsächlich bezahlt hat. Bei bereits bestätigten neutralen Buchungen
+  bleibt der Belegbezug auch ohne die frühere lokale Zuordnungsdatei erhalten.
 - **Dashboard → Ledger-Historie** zeigt ein Kalenderjahr oder die letzten
   7, 30, 90 oder 365 Tage. Fehlende und unvollständige Bewertungen sind
   gekennzeichnet. Die Bestände nennen die verwendete Mengenquelle.

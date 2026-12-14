@@ -18,6 +18,8 @@ from steuerreport_v2.contracts.imports import (
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.connections import ConnectionError, ConnectionService
 from steuerreport_v2.domain.import_context import bind_bitget_account_context, bitget_import_context
+from steuerreport_v2.importers.bitget_support import is_support_execution, is_support_spot
+from steuerreport_v2.importers.bitget_trade_evidence import normalized_bitget_row
 from steuerreport_v2.domain.pipeline import PipelineService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.tax import TaxService
@@ -189,6 +191,13 @@ class ImportAssistantService:
                     "Der gewaehlte Produktscope fuehrt ein eigenes Buchungskonto je Verbindung. "
                     "Bei Isolated Margin trennt zusaetzlich das Handelspaar. "
                     "Eine falsche Auswahl ordnet die Buchungen einem anderen Konto zu. Bitte den Originalexport pruefen."
+                )
+            headings = normalized_bitget_row(dict.fromkeys(preview.columns))
+            if is_support_execution(headings) or is_support_spot(headings):
+                warnings.append(
+                    "Bei Bitget Spot gehören Spot Financial Record und Spot Trading History zusammen. "
+                    "Das Finanzbuch liefert die Kontobewegungen. Ausführungen ergänzen nur eindeutig "
+                    "bestätigte Trades. Bei Abweichungen bleiben die Originalzeilen zur Prüfung erhalten."
                 )
             if request.bitget_product_scope == "cross_margin":
                 warnings.append(

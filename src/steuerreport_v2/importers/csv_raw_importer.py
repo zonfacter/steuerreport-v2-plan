@@ -32,6 +32,9 @@ from steuerreport_v2.domain.import_context import (
 from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reason
 from steuerreport_v2.importers.bitget_csv import dict_reader as bitget_dict_reader
 from steuerreport_v2.importers.bitget_products import bitget_filename_scope_error, bitget_margin_financial_row
+from steuerreport_v2.importers.bitget_support import (
+    is_support_execution, is_support_reference, is_support_spot, spot_execution, spot_posting,
+)
 from steuerreport_v2.importers.bitget_trade_evidence import (
     apply_bitget_trade_evidence_columns,
     is_bitget_order_detail,
@@ -340,6 +343,7 @@ class CsvRawImporter:
         return (
             is_bitget_order_detail(normalized) or is_bitget_order_history(normalized)
             or is_bitget_spot_financial(normalized) or bitget_margin_financial_row(normalized)
+            or is_support_spot(normalized) or is_support_execution(normalized) or is_support_reference(normalized)
         )
 
     @classmethod
@@ -400,6 +404,19 @@ class CsvRawImporter:
                 return [f"Zeile {row_number}: Zeitstempel ist ungueltig oder fuer die ausgewaehlte Zeitzone nicht interpretierbar."]
             scope = import_context.get("product_scope")
             if import_context.get("account_scope_version") == "1":
+                if is_support_reference(normalized):
+                    return [f"Zeile {row_number}: Dieser Bitget-Beleg dient nur zum Abgleich. Finanzbuch auswählen."]
+                if is_support_spot(normalized) or is_support_execution(normalized):
+                    if scope != "spot":
+                        return [f"Zeile {row_number}: Das Bitget-Finanzbuch erfordert ein Spot-Konto."]
+                    try:
+                        if is_support_execution(normalized):
+                            spot_execution(normalized)
+                        else:
+                            spot_posting(normalized)
+                    except ValueError as exc:
+                        return [f"Zeile {row_number}: {exc}"]
+                    return []
                 if scope != "spot" and (is_bitget_spot_financial(normalized) or is_bitget_order_detail(normalized)):
                     return [f"Zeile {row_number}: Der Spot-Beleg widerspricht dem ausgewaehlten Bitget-Produktscope."]
                 if is_bitget_order_history(normalized) and scope not in {"spot", "cross_margin", "isolated_margin"}:
