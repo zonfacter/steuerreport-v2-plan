@@ -16,7 +16,21 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 
 _MINT = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
 _EVM = re.compile(r"0x[0-9a-fA-F]{40}")
-_ALIASES = {"eth": "ethereum", "eip155:1": "ethereum", "sol": "solana"}
+_ALIASES = {
+    "eth": "ethereum", "eip155:1": "ethereum", "sol": "solana", "btc": "bitcoin",
+    "doge": "dogecoin", "bch": "bitcoin-cash", "bitcoin cash": "bitcoin-cash",
+}
+# Nur diese Netzwerk-/Anbieterpaare haben einen eigenen nativen Originalpfad.
+NATIVE_PRICE_IDENTITIES = {
+    "BTC": ("bitcoin", "bitcoin", "BTC-USD"),
+    "ETH": ("ethereum", "ethereum", "ETH-USD"),
+    "SOL": ("solana", "solana", "SOL-USD"),
+    "BCH": ("bitcoin-cash", "bitcoin-cash", "BCH-USD"),
+    "DOGE": ("dogecoin", "dogecoin", "DOGE-USD"),
+}
+_MINT_FIELDS = ("mint", "mint_address", "mintAddress")
+_CONTRACT_FIELDS = (*_MINT_FIELDS, "contract_address", "contractAddress", "token_address", "tokenAddress")
+_ETH_MAINNET_IDS = {"1", "0x1", "eip155:1"}
 _EXCHANGE_SOURCES = tuple(sorted(set(get_args(Provider)) | {"mexc", "binance_simple_earn_api"}))
 EXCHANGE_EVIDENCE_MISSING = "price_mapping_exchange_evidence_missing"
 
@@ -24,6 +38,32 @@ EXCHANGE_EVIDENCE_MISSING = "price_mapping_exchange_evidence_missing"
 def network_name(value: str) -> str:
     normalized = value.strip().lower()
     return _ALIASES.get(normalized, normalized)
+
+
+def _field_values(payload: dict, prefix: str, fields: tuple[str, ...]) -> list:
+    return [value for field in fields if (value := payload.get(prefix + field)) not in (None, "")]
+
+
+def native_role_evidence(payload: dict, prefix: str, asset: str, network: str) -> bool:
+    """Ein Netz ist nur für die konkret belegte Haupt-, Gegen- oder Gebührenrolle gültig."""
+    networks = _field_values(payload, prefix, ("network", "chain"))
+    if not networks or any(not isinstance(value, str) or network_name(value) != network for value in networks):
+        return False
+    if _field_values(payload, prefix, (*_CONTRACT_FIELDS, "asset_address", "assetAddress")):
+        return False
+    for field, expected in (("is_wrapped", False), ("isWrapped", False), ("is_native", True), ("isNative", True)):
+        claim = payload.get(prefix + field)
+        if claim is not None and claim is not expected:
+            return False
+    for standard in _field_values(payload, prefix, ("token_standard", "tokenStandard")):
+        if not isinstance(standard, str) or standard.strip().lower() != "native":
+            return False
+    for value in _field_values(payload, prefix, ("chain_id", "chainId")):
+        if (network != "ethereum" or type(value) not in (int, str)
+                or str(value).strip().lower() not in _ETH_MAINNET_IDS):
+            return False
+    return all(isinstance(value, str) and value.strip().upper() == asset
+               for value in _field_values(payload, prefix, ("asset", "symbol", "currency")))
 
 
 def _defillama_coingecko_id(provider_id: str | None) -> str | None:
@@ -70,17 +110,14 @@ class TokenIdentity:
 def identity_from_payload(payload: dict, *, role: str, source: str,
                           quantity: Decimal) -> TokenIdentity | None:
     prefix = "" if role == "asset" else "quote_" if role == "quote_asset" else "fee_"
-    mint = payload.get(prefix + "mint")
-    contract_address = payload.get(prefix + "contract_address")
-    token_address = payload.get(prefix + "token_address")
-    address = mint or contract_address or token_address
-    if address is None:
+    addresses = _field_values(payload, prefix, _CONTRACT_FIELDS)
+    if not addresses:
         return None
-    if not isinstance(address, str) or not address.strip():
-        raise ValueError("asset_contract_invalid")
+    if any(value is not False for value in _field_values(payload, prefix, ("is_native", "isNative"))):
+        raise ValueError("asset_identity_conflict")
     reported_networks = [value for field in ("network", "chain")
                          if (value := payload.get(prefix + field)) is not None and value != ""]
-    if not reported_networks and (mint is not None or "solana" in source.lower()):
+    if not reported_networks and (_field_values(payload, prefix, _MINT_FIELDS) or "solana" in source.lower()):
         reported_networks = ["solana"]
     if not reported_networks or any(not isinstance(value, str) or not value.strip() for value in reported_networks):
         raise ValueError("asset_network_missing")
@@ -88,11 +125,12 @@ def identity_from_payload(payload: dict, *, role: str, source: str,
     if len(networks) != 1:
         raise ValueError("asset_identity_conflict")
     network, = networks
-    contracts = {
-        _normalize_contract(value, network)
-        for value in (mint, contract_address, token_address)
-        if value is not None and value != ""
-    }
+    chain_ids = _field_values(payload, prefix, ("chain_id", "chainId"))
+    if network == "ethereum" and any(
+        type(value) not in (int, str) or str(value).strip().lower() not in _ETH_MAINNET_IDS for value in chain_ids
+    ):
+        raise ValueError("asset_identity_conflict")
+    contracts = {_normalize_contract(value, network) for value in addresses}
     if len(contracts) > 1:
         raise ValueError("asset_identity_conflict")
     decimals = payload.get(prefix + "decimals")
@@ -168,6 +206,7 @@ class AssetIdentityIndex:
         self.problems: dict[str, str] = {}
         self.verified_legacy_solscan_assets: set[str] = set()
         self._unidentified_exchange_assets: set[str] = set()
+        self.native_assets: set[str] = set()
         candidates: dict[str, list[TokenIdentity]] = {}
         with (nullcontext(connection) if connection is not None else store.connect()) as con:
             params = [list(_EXCHANGE_SOURCES)]
@@ -198,8 +237,21 @@ class AssetIdentityIndex:
                 symbol = symbol.upper()
                 try:
                     identity = identity_from_payload(payload, role=role, source=source, quantity=amount)
-                    if is_exchange and (identity is None or batch_source != source):
+                    native = NATIVE_PRICE_IDENTITIES.get(symbol)
+                    prefix = "" if role == "asset" else "quote_" if role == "quote_asset" else "fee_"
+                    if (native and identity is None and source == batch_source
+                            and native_role_evidence(payload, prefix, symbol, native[0])):
+                        self.native_assets.add(symbol)
+                    elif is_exchange and (identity is None or batch_source != source):
                         self._unidentified_exchange_assets.add(symbol)
+                    elif (native and identity is None and _field_values(payload, prefix, (
+                        "network", "chain", "chain_id", "chainId", "is_wrapped", "isWrapped", "is_native",
+                        "isNative", "token_standard", "tokenStandard",
+                    ))):
+                        # Ein widersprüchlicher Originalbeleg bleibt auch bei einem anderen Jahresfilter relevant.
+                        raise ValueError("asset_identity_conflict")
+                    elif identity is not None and source != batch_source:
+                        raise ValueError("asset_identity_conflict")
                     if (role == "asset" and source == batch_source == "solana_rpc"
                             and payload.get("source") == "solscan_balance_change"
                             and payload.get("event_type") == "token_transfer" and payload.get("asset_address") is not None):
@@ -219,7 +271,7 @@ class AssetIdentityIndex:
         for symbol, identities in candidates.items():
             if self.problems.get(symbol) == "asset_identity_conflict":
                 continue
-            if len({row.key for row in identities}) > 1:
+            if symbol in self.native_assets or len({row.key for row in identities}) > 1:
                 self.problems[symbol] = "asset_identity_conflict"
             elif len({row.decimals for row in identities if row.decimals is not None}) > 1:
                 self.problems[symbol] = "asset_decimals_conflict"
@@ -241,6 +293,17 @@ class AssetIdentityIndex:
                     or (mapping.get("decimals") is not None and identity.decimals is not None
                         and mapping["decimals"] != identity.decimals)):
                 problems[symbol] = "price_mapping_identity_mismatch"
+        for symbol in self.native_assets:
+            mapping = mappings.get(symbol, {})
+            network, native_id, _ = NATIVE_PRICE_IDENTITIES[symbol]
+            # Der historische SOL-Proxy der mitgelieferten Konfiguration ist kein Identitätsbeleg.
+            if symbol == "SOL" and mapping.get("origin") == "bundled":
+                continue
+            if ((mapping.get("network") and network_name(mapping["network"]) != network)
+                    or mapping.get("contract_address") or mapping.get("solana_mint")
+                    or mapping.get("coingecko_id") not in {None, native_id}
+                    or mapping.get("defillama_id") not in {None, "coingecko:" + native_id}):
+                problems.setdefault(symbol, "price_mapping_identity_mismatch")
         for symbol in self.unproven_exchange_mappings(mappings):
             problems.setdefault(symbol, EXCHANGE_EVIDENCE_MISSING)
         return problems
@@ -251,15 +314,17 @@ class AssetIdentityIndex:
             mapping = mappings.get(symbol, {})
             if mapping.get("origin") == "bundled":
                 continue
-            provider_id = mapping.get("defillama_id") or ""
-            has_contract_mapping = bool(provider_id and not provider_id.startswith("coingecko:"))
-            if (symbol in self.identities or has_contract_mapping
-                    or any(mapping.get(field) for field in ("network", "contract_address", "solana_mint"))):
+            if symbol in self.identities or any(mapping.get(field) for field in (
+                "coingecko_id", "defillama_id", "network", "contract_address", "solana_mint",
+            )):
                 unproven.add(symbol)
         return unproven
 
     def _coingecko_mapping_conflicts(self, mappings: dict) -> dict[str, set[str]]:
         identities_by_id: dict[str, dict[str, tuple[str, str]]] = {}
+        for symbol in self.native_assets:
+            network, provider_id, _ = NATIVE_PRICE_IDENTITIES[symbol]
+            identities_by_id.setdefault(provider_id, {})[symbol] = (network, "")
         for symbol, identity in self.identities.items():
             relevant = [mappings.get(symbol, {})]
             if identity.network == "solana":
@@ -285,13 +350,29 @@ class AssetIdentityIndex:
                 problems.setdefault(symbol, "price_mapping_provider_id_conflict")
         return problems
 
-    def apply_to_plan(self, rows: list[dict], mappings: dict, *, provider: str) -> None:
+    def quote_identity_problems(self, mappings: dict) -> dict[str, str]:
+        """Zusätzliche Ausschlüsse zur Quellenwahl, unabhängig von früheren Abgabeständen."""
         problems = self._identity_mapping_problems(mappings)
+        for symbol, mapping in mappings.items():
+            origin = mapping.get("origin")
+            if symbol in self._unidentified_exchange_assets:
+                if origin == "bundled":
+                    problems.setdefault(symbol, EXCHANGE_EVIDENCE_MISSING)
+            elif origin == "operator" and symbol not in self.identities and symbol not in self.native_assets:
+                problems.setdefault(symbol, "price_mapping_identity_unbound")
+        return problems
+
+    def apply_to_plan(self, rows: list[dict], mappings: dict, *, provider: str) -> None:
+        problems = self.quote_identity_problems(mappings)
         conflicting_coingecko_ids = self._coingecko_mapping_conflicts(mappings)
         for row in rows:
             symbol = row["asset"].upper()
             reason = problems.get(symbol)
             identity = self.identities.get(symbol)
+            if not reason and symbol in self.native_assets:
+                network, provider_id, _ = NATIVE_PRICE_IDENTITIES[symbol]
+                row.update(identity_basis="original_native_network", native_network=network, mint=None,
+                           provider_id=provider_id if provider == "coingecko" else "coingecko:" + provider_id)
             if identity:
                 row["asset_identity"] = {"network": identity.network, "contract_address": identity.contract,
                                          "decimals": identity.decimals, "basis": "original_raw_object"}

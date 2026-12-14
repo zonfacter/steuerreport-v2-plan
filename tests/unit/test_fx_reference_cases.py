@@ -14,6 +14,7 @@ import pytest
 
 from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.historical_prices import HistoricalPriceFetch, HistoricalPriceQuery, PriceMapping
+from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
 from steuerreport_v2.contracts.prices import AsOfPriceGateBackfillRequest
 from steuerreport_v2.contracts.request_limits import RequestLimitProfile, RequestLimitsConfig
 from steuerreport_v2.db.duckdb_store import DuckDbStore
@@ -73,9 +74,13 @@ def consumer(tmp_path, monkeypatch):
         clock=limiter._clock, monotonic=limiter._monotonic, **kwargs))
 
     def fetch(*, days=None, budget=4):
+        batch = env.store.create_import_batch(ImportBatchCreate(source="synthetic-fx"))
         for day in days or [env.day]:
+            raw = env.store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(
+                {"asset": "BTC", "network": "bitcoin", "day": day.isoformat()},
+            )))
             env.store.add_canonical_event(CanonicalEventCreate(
-                source="synthetic-fx", source_ref="fx-" + day.isoformat(), event_type="income",
+                source="synthetic-fx", source_ref="fx-" + day.isoformat(), event_type="income", raw_object_id=raw.raw_object_id,
                 event_time=datetime.combine(day, time(12), timezone.utc), asset="BTC", quantity=Decimal("1")))
         query = HistoricalPriceQuery(scope="all_observed" if env.mode == "batch" else "tax_required",
                                      assets=["BTC"], max_requests=budget)

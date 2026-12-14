@@ -30,7 +30,7 @@ from steuerreport_v2.domain.account_aliases import (
 )
 from steuerreport_v2.domain.derivatives import DerivativesManager
 from steuerreport_v2.domain.derivative_cash import (
-    BITGET_DERIVATIVE_ACTIONS, BITGET_NEUTRAL_ACTIONS, bitget_financial_row,
+    BITGET_DERIVATIVE_ACTIONS, BITGET_LIQUIDATIONS, BITGET_NEUTRAL_ACTIONS, bitget_financial_row,
     derivative_cash, derivative_raw_rows,
 )
 from steuerreport_v2.domain.filing_binding import helium_fifo_tax_run_status, moonpay_fifo_tax_run_stale
@@ -146,7 +146,7 @@ class ReviewService:
             action = str(row.get("type") or row.get("action") or row.get("action (english)") or "").strip().lower()
             neutral = action in BITGET_NEUTRAL_ACTIONS and bitget_financial_row(row)
             normalization_required = event.source.lower() == "bitget" and (
-                (action in BITGET_DERIVATIVE_ACTIONS or neutral) and event.event_type != "derivative"
+                (action in BITGET_DERIVATIVE_ACTIONS or action in BITGET_LIQUIDATIONS or neutral) and event.event_type != "derivative"
                 or neutral and event.quantity != 0
             )
             if normalization_required:

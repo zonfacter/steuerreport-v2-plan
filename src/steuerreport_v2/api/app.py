@@ -929,6 +929,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     response_cache: dict[str, tuple[float, object]] = {}
     response_cache_locks: dict[str, RLock] = {}
     response_cache_guard = RLock()
+    response_cache_generation = 0
 
     def cached_response(key: str, ttl_seconds: float, factory):
         now = monotonic()
@@ -943,13 +944,19 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 entry = response_cache.get(key)
                 if entry is not None and now - entry[0] <= ttl_seconds:
                     return entry[1]
+                generation = response_cache_generation
             value = factory()
             with response_cache_guard:
-                response_cache[key] = (monotonic(), value)
+                # Eine vor einer Änderung gestartete Antwort darf danach
+                # keinen bereits invalidierten Datenstand zurückschreiben.
+                if generation == response_cache_generation:
+                    response_cache[key] = (monotonic(), value)
             return value
 
     def clear_response_cache() -> None:
+        nonlocal response_cache_generation
         with response_cache_guard:
+            response_cache_generation += 1
             response_cache.clear()
 
     def authorize_connector_admin(authorization: str | None) -> None:
@@ -2208,10 +2215,19 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             data=TransferCandidateService(db).candidates(asset=asset, limit=limit)
         )
 
+    def rebuild_after_ledger_price_change():
+        # Diese expliziten Preisledger-Änderungen sind vom steuerneutralen
+        # Marktpreisjournal getrennt. Auch bei einem Fehler im Rechenlauf
+        # sind die davor gespeicherten Preise bereits sichtbar.
+        try:
+            return PipelineService(db).rebuild_all()
+        finally:
+            clear_response_cache()
+
     @app.post("/api/v1/prices")
     def add_price_point(payload: PricePointCreate) -> ApiResponse[PriceWriteResult]:
         price = db.add_price_point(payload)
-        pipeline = PipelineService(db).rebuild_all()
+        pipeline = rebuild_after_ledger_price_change()
         return ApiResponse(data=PriceWriteResult(price=price, pipeline=pipeline))
 
     @app.get("/api/v1/prices")
@@ -2252,7 +2268,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 ],
             )
         db.add_price_points(prices)
-        pipeline = PipelineService(db).rebuild_all()
+        pipeline = rebuild_after_ledger_price_change()
         return ApiResponse(
             data=PriceCsvImportResult(
                 imported_prices=len(prices),
@@ -2750,7 +2766,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     @app.delete("/api/v1/prices/{price_id}")
     def delete_price_point(price_id: str) -> ApiResponse[PriceDeleteResult]:
         deleted = db.delete_price_point(price_id)
-        PipelineService(db).rebuild_all()
+        rebuild_after_ledger_price_change()
         warnings = []
         if not deleted:
             warnings.append(
@@ -2789,7 +2805,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         interval: str = "month",
         max_points: int = 72,
     ) -> ApiResponse[PortfolioValueHistoryReport]:
-        cache_key = f"portfolio:value-history:{from_date or ''}:{to_date or ''}:{interval}:{max_points}"
+        utc_day = datetime.now(timezone.utc).date().isoformat()
+        cache_key = f"portfolio:value-history:{utc_day}:{from_date or ''}:{to_date or ''}:{interval}:{max_points}"
         return ApiResponse(
             data=cached_response(
                 cache_key,

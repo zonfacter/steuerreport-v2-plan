@@ -86,3 +86,39 @@ def test_default_today_excludes_later_same_day_events_and_prices(tmp_path, monke
     assert result.points[-1].as_of == datetime(2026, 10, 30, 12, tzinfo=timezone.utc)
     assert result.points[-1].total_value_eur == Decimal("110")
     assert result.points[-1].missing_price_assets == []
+    for end in ("2026-10-30", "2026-11-30", "2099-12-31"):
+        explicit = PortfolioService(store).value_history(to_date=end, interval="day")
+        assert explicit.points == result.points
+        assert explicit.to_date == "2026-10-30"
+        assert explicit.points[-1].valued_positions_count == 2
+
+
+def test_history_preserves_range_edges_and_does_not_carry_quotes_forward(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    batch = CsvRawImporter(store).import_text(
+        source="manual-csv", filename="synthetic.csv",
+        content="time,asset,amount,type,account\n2024-12-31T12:00:00Z,TEST,4,deposit,synthetic\n",
+    )
+    RawNormalizer(store).normalize_batch(batch.batch_id)
+    BalanceLedgerBuilder(store).rebuild()
+    store.add_price_point(PricePointCreate(
+        asset="TEST", price_eur=Decimal("3"), priced_at=datetime(2024, 12, 31, 12, tzinfo=timezone.utc),
+        source="manual-test",
+    ))
+    history = PortfolioService(store).value_history("2024-12-31", "2025-01-30", "day", 4)
+    assert [row.date for row in history.points] == ["2024-12-31", "2025-01-10", "2025-01-20", "2025-01-30"]
+    assert history.points[0].total_value_eur == 12
+    assert history.points[0].valued_positions_count == 1
+    for point in history.points[1:]:
+        assert point.missing_price_assets == ["TEST"]
+        assert point.valued_positions_count == 0
+        assert point.positions_count == 1
+
+
+def test_history_today_has_no_imaginary_positions_in_empty_ledger(tmp_path, monkeypatch):
+    service = PortfolioService(DuckDbStore(tmp_path / "synthetic.duckdb"))
+    monkeypatch.setattr(portfolio_module, "datetime", FrozenDatetime)
+    result = service.value_history("2026-11-01", "2027-01-01")
+    point, = result.points
+    assert point.positions_count == point.valued_positions_count == 0
+    assert point.as_of == datetime(2026, 10, 30, 12, tzinfo=timezone.utc)

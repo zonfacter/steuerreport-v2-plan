@@ -47,7 +47,8 @@ from steuerreport_v2.domain.verified_cex_transfers import (
     has_current_correction_transfer_evidence,
 )
 from steuerreport_v2.domain.v1_fx_cache_evidence import (
-    V1_NATIVE_PRICE_IDENTITIES, has_native_v1_evidence, match_original_evidence, read_original,
+    V1_NATIVE_PRICE_IDENTITIES, has_native_v1_evidence, match_candidate_originals, match_original_evidence,
+    parse_original_bytes, read_original,
 )
 from steuerreport_v2.domain.v1_fx_cache_importer import V1FxCacheEvidenceError, V1FxCacheImporter
 from steuerreport_v2.importers.source_history_importer import canonical_json
@@ -172,11 +173,16 @@ class HistoricalPriceService:
             for year, count in selected_counts.items():
                 combined[key]["event_year_counts"][str(year)] = combined[key]["event_year_counts"].get(str(year), 0) + count
             combined[key]["first_event_at"] = min(combined[key]["first_event_at"], item.first_event_at.replace(tzinfo=timezone.utc).isoformat())
+        identity_index = None
         if query.strategy == "automatic" and any(row["asset"] == "SOL" for row in combined.values()):
             from steuerreport_v2.domain.observed_price_requirements import observed_requirements
             # Native SOL darf auch im Steuerbedarf nicht aus einem Symbol abgeleitet werden,
             # wenn Originaldaten widersprechende Mints enthalten. Alle Quelljahre pruefen.
-            identities = observed_requirements(self.store, query.model_copy(update={"year": None, "assets": ["SOL"]}), mappings, risks)
+            identity_index = AssetIdentityIndex(self.store)
+            identities = observed_requirements(
+                self.store, query.model_copy(update={"year": None, "assets": ["SOL"]}), mappings, risks,
+                identity_index=identity_index,
+            )
             identity = identities[0] if identities else None
             for row in combined.values():
                 if row["asset"] != "SOL":
@@ -188,7 +194,8 @@ class HistoricalPriceService:
                 if identity["reason"] in {"asset_mint_conflict", "solana_mint_invalid", "solana_mint_identity_mismatch", "price_mapping_mint_mismatch", "token_risk_spam_review"}:
                     row.update(status="blocked", reason=identity["reason"])
         rows = sorted(combined.values(), key=lambda row: (row["status"] != "planned", row["price_date"], row["asset"]))
-        return self._finish_plan(query, rows, helium_monthly_hnt_days=helium_monthly_hnt_days)
+        return self._finish_plan(query, rows, helium_monthly_hnt_days=helium_monthly_hnt_days,
+                                 identity_index=identity_index)
 
     def _required_year_context(self):
         year = f"(select {event_reporting_year_sql('e', 'r')} from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id where e.event_id=req.event_id)"
@@ -508,7 +515,7 @@ class HistoricalPriceService:
         identity = row.get("asset_identity") or {}
         return bool(
             len(mints) == 1
-            or basis in {"original_mint", "native_sol_reference", "configured_mapping"}
+            or basis in {"original_mint", "original_native_network", "native_sol_reference", "configured_mapping"}
             or (identity.get("network") and identity.get("contract_address"))
         )
 
@@ -905,12 +912,26 @@ class HistoricalPriceService:
         if digest(request_doc) != preview["v1_fx_request_sha256"]:
             fail("historical_price_evidence_changed")
         try:
-            V1FxCacheImporter(self.store).bound_candidate(
-                request_doc["db_path"], V1FxCachePreviewBinding.model_validate(request_doc["binding"]),
-                request_doc["asset"], date.fromisoformat(request_doc["price_date"]),
-            )
+            binding = V1FxCachePreviewBinding.model_validate(request_doc["binding"])
+            symbol, day = request_doc["asset"], date.fromisoformat(request_doc["price_date"])
+            candidate = V1FxCacheImporter(self.store).bound_candidate(request_doc["db_path"], binding, symbol, day)
+            # Originale bei der Übernahme erneut fachlich prüfen. Die SHA-Werte allein belegen nur die Bytes.
+            originals = []
+            for kind in ("asset", "fx"):
+                sha = request_doc[kind + "_sha256"]
+                body = self._path("evidence", sha + ".body").read_bytes()
+                originals.append(parse_original_bytes(body, kind))
+            match = match_candidate_originals(candidate, binding, *originals)
         except V1FxCacheEvidenceError as exc:
             fail(str(exc))
+        except (KeyError, OSError, TypeError, ValueError):
+            fail("historical_price_evidence_changed")
+        if match.model_dump(mode="json", exclude={"import_allowed"}) != preview["v1_fx_evidence"]:
+            fail("historical_price_evidence_changed")
+        identity = V1_NATIVE_PRICE_IDENTITIES.get(symbol)
+        if (not identity or identity[2] != match.asset_original.provider_id
+                or not has_native_v1_evidence(self.store, symbol, identity[0], day)):
+            fail("historical_price_preview_stale")
 
     def _fetch_tax_required(self, request):
         from steuerreport_v2.domain.historical_price_collection import bind_evidence
@@ -1459,9 +1480,9 @@ class HistoricalPriceService:
                         mappings = self.mappings()
                         index = AssetIdentityIndex(self.store, connection=con)
                         fetched_assets = {row["asset"].upper() for row in fetched_rows}
-                        exchange_conflict = bool(fetched_assets & index.unproven_exchange_mappings(mappings))
+                        identity_conflict = any(asset in fetched_assets for asset in index.quote_identity_problems(mappings))
                         provider_id_conflict = coingecko_ids and index.has_conflicting_coingecko_ids(mappings, coingecko_ids)
-                        if exchange_conflict or provider_id_conflict:
+                        if identity_conflict or provider_id_conflict:
                             fail("historical_price_preview_stale")
                 with DuckDbStore(prepared).read_existing_snapshot() as snapshot:
                     if correction_transfer_evidence(snapshot, approved_store=self.store) != binding:

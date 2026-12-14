@@ -17,7 +17,10 @@ from steuerreport_v2.contracts.installation import SolanaV1OwnershipScopeConfig
 from steuerreport_v2.contracts.imports import ImportBatch
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
-from steuerreport_v2.domain.derivative_cash import BITGET_NEUTRAL_ACTIONS, bitget_financial_row
+from steuerreport_v2.domain.derivative_cash import (
+    BITGET_LIQUIDATIONS, BITGET_NEUTRAL_ACTIONS, bitget_financial_row,
+    bitget_liquidation_needs_fee_proof, bitget_usdt_liquidation_fee_evidenced,
+)
 from steuerreport_v2.domain.helium_fifo import helium_fifo_replay_anchors, solana_helium_replay_plan
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
 from steuerreport_v2.importers.bitget_cross_margin import refresh_cross_margin_account
@@ -783,7 +786,10 @@ class RawNormalizer:
             quote_quantity = None
         fee_asset = self._first_value(normalized, list(profile.fee_asset_columns))
         if profile.source == "bitget" and fee_asset is None:
-            fee_asset = asset
+            if not bitget_liquidation_needs_fee_proof(normalized) or (
+                bitget_usdt_liquidation_fee_evidenced(normalized) and asset.strip().upper() == "USDT"
+            ):
+                fee_asset = asset
         fee_raw = self._first_value(normalized, list(profile.fee_quantity_columns))
         if profile.source == "coinbase":
             fee_raw = self._coinbase_numeric_text(fee_raw)
@@ -2294,6 +2300,8 @@ class RawNormalizer:
             token in combined for token in ("buy", "sell")
         ):
             return "trade"
+        if lowered.startswith("burst_close"):
+            return "derivative" if lowered in BITGET_LIQUIDATIONS else "unknown"
         if any(token in combined for token in ("open_long", "close_long", "open_short", "close_short", "contract_margin_settle_fee")):
             return "derivative"
         if lowered in BITGET_NEUTRAL_ACTIONS and bitget_financial_row(row):

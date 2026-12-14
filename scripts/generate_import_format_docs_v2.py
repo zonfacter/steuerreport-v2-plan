@@ -42,6 +42,9 @@ LAYOUTS = {
             "Beispiel fuer Ein-/Auszahlungshistorie. Der gefuehrte Import verlangt pro Datei eine bestehende Bitget-Verbindung, "
             "einen Produktscope und eine Exportzeitzone. Neue Dateien werden dem Produktkonto der Verbindung zugeordnet. "
             "Bei Isolated-Margin-Importen fuehrt jedes Handelspaar ein eigenes Konto. Der Produktscope belegt kein wirtschaftliches Eigentum. "
+            "Bei USDT-M-Liquidationen (burst_close_long oder burst_close_short) braucht die Ableitung der "
+            "Gebuehrenwaehrung einen USDT-Kontrakt, die Abrechnung in USDT, Betrag und Wallet-Saldo. "
+            "Die separate Gebuehr geht einmal mit ihrem Vorzeichen in den Saldo ein. "
             "Fuer Cross Margin Finanzdatei und Orderhistorie derselben Bitget-Verbindung und demselben Produktkonto zuordnen. "
             "Der Import gleicht eindeutige Mengen, Zeitpunkte und Salden ab und bewahrt offene Nachweise zur Pruefung. "
             "Spot-Orderuebersichten und Ausfuehrungsdetails erzeugen keine Bestandsbuchungen. "
@@ -154,7 +157,7 @@ def render() -> dict[str, bytes]:
             "*{box-sizing:border-box}body{margin:0;background:#fff;color:#19241e;font:16px/1.6 Arial,sans-serif;letter-spacing:0}main{max-width:960px;margin:auto;padding:28px 24px 60px}h1{font-size:30px;line-height:1.2}h2{font-size:23px;margin-top:36px;border-top:1px solid #cdd8d1;padding-top:18px}a{color:#176348}nav ul{display:flex;flex-wrap:wrap;gap:12px 24px;padding:0;list-style:none}table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px}td,th{vertical-align:top;text-align:left;border-bottom:1px solid #cdd8d1;padding:9px;overflow-wrap:anywhere}th:first-child{width:31%}code,pre{font:13px/1.6 monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap;background:#f1f5f2;padding:12px}li{margin-bottom:12px}h2,h3{break-after:avoid}tr,pre{break-inside:avoid}@page{size:A4;margin:16mm}@media(max-width:600px){main{padding:20px 14px}h1{font-size:25px}table{font-size:12px}td,th{padding:6px}}@media print{body{font-size:10pt}main{padding:0}h1{font-size:22pt}h2{font-size:15pt}table{font-size:8.5pt}pre{font-size:8pt}.downloads{display:none}a{color:inherit;text-decoration:none}}",
             f"</style></head><body><main><header><p>Steuerreport / Version {escape(version)}</p><h1>Importformate und Spaltenlayouts</h1>",
             "<p>Verbindliche technische Referenz der im normalen Dateiimport angebotenen Profile. Keine Zusage fuer beliebige Exporte eines Anbieters.</p>",
-            "<p class='downloads'><a href='/benutzerleitfaden.html#formate'>Benutzerleitfaden</a> | <a href='/importformate.pdf' download>Formatreferenz als PDF</a> | <a href='/import-vorlagen/import-vorlagen.xlsx' download>Leere Excel-Vorlagen (7 Blaetter)</a></p></header><nav aria-label='Importprofile'><ul>"]
+            f"<p class='downloads'><a href='/benutzerleitfaden.html#formate'>Benutzerleitfaden</a> | <a href='/importformate.pdf' download>Formatreferenz als PDF</a> | <a href='/import-vorlagen/import-vorlagen.xlsx' download>Leere Excel-Vorlagen ({len(SOURCES)} Blaetter)</a></p></header><nav aria-label='Importprofile'><ul>"]
     md = [f"# Importformate und Spaltenlayouts ({version})", "", "Generiert aus den tatsaechlichen Importprofilen. Keine Zusage fuer beliebige Exporte eines Anbieters.", "", "## Allgemeine Regeln", ""]
     for source in SOURCES:
         html.append(f"<li><a href='#{source}'>{escape(PROFILES[source].label)}</a></li>")

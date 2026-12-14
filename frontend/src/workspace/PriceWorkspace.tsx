@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Download, LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { HelpTip } from "../Help";
 import { API_BASE } from "../api-base";
+import { V1HistoricalPriceEvidence } from "./V1HistoricalPriceEvidence";
 import { ManualHistoricalPriceEvidence } from "./ManualHistoricalPriceEvidence";
 import { PriceImportEvidence, type PreparedPriceBinding } from "./PriceImportEvidence";
 import { CurrentPriceRequestStatus } from "./CurrentPriceRequestStatus";
@@ -14,11 +15,11 @@ const base = "/api/v1/prices/historical";
 const applicabilityQuery = "?include_applicability=true";
 type HistoricalPriceQuery = { year: number | null; assets: string[]; provider: "defillama" | "coingecko"; max_requests: number; max_total_requests: number | null; strategy: "standard" | "automatic"; scope: "tax_required" | "all_observed" };
 type LookupAttempt = { provider_id?: string; search?: string | number | null; status?: string; reason?: string | null; evidence_sha256?: string | string[] | null };
-type Row = { asset: string; price_date: string; event_count: number; event_types?: string[]; event_year_counts?: Record<string, number>; identity_basis?: string; asset_identity?: { network?: string; contract_address?: string }; years?: number[]; mint?: string | null; mints?: string[]; provider_id?: string; resolved_provider_id?: string | null; lookup_attempts?: LookupAttempt[]; lookup_stage?: string; status: string; fetch_state?: string; reason?: string; price_eur?: string; priced_at?: string; valuation_origin?: { price_observed_at?: string | null }; fx_date?: string; source?: string; evidence_sha256?: string[] };
+type Row = { asset: string; price_date: string; event_count: number; event_types?: string[]; event_year_counts?: Record<string, number>; identity_basis?: string; native_network?: string; asset_identity?: { network?: string; contract_address?: string }; years?: number[]; mint?: string | null; mints?: string[]; provider_id?: string; resolved_provider_id?: string | null; lookup_attempts?: LookupAttempt[]; lookup_stage?: string; status: string; fetch_state?: string; reason?: string; price_eur?: string; priced_at?: string; valuation_origin?: { price_observed_at?: string | null }; fx_date?: string; source?: string; evidence_sha256?: string[] };
 type YearSummary = { year: number; events_count: number; tokens_count: number; requirements_count: number; covered_count: number; already_covered_count?: number; preview_fetched_count?: number; fetchable_count: number; blocked_count: number; open_count?: number };
 type Plan = { plan_sha256: string; requirements_count: number; fetchable_count: number; events_count: number; max_requests: number; rows: Row[]; rows_truncated?: boolean; time_basis: string; page: number; page_size: number; year_summary: YearSummary[]; source_event_types: Record<string, number>; source_events_count: number; rows_total: number; row_offset: number; rows_limit: number; next_offset: number | null; inventory_count: number };
 type PreviewApplicability = "current" | "stale" | "not_applicable";
-type Preview = { applicability?: PreviewApplicability; price_bindings_version?: number; price_bindings?: PreparedPriceBinding[]; id: string; preview_sha256: string; prices_count: number; requests_started: number; section_requests_started?: number; max_total_requests?: number | null; created_at: string; rows: Row[]; status: string; applied: boolean; manual?: boolean; block_reason?: string; pending_count?: number; open_count?: number; total_rows?: number; year_summary?: YearSummary[]; collection_complete?: boolean; parent_preview_id?: string; source_event_types?: Record<string, number>; query?: Partial<HistoricalPriceQuery>; remaining_requirements?: number; review_issues_open?: number; before_summary?: unknown; after_summary?: unknown; before_valuation_summary?: unknown; after_valuation_summary?: unknown; canonical_events_unchanged?: boolean; frozen_source_sha256?: string; tax_line_deltas?: unknown[] };
+type Preview = { applicability?: PreviewApplicability; price_bindings_version?: number; price_bindings?: PreparedPriceBinding[]; id: string; preview_sha256: string; prices_count: number; requests_started: number; section_requests_started?: number; max_total_requests?: number | null; created_at: string; rows: Row[]; status: string; applied: boolean; manual?: boolean; v1_fx_evidence?: unknown; block_reason?: string; pending_count?: number; open_count?: number; total_rows?: number; year_summary?: YearSummary[]; collection_complete?: boolean; parent_preview_id?: string; source_event_types?: Record<string, number>; query?: Partial<HistoricalPriceQuery>; remaining_requirements?: number; review_issues_open?: number; before_summary?: unknown; after_summary?: unknown; before_valuation_summary?: unknown; after_valuation_summary?: unknown; canonical_events_unchanged?: boolean; frozen_source_sha256?: string; tax_line_deltas?: unknown[] };
 type RecentItem = { id: string; integrity_status: "verified" | "unavailable" | "legacy"; error_code: string | null; created_at: string | null; prices_count: number | null; applied: boolean | null; applicability?: PreviewApplicability };
 type RecentState = { status: "loading" | "ready" | "error"; items: RecentItem[] | null };
 const recentErrors = ["historical_price_evidence_changed", "historical_price_apply_decision_invalid", "historical_price_preview_unavailable"];
@@ -76,12 +77,18 @@ function phaseLabel(phase: string) {
 }
 const reasons: Record<string, string> = {
   asset_not_configured: "Preisquelle zuordnen", token_risk_spam_review: "Token zunächst prüfen – Spamverdacht",
-  asset_identity_conflict: "Gleiches Symbol auf verschiedenen Chains oder Contracts: Identität klären",
+  asset_identity_conflict: "Die Originalangaben zu Netzwerk, Contract oder Tokenart widersprechen sich.",
   asset_decimals_conflict: "Widersprüchliche Token-Dezimalstellen: Originaldaten prüfen",
   asset_quantity_decimals_mismatch: "Tokenmenge passt nicht zu Rohmenge und Dezimalstellen",
   price_mapping_identity_mismatch: "Preiszuordnung widerspricht der belegten Chain-/Contractidentität",
-  price_mapping_identity_unbound: "CoinGecko-Zuordnung zuerst an Netzwerk und Contractadresse binden",
-  price_mapping_exchange_evidence_missing: "Netzwerk und Contract anhand des Börsenbelegs prüfen",
+  price_mapping_identity_unbound: "Für diese Zuordnung fehlt das Original mit Netzwerk und gegebenenfalls Contract oder Mint.",
+  price_mapping_exchange_evidence_missing: "Das Börsenoriginal muss das Netzwerk und bei Token auch den Contract belegen.",
+  price_mapping_provider_id_conflict: "Mehrere unterschiedliche Token verwenden dieselbe Anbieter-ID. Zuordnungen über alle Jahre prüfen.",
+  historical_price_v1_asset_unsupported: "Für dieses Asset ist keine V1-Übernahme mit Originalbelegen eingerichtet.",
+  historical_price_v1_identity_unproved: "Das native Netzwerk muss in allen betroffenen Originalbuchungen des Tages belegt sein.",
+  historical_price_v1_need_not_open: "Der Tag ist bereits abgedeckt oder die Zuordnung ist nicht mehr eindeutig. Preisbedarf erneut planen.",
+  historical_price_v1_originals_changed: "Die ausgewählten Originaldateien haben sich geändert. Bitte nochmals abgleichen.",
+  v1_fx_cache_evidence_basis_changed: "Der V1-Cache, die Zuordnung oder der Preisbedarf haben sich geändert. Bitte neu planen und beide Originale erneut prüfen.",
   asset_mint_conflict: "Mehrere Mint-Adressen für dasselbe Asset: Tokenidentität prüfen",
   solana_mint_invalid: "Solana-Mint-Adresse ist ungültig",
   solana_mint_identity_mismatch: "Solana-Mint stimmt nicht mit der nachgewiesenen Tokenidentität überein",
@@ -138,7 +145,7 @@ const reasons: Record<string, string> = {
 };
 function manualPriceEligible(row: Row) {
   const identityClear = (row.mints?.length ?? 0) === 1
-    || ["original_mint", "native_sol_reference", "configured_mapping"].includes(row.identity_basis || "")
+    || ["original_mint", "original_native_network", "native_sol_reference", "configured_mapping"].includes(row.identity_basis || "")
     || !!(row.asset_identity?.network && row.asset_identity.contract_address);
   return identityClear && (row.status === "planned" || (row.status === "blocked" && row.reason === "asset_not_configured"));
 }
@@ -157,7 +164,7 @@ export function PriceWorkspace() {
   const [scope, setScope] = useState<HistoricalPriceQuery["scope"]>("all_observed");
   const [plan, setPlan] = useState<Plan>(), [preview, setPreview] = useState<Preview>();
   const [previewIntegrityFailed, setPreviewIntegrityFailed] = useState(false);
-  const [manualTarget, setManualTarget] = useState<Row>();
+  const [manualTarget, setManualTarget] = useState<(Row & { v1?: boolean })>();
   const [planPage, setPlanPage] = useState(1);
   const [recent, setRecent] = useState<RecentState>({ status: "loading", items: null });
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -255,7 +262,7 @@ export function PriceWorkspace() {
         if (e instanceof ApiReadError && ["historical_price_apply_decision_invalid", "historical_price_evidence_changed"].includes(e.code || "")) {
           setPreviewIntegrityFailed(true); setPrices(false); setRecalculate(false);
         }
-        if (e instanceof ApiReadError && ["historical_price_preview_stale", "historical_price_transfer_evidence_changed"].includes(e.code || "")) {
+        if (e instanceof ApiReadError && ["historical_price_preview_stale", "historical_price_transfer_evidence_changed", "v1_fx_cache_evidence_basis_changed"].includes(e.code || "")) {
           setPreview((previous) => previous && !previous.applied ? { ...previous, applicability: "stale" } : previous);
           setExternal(false); setPrices(false); setRecalculate(false);
         }
@@ -309,6 +316,13 @@ export function PriceWorkspace() {
     try { await refreshRecent(); } catch { setNotice("Manuelle Vorschau gespeichert. Die Liste gespeicherter Vorschauen konnte nicht aktualisiert werden."); }
     if (result.status === "blocked") setNotice("Der manuelle Nachweis wurde revisionsfähig gespeichert, bleibt aber blockiert. Es wurde kein Preis berechnet oder übernommen.");
     else setNotice("Manuelle Preisvorschau erstellt. Es wurde kein Anbieter abgefragt und noch keine Finanzdatenbank geändert.");
+  });
+  const createV1Preview = (body: Record<string, unknown>) => command("V1-Kursvorschau berechnen", async () => {
+    const version = serial.current;
+    const result = await readApi<Preview>(base + "/v1-fx-previews", undefined, { ...body, request_id: uuid() });
+    if (!mounted.current || version !== serial.current) return;
+    acceptPreview(result); setPlan(undefined);
+    try { await refreshRecent(); } catch { setNotice("Die V1-Vorschau ist gespeichert. Bitte die Liste der Vorschauen aktualisieren."); }
   });
   const collect = (request: CollectionRequest) => command(request.label, async () => {
     const version = serial.current;
@@ -408,8 +422,13 @@ export function PriceWorkspace() {
       <p>{plan.source_events_count ?? plan.events_count} Quellereignisse · {plan.inventory_count ?? "Unbekannt viele"} Asset-Tageszeilen im Inventar. {eventTypeText(plan.source_event_types)}</p>
       <YearOverview summaries={plan.year_summary} selectedYear={year} />
       {!plan.requirements_count && <p>Kein offener Preisbedarf in den bereits importierten Ereignissen dieses Filters. Noch nicht freigegebene Historienvorschauen werden nicht mitgezählt. Das ist keine Vollständigkeits- oder Abgabefreigabe.</p>}
-      <PriceRows rows={plan.rows} onManual={(row) => setManualTarget(row)} />
-      {manualTarget && <ManualHistoricalPriceEvidence
+      <PriceRows rows={plan.rows} onManual={setManualTarget} />
+      {manualTarget?.v1 && <V1HistoricalPriceEvidence
+        key={manualTarget.asset + ":" + manualTarget.price_date}
+        target={manualTarget} busy={!!busy || !!recoveryId} onSubmit={createV1Preview}
+        onClose={() => setManualTarget(undefined)}
+      />}
+      {manualTarget && !manualTarget.v1 && <ManualHistoricalPriceEvidence
         key={manualTarget.asset + ":" + manualTarget.price_date}
         target={manualTarget}
         query={query}
@@ -436,6 +455,7 @@ export function PriceWorkspace() {
         Diese Vorschau gehört zu einem früheren Datenstand. Die Belege und Berichte bleiben abrufbar.{' '}
         <button type="button" disabled={!!busy || !!recoveryId || !validLimit} onClick={() => void loadPlan()}>Aktuellen Preisbedarf planen</button>
       </p>}
+      {!!preview.v1_fx_evidence && <p>V1-Originalbelege von Yahoo und Frankfurter. Beide Tageswerte haben keine belegte Uhrzeit. Es wurde kein Anbieter angefragt.</p>}
       {preview.manual && !archived && <p>Manueller Originalbeleg · kein externer Anbieterabruf. Die Übernahme bleibt separat und benötigt Akteur sowie zwei Bestätigungen.</p>}
       {preview.block_reason && <p role="alert" className="wsInlineWarning">Vorschau blockiert: {reasons[preview.block_reason] || preview.block_reason}. Es wurde kein Preis berechnet oder übernommen.</p>}
       <p>Gespeicherter Umfang: {preview.query?.year == null ? "Alle Jahre" : preview.query.year} · {preview.query?.scope === "all_observed" ? "Alle erkannten Token" : "Steuerlicher Preisbedarf"} · {preview.query?.assets?.join(", ") || "Alle Assets"}</p>
@@ -555,8 +575,8 @@ function PriceTime({ row }: { row: Row }) {
   return <>{time}{row.fx_date && <small>USD/EUR-Quelltag: {row.fx_date}</small>}</>;
 }
 
-function PriceRows({ rows, previewId, onManual }: { rows: Row[]; previewId?: string; onManual?: (row: Row) => void }) {
-  const identityLabels: Record<string, string> = { original_mint: "Mint aus Originaldaten", native_sol_reference: "Native SOL-Referenz", configured_mapping: "Konfigurierte Preiszuordnung" };
+function PriceRows({ rows, previewId, onManual }: { rows: Row[]; previewId?: string; onManual?: (row: Row & { v1?: boolean }) => void }) {
+  const identityLabels: Record<string, string> = { original_mint: "Mint aus Originaldaten", original_native_network: "Natives Netzwerk aus dem Original", native_sol_reference: "Native SOL-Referenz", configured_mapping: "Konfigurierte Preiszuordnung" };
   return <div className="wsTableScroll"><table className="wsPriceRows">
     <caption>Historische EUR-Preisbedarfe und Belege</caption>
     <thead><tr><th>Asset / Identität</th><th>Datum (UTC) / Jahre</th><th>Ereignisse</th><th>EUR je Token</th><th>Zeitbeleg / FX-Tag</th><th>Status</th>{onManual && <th>Aktion</th>}</tr></thead>
@@ -564,6 +584,9 @@ function PriceRows({ rows, previewId, onManual }: { rows: Row[]; previewId?: str
       <td>{row.asset}<small>{row.resolved_provider_id || row.provider_id || "Keine Preisquelle"}</small>
         {row.asset === "SOL" && row.resolved_provider_id === "coingecko:solana" && row.resolved_provider_id !== row.provider_id && row.price_eur != null && <small>Belegte native SOL-Preisreferenz als Alternative zur ursprünglich geplanten Quelle.</small>}
         {row.identity_basis && <small>Identitätsbasis: {identityLabels[row.identity_basis] || row.identity_basis}</small>}
+        {row.native_network && <small>Netzwerk {row.native_network}</small>}
+        {row.asset_identity?.contract_address && row.asset_identity.contract_address !== row.mint &&
+          <small>{row.asset_identity.network} · Contract {row.asset_identity.contract_address}</small>}
         {row.mint && <small>Mint: {row.mint}</small>}
         {!!row.mints?.length && (!row.mint || row.mints.length > 1) && <details><summary>Erkannte Mint-Adressen ({row.mints.length})</summary>{row.mints.map((mint) => <small key={mint}>{mint}</small>)}</details>}
       </td>
@@ -588,7 +611,11 @@ function PriceRows({ rows, previewId, onManual }: { rows: Row[]; previewId?: str
         </details>}
         {previewId && !!row.evidence_sha256?.length && <details><summary>Originalbelege</summary>{row.evidence_sha256.map((sha, i) => <p key={sha}><a href={API_BASE + base + "/previews/" + encodeURIComponent(previewId) + "/evidence/" + encodeURIComponent(sha)} download>Originalantwort {i + 1}</a></p>)}</details>}
       </td>
-      {onManual && <td>{manualPriceEligible(row) ? <button type="button" onClick={() => onManual(row)}>Manuell belegen</button> : "Keine manuelle Zuordnung"}</td>}
+      {onManual && <td>
+        {manualPriceEligible(row) ? <button type="button" onClick={() => onManual(row)}>Manuell belegen</button> : "Keine manuelle Zuordnung"}
+        {row.status === "planned" && row.identity_basis === "original_native_network" &&
+          <button type="button" onClick={() => onManual({ ...row, v1: true })}>V1-Originale prüfen</button>}
+      </td>}
     </tr>)}{!rows.length && <tr><td colSpan={onManual ? 7 : 6}>Keine Preiszeilen für diese Auswahl. Keine Aussage zur Vollständigkeit der Historie.</td></tr>}</tbody>
   </table></div>;
 }

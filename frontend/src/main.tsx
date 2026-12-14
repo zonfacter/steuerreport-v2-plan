@@ -15,7 +15,7 @@ import { FileImportWizard } from "./FileImportWizard";
 import { AiWorkspace } from "./AiWorkspace";
 import { HELP_TOPICS, HelpCenter, HelpTip, WorkflowNavigation } from "./Help";
 import { DashboardWorkspace } from "./workspace/DashboardWorkspace";
-import { dashboardPriceLabels, portfolioStoredPriceSummary, type DashboardAsset, type DashboardPriceDiagnostic, type PortfolioPriceCoverage } from "./workspace/dashboard-valuation";
+import { dashboardPriceLabels, ledgerChartSeries, portfolioStoredPriceSummary, type DashboardAsset, type DashboardPriceDiagnostic, type PortfolioPriceCoverage } from "./workspace/dashboard-valuation";
 import { EnvironmentNotice } from "./workspace/EnvironmentNotice";
 import { SourceWorkspace } from "./workspace/SourceWorkspace";
 import { ActivityWorkspace } from "./workspace/Transactions";
@@ -900,6 +900,7 @@ type Snapshot = {
   portfolio?: {
     total_value_eur: string;
     valuation_coverage_status?: PortfolioPriceCoverage;
+    unpriced_live_assets?: Record<string, string[]>;
     price_selection_diagnostics?: DashboardPriceDiagnostic[];
     missing_price_assets: string[];
     positions: Array<Record<string, unknown>>;
@@ -9079,6 +9080,8 @@ function PortfolioDecisionPanel({
               <span key={state}>{dashboardPriceLabels[state]} · {count} {count === 1 ? "Asset" : "Assets"}</span>
             ))}
             {topSource && <span>Größte Quelle · {String(topSource.source_group)}</span>}
+            {Object.entries(portfolio?.unpriced_live_assets ?? {}).map(([source, symbols]) =>
+              <span key={source}>Ungeprüft und ohne Bewertung · {source} · {symbols.join(", ")}</span>)}
           </div>
         </div>
         <div className="portfolioDecisionActions">
@@ -9635,18 +9638,12 @@ function PortfolioValueHistoryPanel({
   history: Snapshot["portfolioValueHistory"];
   selectedDate: string;
 }) {
-  const rawPoints = history?.points ?? [];
-  const pointsData = rawPoints
-    .map((point) => ({
-      date: String(point.date ?? ""),
-      value: parseNumber(point.total_value_eur),
-      missing: Array.isArray(point.missing_price_assets) ? point.missing_price_assets.length : 0,
-      positions: Number(point.positions_count ?? 0)
-    }))
-    .filter((point) => point.date);
-  const minValue = Math.min(...pointsData.map((point) => point.value), 0);
-  const maxValue = Math.max(...pointsData.map((point) => point.value), 1);
+  const pointsData = ledgerChartSeries(history?.points ?? []);
+  const available = pointsData.filter((point) => point.complete);
+  const minValue = Math.min(...available.map((point) => point.value), 0);
+  const maxValue = Math.max(...available.map((point) => point.value), 1);
   const latest = pointsData[pointsData.length - 1];
+  const gaps = pointsData.length - available.length;
   const negativeCount = Number(history?.negative_points_count ?? 0);
   const width = 920;
   const height = 220;
@@ -9664,7 +9661,8 @@ function PortfolioValueHistoryPanel({
   });
   const zeroY = top + chartHeight - ((0 - minValue) / range) * chartHeight;
   const path = chartPoints
-    .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`)
+    .map((point, index) => !point.complete ? "" :
+      `${chartPoints[index - 1]?.complete ? "L" : "M"} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`)
     .join(" ");
 
   return (
@@ -9674,23 +9672,21 @@ function PortfolioValueHistoryPanel({
         <span>{history?.interval ?? "month"} · {history?.points_count ?? 0} Punkte</span>
       </div>
       <div className="portfolioSummaryStrip">
-        <Metric title="Letzter Stichtag" value={latest ? `${formatCurrency(latest.value)} EUR` : "-"} />
+        <Metric title={latest?.valued && latest.missing ? "Letzter Stichtag · Teilwert" : "Letzter Stichtag"}
+          value={latest?.valued ? `${formatCurrency(latest.value)} EUR` : "Keine Bewertung"} />
         <Metric title="Von" value={history?.from_date ?? "-"} />
         <Metric title="Bis" value={history?.to_date ?? selectedDate} />
         <Metric title="Negative V2-Punkte" value={String(negativeCount)} />
       </div>
-      {negativeCount > 0 ? (
-        <div className="notice inlineNotice reviewNotice">
-          Der V2-Verlauf enthaelt negative Stichtage. Das ist ein echter Ledger-Prueffall und nicht der alte Legacy-Roh-Event-Chart.
-        </div>
-      ) : (
-        <div className="notice inlineNotice">
-          Keine negativen V2-Stichtagswerte im geladenen Verlauf. Diese Kurve nutzt dieselbe Methodik wie die Stichtagsbewertung.
-        </div>
-      )}
+      {gaps > 0 && <div className="notice inlineNotice reviewNotice">
+        {gaps} von {pointsData.length} Stichtagen ohne vollständige Bewertung. Die Kurve lässt diese Zeitpunkte frei.
+      </div>}
+      {negativeCount > 0 && <div className="notice inlineNotice reviewNotice">
+        Die Ledger-Historie enthält negative Werte. Bitte die Buchungen und die jeweiligen Kurslücken prüfen.
+      </div>}
       <div className="trendCanvas portfolioValueCanvas">
-        {chartPoints.length === 0 ? (
-          <div className="empty">Keine Verlaufspunkte vorhanden.</div>
+        {available.length === 0 ? (
+          <div className="empty">Keine vollständig bewerteten Verlaufspunkte vorhanden.</div>
         ) : (
           <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="V2-Portfolioverlauf">
             <line x1={left} y1={top + chartHeight} x2={width - right} y2={top + chartHeight} />
@@ -9701,7 +9697,7 @@ function PortfolioValueHistoryPanel({
             <text x={left + 4} y={top + 14}>{formatCurrency(maxValue)} EUR</text>
             <text x={left + 4} y={top + chartHeight - 4}>{formatCurrency(minValue)} EUR</text>
             <path d={path} />
-            {chartPoints.map((point, index) => (
+            {chartPoints.map((point, index) => point.complete && (
               <g key={`${point.date}-${index}`}>
                 <circle cx={point.x} cy={point.y} r={point.value < 0 ? "5" : "4"} className={point.value < 0 ? "negativePoint" : ""} />
                 <title>{`${point.date}: ${formatCurrency(point.value)} EUR · Positionen: ${point.positions} · fehlende Preise: ${point.missing}`}</title>

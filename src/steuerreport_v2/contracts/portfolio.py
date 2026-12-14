@@ -9,6 +9,10 @@ from pydantic import BaseModel, Field
 
 class PortfolioPosition(BaseModel):
     account: str
+    balance_source: str | None = Field(
+        default=None,
+        description="Mengenbasis im aktuellen Bestand. ledger oder Kennung des verwendeten gespeicherten Live-Ankers.",
+    )
     asset: str
     quantity: Decimal
     price_id: str | None = None
@@ -84,6 +88,9 @@ class PortfolioTrendPoint(BaseModel):
 
 class PortfolioValueHistoryPoint(BaseModel):
     date: str
+    valued_positions_count: int | None = Field(
+        default=None, description="Anzahl der in die Summe eingerechneten Positionen, ohne ausgeschlossene Konten."
+    )
     as_of: datetime
     total_value_eur: Decimal
     positions_count: int
@@ -202,6 +209,10 @@ class PortfolioPriceSelectionDiagnostic(BaseModel):
 
 class PortfolioSnapshot(BaseModel):
     positions: list[PortfolioPosition]
+    unpriced_live_assets: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Zusätzliche Live-Symbole je Quelle ohne Ledger-Eintrag oder Preiszeile. Nicht als Besitz bestätigt.",
+    )
     total_value_eur: Decimal
     asset_summary: list[PortfolioAssetSummary] = Field(default_factory=list)
     account_summary: list[PortfolioAccountSummary] = Field(default_factory=list)

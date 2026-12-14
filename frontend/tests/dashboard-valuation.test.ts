@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  dashboardHistoryPath, dashboardHistoryPoints, dashboardHistoryWindow,
+  dashboardHistoryPath, dashboardHistoryPoints, dashboardHistoryWindow, ledgerChartSeries,
   dashboardPriceState, dashboardValuationState, portfolioStoredPriceSummary, priceRejectionReasons, type DashboardAsset
 } from "../src/workspace/dashboard-valuation";
 import { marketPriceState, type MarketObservation } from "../src/workspace/market-observations";
@@ -120,4 +120,36 @@ test("previous-year responses and points outside the requested window are hidden
     { date: "2026-10-30", as_of: "2026-10-30T11:59:59Z" }
   ]);
   assert.deepEqual(dashboardHistoryPoints(data, "new", null, window, now), []);
+});
+
+test("rolling history survives navigation, spans New Year and uses UTC on leap day", () => {
+  const view = parseView("#dashboard?tab=development&history_days=7&year=2024");
+  assert.equal(parseView(viewHash(view)).historyDays, "7");
+  assert.equal(view.year, "2024");
+  assert.equal(parseView("#dashboard?history_days=99999").historyDays, "");
+  assert.equal(parseView("#tax?history_days=30").historyDays, "");
+  const week = dashboardHistoryWindow("2024", new Date("2026-01-03T00:01:00Z"), "7");
+  assert.deepEqual(week, { from: "2025-12-28", to: "2026-01-03", openEnd: true, interval: "day" });
+  assert.equal(dashboardHistoryPath(week!), "/api/v1/portfolio/value-history?from_date=2025-12-28&interval=day&max_points=30");
+  const leap = dashboardHistoryWindow("2024", new Date("2024-02-29T23:59:59Z"), "30");
+  assert.equal(leap?.from, "2024-01-31");
+  for (const days of ["7", "30", "90", "365"]) {
+    const window = dashboardHistoryWindow("2024", now, days)!;
+    assert.equal(Date.parse(window.to) - Date.parse(window.from), (Number(days) - 1) * 86400000);
+    assert.equal(window.to, "2026-10-30");
+    assert.doesNotMatch(dashboardHistoryPath(window), /to_date/);
+  }
+  assert.equal(dashboardHistoryWindow("2024", now, "0"), null);
+});
+
+test("ledger chart gaps are distinct from a genuinely valued zero", () => {
+  const valued = { date: "2026-10-29", total_value_eur: "0", positions_count: 2, valued_positions_count: 2 };
+  const series = ledgerChartSeries([
+    valued, { ...valued, valued_positions_count: 0 }, { ...valued, positions_count: 0 },
+    { ...valued, missing_price_assets: ["TEST"], valued_positions_count: 1 },
+    { ...valued, date: "2030-01-01" }, { ...valued, total_value_eur: null }
+  ], now);
+  assert.deepEqual(series.map((point) => point.complete), [true, false, false, false, false, false]);
+  assert.equal(series[3].valued, true);
+  assert.equal(series[4].valued, false);
 });

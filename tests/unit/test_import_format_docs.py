@@ -123,6 +123,15 @@ def test_type_is_not_a_technical_requirement_but_missing_fields_are():
         assert inspect_profile_columns(profile, [c for c in ("time", "asset", "amount") if c != removed])[1] == [required]
 
 
+def test_guides_and_release_include_every_supported_template():
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    public = ROOT / "frontend/public"
+    assert f"({len(DOCS.SOURCES)} Blaetter)" in (public / "importformate.html").read_text()
+    for name in ("benutzerleitfaden", "importformate", "ki-einsatzleitfaden"):
+        assert f"Version {version}" in (public / f"{name}.html").read_text()
+        assert f"Version {version}" in PdfReader(public / f"{name}.pdf").pages[0].extract_text()
+
+
 def test_shipped_documentation_pdfs_exist():
     for name in ("benutzerleitfaden.pdf", "importformate.pdf"):
         assert (ROOT / "frontend/public" / name).read_bytes().startswith(b"%PDF-")

@@ -7,7 +7,7 @@ import binascii
 import hashlib
 import json
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import unquote
 
 from steuerreport_v2.contracts.prices import (
@@ -15,17 +15,15 @@ from steuerreport_v2.contracts.prices import (
     V1FxCacheEvidencePreview,
     V1FxCacheEvidencePreviewRequest,
     V1FxCacheFxOriginalMatch,
+    V1FxCacheImportRow,
+    V1FxCachePreviewBinding,
 )
-from steuerreport_v2.domain.asset_identity import network_name
+from steuerreport_v2.domain.asset_identity import NATIVE_PRICE_IDENTITIES, native_role_evidence
 from steuerreport_v2.domain.historical_fx import select_fx_reference
 from steuerreport_v2.domain.v1_fx_cache_importer import V1FxCacheEvidenceError, V1FxCacheImporter
 
 
-# Jeweils natives Netzwerk, CoinGecko-ID der Bedarfsplanung und Yahoo-USD-Paar.
-V1_NATIVE_PRICE_IDENTITIES = {
-    "BTC": ("bitcoin", "bitcoin", "BTC-USD"),
-    "ETH": ("ethereum", "ethereum", "ETH-USD"),
-}
+V1_NATIVE_PRICE_IDENTITIES = NATIVE_PRICE_IDENTITIES
 
 
 def _unique_json_object(pairs):
@@ -40,10 +38,21 @@ def _unique_json_object(pairs):
 def read_original(encoded: str, evidence_kind: str) -> tuple[bytes, object, str]:
     try:
         content = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise V1FxCacheEvidenceError(f"v1_fx_cache_{evidence_kind}_original_invalid") from None
+    return parse_original_bytes(content, evidence_kind)
+
+
+def parse_original_bytes(content: bytes, evidence_kind: str) -> tuple[bytes, object, str]:
+    def reject_constant(_):
+        raise ValueError("invalid_original_number")
+
+    try:
         if not content or len(content) > 2 * 1024 * 1024:
             raise ValueError("invalid_original_size")
-        document = json.loads(content.decode("utf-8"), parse_float=Decimal, object_pairs_hook=_unique_json_object)
-    except (binascii.Error, ValueError, RecursionError):
+        document = json.loads(content.decode("utf-8"), parse_float=Decimal, parse_constant=reject_constant,
+                              object_pairs_hook=_unique_json_object)
+    except (InvalidOperation, ValueError, RecursionError):
         raise V1FxCacheEvidenceError(f"v1_fx_cache_{evidence_kind}_original_invalid") from None
     return content, document, hashlib.sha256(content).hexdigest()
 
@@ -64,6 +73,8 @@ def _yahoo_day_close(document, provider_id: str, price_date: date) -> Decimal:
             raise ValueError("invalid_chart")
         observation, = chart["result"]
         meta = observation["meta"]
+        if not isinstance(meta, dict) or meta.get("instrumentType", "CRYPTOCURRENCY") != "CRYPTOCURRENCY":
+            raise ValueError("invalid_chart_instrument")
         offset = meta.get("gmtoffset", 0)
         if (type(offset) is not int or offset != 0
                 or meta["symbol"] != provider_id or meta["currency"] != "USD"
@@ -71,6 +82,8 @@ def _yahoo_day_close(document, provider_id: str, price_date: date) -> Decimal:
                 or meta["exchangeTimezoneName"] not in {"UTC", "Etc/UTC", "GMT"}):
             raise ValueError("invalid_chart_identity_or_period")
         quote, = observation["indicators"]["quote"]
+        if not isinstance(observation["timestamp"], list) or not isinstance(quote["close"], list):
+            raise ValueError("invalid_chart_series")
         positions = zip(observation["timestamp"], quote["close"], strict=True)
         matches = []
         for timestamp, close in positions:
@@ -96,6 +109,13 @@ def _frankfurter_reference(document, price_date: date, cache_source: str):
             if date.fromisoformat(observed_day).isoformat() != observed_day:
                 raise ValueError("invalid_single_day_fx_date")
             rates = {observed_day: rates}
+        elif "start_date" in document or "end_date" in document:
+            start, end = document["start_date"], document["end_date"]
+            if (date.fromisoformat(start).isoformat() != start or date.fromisoformat(end).isoformat() != end
+                    or start > end or any(not start <= day <= end for day in rates)):
+                raise ValueError("invalid_fx_period")
+        if any(date.fromisoformat(day).isoformat() != day for day in rates):
+            raise ValueError("invalid_fx_date")
         observations = [
             {"date": day, "base": "USD", "quote": "EUR", "rate": _positive_number(quotes["EUR"]),
              "source": cache_source}
@@ -117,6 +137,12 @@ def preview_original_evidence(store, request: V1FxCacheEvidencePreviewRequest) -
 
 def match_original_evidence(store, request, asset_original, fx_original) -> V1FxCacheEvidencePreview:
     row = V1FxCacheImporter(store).bound_candidate(request.db_path, request.binding, request.asset, request.price_date)
+    return match_candidate_originals(row, request.binding, asset_original, fx_original)
+
+
+def match_candidate_originals(
+    row: V1FxCacheImportRow, binding: V1FxCachePreviewBinding, asset_original, fx_original,
+) -> V1FxCacheEvidencePreview:
     if row.price_date >= datetime.now(UTC).date():
         raise V1FxCacheEvidenceError("v1_fx_cache_asset_original_period_incomplete")
     asset_provider, _, provider_id = row.asset_source.partition(":")
@@ -139,7 +165,7 @@ def match_original_evidence(store, request, asset_original, fx_original) -> V1Fx
         raise V1FxCacheEvidenceError("v1_fx_cache_fx_original_value_changed")
 
     return V1FxCacheEvidencePreview(
-        binding=request.binding, asset=row.asset, price_eur=row.price_eur,
+        binding=binding, asset=row.asset, price_eur=row.price_eur,
         asset_original=V1FxCacheAssetOriginalMatch(
             provider_id=provider_id, price_date=row.price_date, price_usd=price_usd, original_sha256=asset_sha,
         ),
@@ -154,44 +180,17 @@ def _native_role_evidence(raw: str | None, prefix: str, asset: str, network: str
         payload = json.loads(raw, object_pairs_hook=_unique_json_object)
     except (TypeError, ValueError, RecursionError):
         return False
-    if not isinstance(payload, dict):
-        return False
-
-    networks = [payload[prefix + field] for field in ("network", "chain")
-                if payload.get(prefix + field) not in (None, "")]
-    if not networks or any(not isinstance(value, str) or network_name(value) != network for value in networks):
-        return False
-
-    if any(payload.get(prefix + field) not in (None, "") for field in (
-        "mint", "mint_address", "contract_address", "token_address", "asset_address",
-        "contractAddress", "tokenAddress", "assetAddress",
-    )):
-        return False
-    wrapped = payload.get(prefix + "is_wrapped")
-    native = payload.get(prefix + "is_native")
-    standard = payload.get(prefix + "token_standard")
-    if (wrapped is not None and wrapped is not False or native is not None and native is not True
-            or standard not in (None, "") and (not isinstance(standard, str) or standard.strip().lower() != "native")):
-        return False
-    for field in ("chain_id", "chainId"):
-        value = payload.get(prefix + field)
-        if value not in (None, "") and (
-            network != "ethereum" or type(value) not in (int, str)
-            or str(value).strip().lower() not in ("1", "0x1", "eip155:1")
-        ):
-            return False
-    return all(isinstance(value, str) and value.strip().upper() == asset
-               for field in ("asset", "symbol", "currency")
-               if (value := payload.get(prefix + field)) not in (None, ""))
+    return isinstance(payload, dict) and native_role_evidence(payload, prefix, asset, network)
 
 
 def has_native_v1_evidence(store, asset: str, network: str, price_date: date) -> bool:
     # Alle Rollen am UTC-Tag brauchen ein Original, das die native Einheit belegt.
     with store.connect() as con:
         observed = con.execute("""
-            select r.payload_json, token.prefix
+            select case when b.source = e.source then r.payload_json end, token.prefix
             from canonical_events e
             left join raw_objects r on r.raw_object_id = e.raw_object_id
+            left join raw_import_batches b on b.batch_id = r.batch_id
             cross join lateral (values
                 (e.asset, e.quantity, ''),
                 (e.quote_asset, e.quote_quantity, 'quote_'),

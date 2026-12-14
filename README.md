@@ -1,11 +1,13 @@
 # Steuerreport V2
 
-Der Quellstand in `main` trägt Version 0.2.0rc51, den aktuellen Releasekandidaten.
+Der Quellstand in `main` trägt Version 0.2.0rc52, den aktuellen Releasekandidaten.
 Steuerreport erstellt nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und
 Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
-[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc51](docs/RELEASE_0.2.0rc51.md) ·
+[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc52](docs/RELEASE_0.2.0rc52.md) ·
 [Inbetriebnahme](docs/INBETRIEBNAHME.md) ·
+[Bedienung und Nachweise](docs/PRODUKTABNAHME.md) ·
+[Marktpreise und Tagesabruf](docs/MARKTPREISE_TAGESABRUF.md) ·
 [Speicherdiagnose](docs/STORAGE_DIAGNOSE.md) ·
 [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) ·
 [Containerpaket](https://github.com/zonfacter/steuerreport-v2-plan/pkgs/container/steuerreport-v2)
@@ -14,8 +16,8 @@ Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
 | Bezug | Stand | Verwendung |
 | --- | --- | --- |
-| Quellstand und Release-Hinweise | `0.2.0rc51`, Releasekandidat | Aus `main` selbst bauen. Der GitHub-Release ist ein Entwurf. |
-| Öffentliches GitHub-Label **Latest** | [`v0.2.0rc40`](https://github.com/zonfacter/steuerreport-v2-plan/releases/tag/v0.2.0rc40) | Veröffentlichter Releasekandidat für bestehende Nutzer des Latest-Links. Die Versionskennung `rc` kennzeichnet seinen Reifegrad. |
+| Quellstand und Release-Hinweise | `0.2.0rc52`, Releasekandidat | Aus `main` selbst bauen. Der GitHub-Release ist ein Entwurf. |
+| Öffentliches GitHub-Label **Latest** | [`v0.2.0rc47`](https://github.com/zonfacter/steuerreport-v2-plan/releases/tag/v0.2.0rc47) | Veröffentlichter Releasekandidat für bestehende Nutzer des Latest-Links. Die Versionskennung `rc` kennzeichnet seinen Reifegrad. |
 | Veröffentlichte Vorabversionen | [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) | Die Release-Liste zeigt die verfügbaren Vorabversionen und ihre Versionshinweise. |
 
 Bei einer Docker-Installation die gewünschte Version oder den Image-Digest
@@ -37,9 +39,9 @@ eigenen privaten Paketbereitstellung ein GitHub Personal Access Token (classic) 
 `read:packages` verwenden. Token nur lokal beim Docker-Login eingeben,
 nicht in Dateien dieses Repositorys oder in Chats hinterlegen.
 
-Der Pull setzt voraus, dass rc51 durch den separaten Releaseworkflow gebaut
+Der Pull setzt voraus, dass rc52 durch den separaten Releaseworkflow gebaut
 und veröffentlicht wurde. Die Inbetriebnahme beschreibt den Download mit
-Speichervorprüfung für `docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc51`.
+Speichervorprüfung für `docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc52`.
 [Inbetriebnahme](docs/INBETRIEBNAHME.md#installation-starten)
 
 Die GHCR-Compose-Datei baut nicht selbst. Mit

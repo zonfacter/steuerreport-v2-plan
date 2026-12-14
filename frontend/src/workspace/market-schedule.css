@@ -1,0 +1,115 @@
+.wsMarketSchedule,
+.wsMarketHistory,
+.wsMarketSchedule form,
+.wsMarketSchedule fieldset {
+  min-width: 0;
+}
+.wsMarketSchedule .wsMarketHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.wsMarketSchedule p {
+  margin: 8px 0;
+  color: #435d4f;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.wsMarketSchedule .wsMarketSummary {
+  margin-top: 12px;
+}
+.wsMarketSchedule .wsBadge {
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+.wsMarketSchedule form {
+  margin: 16px 0;
+  padding: 14px 18px 10px;
+  border: 1px solid #c9d8ce;
+  background: #f9fcfa;
+}
+.wsMarketSchedule legend {
+  color: #234534;
+  font-size: 14px;
+}
+.wsMarketSchedule .wsMarketFields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px 18px;
+  margin-bottom: 14px;
+}
+.wsMarketSchedule label.checkboxLabel {
+  display: flex;
+  align-items: center;
+  margin: 12px 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.wsMarketSchedule .checkboxLabel input {
+  flex: 0 0 auto;
+  accent-color: #245b45;
+}
+.wsMarketSchedule .wsMarketSaved {
+  font-weight: 600;
+  color: #215f3d;
+}
+.wsMarketHistory {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #c9d8ce;
+}
+.wsMarketHistory .wsFilterInputs {
+  margin: 14px 0;
+}
+.wsMarketHistory table {
+  font-variant-numeric: tabular-nums;
+}
+.wsMarketHistory caption {
+  padding: 12px 10px;
+  text-align: left;
+  font-weight: 600;
+  color: #254539;
+}
+@media (max-width: 820px) {
+  .wsMarketSchedule .wsMarketFields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .wsMarketSchedule .wsMarketFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wsMarketHistory .wsTableScroll :is(table.wsPriceRows, caption, tbody, tr) {
+    display: block;
+    min-width: 0;
+  }
+  .wsMarketHistory .wsTableScroll thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .wsMarketHistory .wsTableScroll tr {
+    padding: 8px 10px;
+    border-top: 1px solid #d7e1da;
+  }
+  .wsMarketHistory .wsTableScroll .wsPriceRows td {
+    display: grid;
+    grid-template-columns: 39% minmax(0, 1fr);
+    gap: 8px;
+    max-width: none;
+    min-width: 0;
+    padding: 5px 0;
+    border: none;
+  }
+  .wsMarketHistory .wsTableScroll td::before {
+    content: attr(data-label);
+    color: #435d4f;
+    font-weight: 600;
+  }
+}

@@ -1,5 +1,10 @@
 # Issue 44: FX-Grenzen der Backfills
 
+Das Folgende betrifft die älteren Direktimporte. Für die isolierte
+V1-Kursvorschau mit zwei Originalen, Bestandsprüfung und kontrollierter
+Übernahme gilt die [Anleitung zur Preismigration](market-prices-native-docker.md).
+Sie ändert bestehende Direktimporte und archivierte Abgabestände nicht.
+
 ## Geprueft
 
 - `ExternalPriceBackfillService.run` und `AsOfPriceGateService.backfill` lehnen
@@ -37,11 +42,11 @@
 
 ## Weiterhin offen
 
-- Der alte historische Preisabruf in `external_price_backfill.py` prueft bei
-  DefiLlama nicht den Provider-Zeitstempel und schreibt im historischen und
-  Stichtags-Backfill einen Mitternachtsanker. Asset-Identitaet und
-  Originalantwort sind dort nicht beweisgebunden. Die neue FX-Pruefung loest
-  diese Preis-/Zeit- und Identitaetsfragen nicht.
+- Der historische Direktimport prüft für DefiLlama den gelieferten
+  Zeitpunkt gegen den UTC-Tag und das früheste betroffene Ereignis und
+  speichert den verwendeten Zeitpunkt. Der separate Stichtags-Backfill
+  verwendet weiterhin einen Tagesanker. Die Prüfung des FX-Tags allein
+  belegt weder die Kursuhrzeit noch die Vollständigkeit des Archivs.
 - Die V1-FX-Referenz enthaelt nur einen Quelltag, keine gepruefte Uhrzeit oder
   Veroeffentlichungszeit. Auch ein frueherer Quelltag beweist nicht, wann die
   Referenz tatsaechlich verfuegbar war. Eine vollstaendige zeitpunktgenaue

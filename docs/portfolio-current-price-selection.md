@@ -1,4 +1,4 @@
-# Aktuelle Portfolio-Preisauswahl: begrenztes Teilpaket zu Issue 37
+# Portfolio, Kursdeckung und Ledger-Historie
 
 Der aktuelle Portfolio-Snapshot und sein Bewertungs-Audit waehlen aus dem
 vorhandenen Preisledger. Es gibt keinen Anbieterabruf und keine Schreibaktion.
@@ -31,7 +31,37 @@ je Einheit mit Anbieter-Kurszeit, Abrufzeit und verfügbarer EUR-FX-Referenz.
 Beobachtungen mit belegter Kurszeit sind nach mehr als 72 Stunden veraltet.
 Der angezeigte Bewertungswert und die Ledger-Historie verwenden weiterhin ihre
 bisherigen Preisquellen. Das Dashboard ruft Marktbeobachtungen lesend ab.
-Der manuelle Kursabruf befindet sich im Preisbereich.
+Im Preisbereich stehen der manuelle Abruf und der ausdrücklich zu aktivierende
+[Tagesabruf](MARKTPREISE_TAGESABRUF.md) zur Verfügung. Beim Öffnen der
+Oberfläche wird kein externer Kursauftrag ausgelöst.
+
+## Zeitraum und Mengenquelle
+
+Im Dashboard bietet **Ledger-Historie** ein Kalenderjahr oder die letzten
+7, 30, 90 oder 365 Tage bis heute. Der ausgewählte Zeitraum bleibt in der URL
+erhalten. Er ist unabhängig vom Steuerjahr. Die Tagesgrenzen gelten in UTC.
+Auch bei einem ausdrücklich angefragten heutigen oder zukünftigen Ende
+berücksichtigt der letzte Punkt nur bis zur Abfrage belegte Ereignisse
+und Kurse. Anfang und Ende bleiben bei weniger angezeigten Punkten erhalten.
+Die angezeigten Stichtage sind einzelne Ledger-Bewertungen. Die separate
+Marktkurshistorie enthält nur tatsächliche Beobachtungen.
+
+Bei einer unvollständigen Bewertung wird ein vorhandener Teilwert benannt.
+Sind alle Positionen ohne Kurs, erscheint keine vermeintliche Nullbewertung.
+Die Kurve unter Stichtage lässt unvollständige Punkte aus und trennt die
+Linie an diesen Lücken. Ein belegter Saldo von null bleibt darstellbar.
+
+Die Bestandsansicht nennt die verwendeten Mengenquellen je Asset. Ein
+zusätzlich gemeldetes Wallet-Symbol ohne Bestandsbuchung und ohne Preiszeile
+steht als Hinweis außerhalb der Portfolio-Summe. Unter **Mit Quellen
+abgleichen** kann der Benutzer die Herkunft prüfen. Das verhindert, dass
+etwa ungeprüfte Spam-Token als Eigentum behandelt werden. Ein in der Zukunft
+liegender Live-Stand darf vorhandene Bestandsmengen nicht ersetzen.
+
+Ein expliziter historischer Preisimport oder das Entfernen eines Preises
+verwirft bisherige Antworten aus dem Zwischenspeicher. Parallel begonnene
+Lesevorgänge können die veraltete Antwort danach nicht erneut dort ablegen.
+Ein Marktpreisabruf aktualisiert nur seine eigene Ansicht.
 
 ## Bewertungsabdeckung und Frische
 
@@ -55,8 +85,8 @@ kann die Abdeckung vervollstaendigen. Der vorhandene `asset_summary.price_status
 kennzeichnet das Preisalter separat als `fresh`, `stale` oder `outdated`;
 EUR hat den Status `fiat`, nicht bewertete Positionen `missing`. Die bestehende
 Altersschwelle und die separate UI-Auswertung werden hier nicht veraendert.
-Da der aktuelle Abruf Anbieter-Kurszeit und Abrufzeit bisher nicht trennt,
-belegt selbst `fresh` keine echte Anbieter-Kursfrische.
+`fresh` beschreibt nur die gespeicherte Zeit im Preisledger. Die separate
+Marktbeobachtung zeigt sowohl den Anbieterzeitpunkt als auch die Abrufzeit.
 
 ## Auswirkungen und Mengenbasis
 
@@ -89,10 +119,6 @@ belegt selbst `fresh` keine echte Anbieter-Kursfrische.
   die weiterhin `latest_price_points` verwenden, sind nicht durch diese
   Snapshot-Aenderung abgesichert. Ihre Werte duerfen nicht als Nachweis
   einheitlich gepruefter aktueller Marktpreise verstanden werden.
-- Der bestehende Live-Anchor kann bisher unbekannte Assets ohne irgendeinen
-  Ledgerpreis ausblenden. Mengenbasis und dessen Methodik wurden hier nicht
-  veraendert; die Diagnose erfasst nur tatsaechlich im Snapshot enthaltene
-  Assets. Das bleibt eine eigenstaendige offene Aufgabe aus Issue 37.
 - Die Auswahl weist Kurszeit und Abrufzeit, FX-Alter, Quellenzuverlässigkeit
   und Contract-/Mint-Identität weiterhin nicht unabhängig nach. Dafür gelten
   die jeweiligen Nachweise und Prüfregeln des verwendeten Anbieters.

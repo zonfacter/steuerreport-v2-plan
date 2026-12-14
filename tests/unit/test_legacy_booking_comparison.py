@@ -443,12 +443,17 @@ def test_v1_adapter_binds_explicit_job_and_only_the_proven_private_fifo_slice(tm
         ])
     before = _sha(legacy)
     docker = _store(tmp_path / "docker.duckdb", file_hash="v1-sqlite:synthetic", imported_v1=True)
+    # Der separate V2-Derivatelauf liegt außerhalb des privaten V1-Adapters.
+    with docker.connect() as con:
+        con.execute("insert into derivative_run_summaries values ('unrelated',1,0,0,current_timestamp)")
     report = compare_bookings(legacy, docker.path, legacy_job="selected", year=2025)
     assert report["summary"]["matched_events"] == 2
     assert report["summary"]["bindings"] == {"embedded_v1_original_reference": 2}
     assert report["summary"]["legacy_v1_tax_rows_outside_comparison"] == 1
     assert report["summary"]["legacy_tax_lines"] == 1
     assert report["summary"]["lot_comparison_available"] is False
+    assert report["summary"]["derivative_comparison_available"] is False
+    assert report["derivative_comparisons"] == report["annual_derivative_comparisons"] == []
     assert report["summary"]["legacy_lots"] is None
     assert report["summary"]["trade_fee_comparison_status_counts"] is None
     assert report["trade_fee_comparisons"] == report["annual_trade_fee_comparisons"] == []
