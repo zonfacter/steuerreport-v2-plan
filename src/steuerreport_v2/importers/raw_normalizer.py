@@ -83,9 +83,10 @@ class RawNormalizer:
     ) -> None:
         self.store = store
         self._asset_aliases = self._load_asset_aliases(DEFAULT_PRICE_CONFIG)
-        self._solana_unowned_txids = self._load_solana_unowned_txids(
-            DEFAULT_SOLANA_OWNERSHIP_CONFIG
-        )
+        scope = self._load_solana_ownership_scope(DEFAULT_SOLANA_OWNERSHIP_CONFIG)
+        self._solana_scope_missing = scope is None
+        self._solana_scope_wallet = scope.wallet if scope else None
+        self._solana_unowned_txids = set(scope.outside_owned_wallet_scope_txids) if scope else set()
         self._fairspot_staking_config = self._load_fairspot_staking_config(
             fairspot_staking_config_path
             or DEFAULT_FAIRSPOT_STAKING_RECONCILIATION_CONFIG
@@ -127,13 +128,16 @@ class RawNormalizer:
     ) -> tuple[list[CanonicalEvent], NormalizationReport]:
         batch_id = batch.batch_id
         anchors = helium_fifo_replay_anchors(self.store, batch_id) if batch.source == "solana_rpc" else {}
+        previous = self._previous_solana_exclusions(batch_id) if batch.source == "solana_rpc" else set()
         if batch.source != "helium" and not anchors:
             with self.store.connect() as con:
                 con.execute(
                     "update raw_import_batches set status = 'loaded' where batch_id = ? and status = 'normalized'",
                     [batch_id],
                 )
-            if not keep_cross_margin_ids:
+            # Invalidate success before parsing. Only a batch that actually
+            # carries historical evidence needs a transactional replacement.
+            if not keep_cross_margin_ids and not previous:
                 self.store.delete_canonical_events_for_batch(batch_id)
         existing_raw_ids = (
             {event.raw_object_id for event in self.store.list_canonical_events(batch_id)}
@@ -229,7 +233,8 @@ class RawNormalizer:
         )
         raw_events = {event.raw_object_id: event for event, _row in event_rows} if anchors else {}
         event_rows = self._merge_solana_rpc_swap_quotes(batch.source, event_rows)
-        event_rows = self._reconcile_solana_rpc_native_wallet_effects(batch.source, event_rows)
+        if batch.source == "solana_rpc":
+            event_rows = self._reconcile_solana_rpc_native_wallet_effects(event_rows, previous)
         event_rows = self._split_documented_solana_staking_reward(
             batch.source,
             batch.file_hash,
@@ -243,11 +248,11 @@ class RawNormalizer:
         payloads = [event for event, _row in event_rows]
         if batch.source == "helium":
             events = self._replace_helium_batch(batch_id, event_rows)
-        elif anchors:
+        elif anchors or previous:
             keep_rows = solana_helium_replay_plan(
                 self.store.list_canonical_events(batch_id), anchors, raw_events, payloads,
-            )
-            events = self._replace_solana_helium_batch(batch_id, payloads, keep_rows)
+            ) if anchors else {}
+            events = self._replace_solana_batch(batch_id, payloads, keep_rows)
         else:
             events = self.store.add_canonical_events(payloads)
         if keep_cross_margin_ids:
@@ -1590,13 +1595,73 @@ class RawNormalizer:
         }
         return non_dust or outgoing_by_asset
 
+    def _previous_solana_exclusions(self, batch_id: str) -> set[tuple[str, str, str | None, datetime]]:
+        # An explicit configuration (including an empty one) supersedes a
+        # previous decision. Only restore the exact zero-effect evidence row.
+        if not self._solana_scope_missing:
+            return set()
+        with self.store.connect() as con:
+            return set(con.execute(
+                """select e.raw_object_id, e.tx_id, e.source_ref, e.event_time
+                   from canonical_events e join raw_objects r using (raw_object_id)
+                   where r.batch_id=? and e.source='solana_rpc' and e.asset='SOL'
+                     and e.account='solana_rpc_unowned_evidence' and e.confidence=0.98
+                     and e.event_type='unknown' and e.quantity=0 and e.tx_id is not null
+                     and e.fee_asset is null and e.fee_quantity is null
+                     and e.quote_asset is null and e.quote_quantity is null""",
+                [batch_id],
+            ).fetchall())
+
+    @staticmethod
+    def _solana_unowned_event(event: CanonicalEventCreate) -> CanonicalEventCreate:
+        return event.model_copy(update={
+            "event_type": "unknown", "quantity": Decimal("0"),
+            "quote_asset": None, "quote_quantity": None,
+            "fee_asset": None, "fee_quantity": None,
+            "account": "solana_rpc_unowned_evidence", "confidence": Decimal("0.98"),
+        })
+
+    def _external_solana_fee(self, event: CanonicalEventCreate, row: dict[str, object]) -> bool:
+        # A missing wallet alone proves neither ownership nor the payer.
+        # Require the primary signature, the first signing key and the exact
+        # fee in lamports on this very row, never on a neighbouring swap leg.
+        wallet = row.get("wallet_address") or row.get("wallet address")
+        if (
+            self._is_direct_solana_history(row) or not wallet or wallet != event.account
+            or event.fee_asset != "SOL" or not event.fee_quantity or event.fee_quantity <= 0
+        ):
+            return False
+        raw = self._structured_solana_rpc_row(row.get("raw_row") or row.get("raw row"))
+        if not raw or not isinstance(raw.get("transaction"), dict) or not isinstance(raw.get("meta"), dict):
+            return False
+        tx, meta = raw["transaction"], raw["meta"]
+        signatures, message = tx.get("signatures"), tx.get("message")
+        if (
+            not isinstance(signatures, list) or not signatures or signatures[0] != event.tx_id
+            or not isinstance(message, dict) or type(meta.get("fee")) is not int
+            or event.fee_quantity != Decimal(meta["fee"]) / Decimal("1000000000")
+        ):
+            return False
+        keys = message.get("accountKeys")
+        if not isinstance(keys, list) or not keys:
+            return False
+        payer = keys[0]
+        if isinstance(payer, dict):
+            if payer.get("signer") is not True:
+                return False
+            payer = payer.get("pubkey")
+        else:
+            header = message.get("header")
+            required = header.get("numRequiredSignatures") if isinstance(header, dict) else None
+            if type(required) is not int or required < 1 or required != len(signatures) or required > len(keys):
+                return False
+        return isinstance(payer, str) and bool(payer) and payer == payer.strip() and payer != wallet
+
     def _reconcile_solana_rpc_native_wallet_effects(
         self,
-        source: str,
         event_rows: list[tuple[CanonicalEventCreate, dict[str, str | None]]],
+        previous: set[tuple[str, str, str | None, datetime]],
     ) -> list[tuple[CanonicalEventCreate, dict[str, str | None]]]:
-        if source != "solana_rpc":
-            return event_rows
 
         grouped: dict[
             tuple[str, str],
@@ -1609,24 +1674,13 @@ class RawNormalizer:
         rewritten: dict[int, CanonicalEventCreate] = {}
         additions: list[tuple[CanonicalEventCreate, dict[str, str | None]]] = []
         for (_tx_id, wallet), items in grouped.items():
-            if _tx_id in self._solana_unowned_txids:
-                for index, event, _row in items:
-                    rewritten[index] = event.model_copy(
-                        update={
-                            "event_type": "unknown",
-                            "quantity": Decimal("0"),
-                            "quote_asset": None,
-                            "quote_quantity": None,
-                            "fee_asset": None,
-                            "fee_quantity": None,
-                            "account": "solana_rpc_unowned_evidence",
-                            "confidence": Decimal("0.98"),
-                        }
-                    )
-                continue
             if all(self._is_direct_solana_history(row) for _index, _event, row in items):
                 # This mapper already separates the actual payer fee. Reapplying
                 # native reconciliation would count it a second time.
+                continue
+            if _tx_id in self._solana_unowned_txids and self._solana_scope_wallet in (None, wallet):
+                for index, event, _row in items:
+                    rewritten[index] = self._solana_unowned_event(event)
                 continue
             state = next(
                 (
@@ -1639,6 +1693,20 @@ class RawNormalizer:
             if state is None:
                 continue
             if not bool(state["wallet_owned_transaction"]):
+                for index, event, row in items:
+                    if not self._external_solana_fee(event, row):
+                        continue
+                    event_time = event.event_time
+                    if event_time.tzinfo is not None:
+                        event_time = event_time.astimezone(timezone.utc).replace(tzinfo=None)
+                    if (
+                        event.asset == "SOL" and event.event_type == "unknown" and event.quantity == 0
+                        and event.quote_asset is None and event.quote_quantity is None
+                        and (event.raw_object_id, event.tx_id, event.source_ref, event_time) in previous
+                    ):
+                        rewritten[index] = self._solana_unowned_event(event)
+                    else:
+                        rewritten[index] = event.model_copy(update={"fee_asset": None, "fee_quantity": None})
                 continue
 
             group_events: list[tuple[int, CanonicalEventCreate, dict[str, str | None]]] = []
@@ -1783,10 +1851,15 @@ class RawNormalizer:
 
     @staticmethod
     def _load_solana_unowned_txids(path: Path) -> set[str]:
+        scope = RawNormalizer._load_solana_ownership_scope(path)
+        return set(scope.outside_owned_wallet_scope_txids) if scope else set()
+
+    @staticmethod
+    def _load_solana_ownership_scope(path: Path) -> SolanaV1OwnershipScopeConfig | None:
         try:
             content = path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return set()
+            return None
         except (OSError, UnicodeDecodeError) as exc:
             raise ValueError("solana_ownership_scope_config_unreadable") from exc
         try:
@@ -1797,7 +1870,7 @@ class RawNormalizer:
             config = SolanaV1OwnershipScopeConfig.model_validate(payload)
         except (ValueError, TypeError) as exc:
             raise ValueError("solana_ownership_scope_config_invalid") from exc
-        return set(config.outside_owned_wallet_scope_txids)
+        return config
 
     def _is_solana_helium_reward_transfer(
         self,
@@ -2156,7 +2229,7 @@ class RawNormalizer:
             return None
         return fee
 
-    def _replace_solana_helium_batch(
+    def _replace_solana_batch(
         self, batch_id: str, payloads: list[CanonicalEventCreate], keep_rows: dict[int, CanonicalEvent],
     ) -> list[CanonicalEvent]:
         with self.store.connect() as con:
@@ -2168,12 +2241,15 @@ class RawNormalizer:
                     "update raw_import_batches set status='loaded' where batch_id=? returning batch_id", [batch_id],
                 ).fetchone() is None:
                     raise ValueError(f"unknown import batch: {batch_id}")
-                con.execute(
-                    """delete from canonical_events
-                       where raw_object_id in (select raw_object_id from raw_objects where batch_id=?)
-                         and event_id not in (select unnest(?))""",
-                    [batch_id, [event.event_id for event in keep_rows.values()]],
-                )
+                if keep_rows:
+                    con.execute(
+                        """delete from canonical_events
+                           where raw_object_id in (select raw_object_id from raw_objects where batch_id=?)
+                             and event_id not in (select unnest(?))""",
+                        [batch_id, [event.event_id for event in keep_rows.values()]],
+                    )
+                else:
+                    self.store._delete_canonical_events_for_batch(con, batch_id)
                 inserted = self.store._insert_canonical_events(
                     con, [event for index, event in enumerate(payloads) if index not in keep_rows],
                 )

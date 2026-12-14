@@ -58,7 +58,17 @@ class PrivateConfigDocument(BaseModel):
 class SolanaV1OwnershipScopeConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
+    wallet: StrictStr | None = None
     outside_owned_wallet_scope_txids: list[StrictStr] = Field(default_factory=list)
+
+    @field_validator("wallet", mode="before")
+    @classmethod
+    def validate_wallet(cls, value: object) -> str:
+        # Legacy configurations may omit the field. A supplied invalid scope
+        # must never turn a wallet-specific decision into a global exclusion.
+        if not isinstance(value, str) or not value or value != value.strip() or len(value) > 512:
+            raise ValueError("solana_ownership_wallet_invalid")
+        return value
 
     @field_validator("outside_owned_wallet_scope_txids")
     @classmethod

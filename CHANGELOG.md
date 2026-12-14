@@ -4,6 +4,11 @@
 
 ## 0.2.0rc52 - 2026-12-14 (Releasekandidat)
 
+- Solana prüft beim erneuten Import den Gebührenzahler am Originalbeleg.
+  Eine fremde Netzwerkgebühr mindert den eigenen Bestand bei eindeutigem
+  Nachweis nicht. Frühere bestätigte Nullbuchungen bleiben bei fehlender
+  Zuordnungsdatei anhand desselben Belegs nachvollziehbar.
+
 - Bitget erkennt getrennt ausgewiesene USDT-Gebühren für Long- und
   Short-Liquidationen anhand derselben Finanzbelege. Der erneute Import
   behält Konto, Rohzeile und den einmaligen Gebührenabzug.

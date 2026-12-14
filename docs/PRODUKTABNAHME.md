@@ -18,6 +18,15 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
    Die [Importhilfe](IMPORTFORMATE.md) beschreibt die unterstützten Formate.
    Bei Bitget den USDT-M-Bereich von Spot und Margin trennen. Bei einer
    Liquidation die ausgewiesene Gebühr mit dem Kontobeleg abgleichen.
+   Bei älteren Solana-RPC-Zeilen die erste Signatur, den ersten
+   signierenden Schlüssel und die Gebühr in Lamports am
+   [Transaktionsbeleg](https://solana.com/developers/docs/core/transactions/transaction-structure)
+   prüfen. Bezahlt ein anderer Teilnehmer die belegte Netzwerkgebühr,
+   bleibt sie beim eigenen Konto ohne Abzug. Daraus allein folgt keine
+   Aussage zur Herkunft der Token. Eine frühere neutrale Nullbuchung
+   wird bei fehlender Zuordnungsdatei nur für dieselbe Rohzeile, Signatur,
+   Referenz und Buchungszeit mit passendem Gebührenbeleg wiederverwendet.
+   Eine ausdrücklich geleerte Liste hebt die frühere Zuordnung auf.
 3. **Portfolio → Preise.** Die [Mengenquelle und Kursdeckung](portfolio-current-price-selection.md)
    für jede Position lesen. In der Ledger-Historie ein Jahr oder einen
    Zeitraum bis heute wählen. Fehlende Kurse lassen Lücken im Verlauf.
