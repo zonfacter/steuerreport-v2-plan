@@ -257,6 +257,58 @@ def test_restore_needs_bound_confirmation_and_never_renews_todays_budget(case, k
     assert reopened.tick().status == "complete" and len(case.mock.calls) == 4
 
 
+def test_recovery_confirmation_does_not_compete_with_a_paused_worker(case, monkeypatch):
+    save(case, daily_limit=2, max_requests=2)
+    case.clock.instant += timedelta(minutes=5)
+    case.service.journal.guard.unlink()
+    info = status(case)
+    assert info["recovery_key"] and not info["next_run_at"]
+    checking, resume = Event(), Event()
+    original = case.service.journal.recovery_key
+
+    def pause_after_check(state):
+        key = original(state)
+        if key:
+            checking.set()
+            assert resume.wait(10)
+        return key
+
+    monkeypatch.setattr(case.service.journal, "recovery_key", pause_after_check)
+    request = {**change(), "expected_revision": info["revision"], "confirm_recovery": info["recovery_key"]}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(case.service.tick)
+        try:
+            assert checking.wait(10)
+            accepted = case.api.post(SETTINGS, json=request)
+        finally:
+            resume.set()
+        assert future.result(timeout=10) is None
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["data"]["requests_today"] == 60
+    assert not status(case)["recovery_key"]
+    assert case.api.post(SETTINGS, json=request).status_code == 409
+    assert manual(case).json()["data"]["attempted_requests"] == 0
+    assert not case.mock.calls
+
+
+def test_worker_rechecks_restore_after_an_initially_valid_read(case, monkeypatch):
+    save(case)
+    case.clock.instant += timedelta(minutes=5)
+    journal = case.service.journal
+    original = journal.recovery_key
+
+    def invalidate_after_check(state):
+        key = original(state)
+        if not key:
+            journal.guard.unlink()
+        return key
+
+    monkeypatch.setattr(journal, "recovery_key", invalidate_after_check)
+    assert case.service.tick() is None
+    assert status(case)["recovery_key"]
+    assert not case.mock.calls and not case.service.snapshot().observations
+
+
 def test_cancel_is_bound_to_the_run_and_prevents_fx_and_replay(case):
     active, resume = Event(), Event()
 
