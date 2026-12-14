@@ -847,13 +847,16 @@ class HistoricalPriceService:
                 fail(str(exc))
             day = match.asset_original.price_date
             matches = [row for row in plan["rows"] if row["price_date"] == day.isoformat()]
-            if len(matches) != 1 or matches[0]["status"] != "planned":
+            if len(matches) != 1:
                 fail("historical_price_v1_need_not_open")
             need = matches[0]
+            # Ein Widerspruch in einer Gebühren- oder Gegenrolle ist ein fehlender Identitätsnachweis.
             if (need.get("asset_identity") or need.get("mints") or need["provider_id"] != plan_provider_id
                     or match.asset_original.provider_id != yahoo_ticker
                     or not has_native_v1_evidence(self.store, symbol, network, day)):
                 fail("historical_price_v1_identity_unproved")
+            if need["status"] != "planned":
+                fail("historical_price_v1_need_not_open")
 
             proof = match.model_dump(mode="json", exclude={"import_allowed"})
             source = "historical:v2:yahoo:daily:v1-cache:" + digest(proof)

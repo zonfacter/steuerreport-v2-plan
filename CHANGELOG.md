@@ -20,7 +20,6 @@
   und die Erhaltung der Quellen und Archivbezüge.
 - Die Imageprüfung lädt nach dem Neustart die archivierte PDF-Datei
   über die ausgelieferte Oberfläche und prüft ihre SHA-256-Summe.
-  Das Softwarepaket enthält auch die MEXC-Vorlage und aktuelle Leitfäden.
 - Das Softwarepaket enthält die MEXC-Vorlage. Benutzerhandbuch, Importhilfe
   und KI-Leitfaden tragen dieselbe Version.
 
