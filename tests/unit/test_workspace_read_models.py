@@ -172,21 +172,55 @@ def test_date_and_year_follow_existing_berlin_and_helium_period_policy(workspace
     assert client.post("/api/v1/activity/query", json={"year": 2025, "asset": "IOT"}).json()["data"]["total"] == 0
 
 
-def test_status_requires_selected_year_and_all_existing_filing_gates(workspace, monkeypatch):
-    from steuerreport_v2.domain.product_readiness import ProductReadinessService
+def test_status_builds_one_review_and_portfolio_per_request_without_sharing_stale_data(tmp_path, monkeypatch):
+    from steuerreport_v2.domain.portfolio import PortfolioService
     from steuerreport_v2.domain.review import ReviewService
+
+    store = DuckDbStore(tmp_path / "request.duckdb")
+    service = WorkspaceService(store)
+    gate = ReviewService(store).gate()
+    overview = PortfolioService(store).source_overview()
+    calls = {"review": 0, "portfolio": 0}
+
+    def review(self):
+        calls["review"] += 1
+        return gate.model_copy(update={"issues_open": calls["review"], "allow_export": False})
+
+    def groups(self):
+        calls["portfolio"] += 1
+        return overview
+
+    monkeypatch.setattr(ReviewService, "gate", review)
+    monkeypatch.setattr(PortfolioService, "source_overview", groups)
+    before = fingerprint(store)
+    for n in (1, 2):
+        result = service.status(2025)
+        assert calls == {"review": n, "portfolio": n}
+        assert result.review.issues_open == n
+        assert not result.final_available
+        assert any(c.key == "review_gate" and c.count == n and c.status == "blocker" for c in result.readiness.checks)
+    assert fingerprint(store) == before
+
+
+def test_status_requires_selected_year_and_all_existing_filing_gates(workspace, monkeypatch):
+    from dataclasses import replace
+    from steuerreport_v2.domain.product_readiness import ProductReadinessService
     store, client, _events = workspace
     with store.connect() as con:
         con.execute("insert into tax_run_summaries(run_id,tax_lines_count,unmatched_disposals,created_at) values ('synthetic-run',0,0,?)", [datetime.now(timezone.utc)])
-    report = ProductReadinessService(store).report()
-    gate = ReviewService(store).gate().model_copy(update={"allow_export": True, "issues_open": 0})
-    monkeypatch.setattr(ReviewService, "gate", lambda self: gate)
-    monkeypatch.setattr(ProductReadinessService, "report", lambda self: report.model_copy(update={"can_file_without_review": False, "ready_years": [2025]}))
+    assessment = ProductReadinessService(store).assess()
+    gate = assessment.review.model_copy(update={"allow_export": True, "issues_open": 0})
+
+    def result(allowed):
+        report = assessment.report.model_copy(update={"can_file_without_review": allowed, "ready_years": [2025]})
+        return replace(assessment, report=report, review=gate)
+
+    monkeypatch.setattr(ProductReadinessService, "assess", lambda self: result(False))
     before = fingerprint(store)
     status = client.get("/api/v1/workspace/status?year=2025").json()["data"]
     assert status["preview_available"] and not status["final_available"]
     assert status["next_section"] == "tax"
-    monkeypatch.setattr(ProductReadinessService, "report", lambda self: report.model_copy(update={"can_file_without_review": True, "ready_years": [2025]}))
+    monkeypatch.setattr(ProductReadinessService, "assess", lambda self: result(True))
     assert client.get("/api/v1/workspace/status?year=2025").json()["data"]["final_available"]
     other = client.get("/api/v1/workspace/status?year=2024").json()["data"]
     assert other["year_events_count"] == 0 and not other["preview_available"] and not other["final_available"]
@@ -219,6 +253,108 @@ def test_review_context_binds_raw_evidence_to_the_exact_event(workspace):
     assert len(items) == 1
     assert items[0].event_ids == [event.event_id]
     assert items[0].raw_evidence_by_event == {event.event_id: event.raw_object_id}
+
+
+def test_review_batch_limits_queries_and_preserves_every_source_of_evidence(workspace, monkeypatch):
+    from steuerreport_v2.contracts.workspace import WorkspaceSource
+    from steuerreport_v2.db.duckdb_store import _LockedDuckDbConnection
+    from steuerreport_v2.domain.workspace import SourceScope
+
+    store, _client, events = workspace
+    service = WorkspaceService(store)
+    ordered = sorted(events, key=lambda e: e.event_id)
+
+    def partition(ref, rows):
+        return SourceScope(
+            WorkspaceSource(ref=ref, label=ref, source_type="import", connection_status="imported"),
+            "e.source=? and e.event_id in (select unnest(?))",
+            ["synthetic", [row.event_id for row in rows]],
+        )
+
+    scopes = [partition("first", ordered[:20]), partition("second", ordered[20:40])]
+    task = ReviewTask(
+        task_id="all-links", priority="high", category="evidence", title="Review",
+        detail="Synthetic", source="synthetic", scope="canonical:event:" + ordered[0].event_id,
+        action_label="Review", evidence_refs=[
+            "event:" + ordered[0].event_id, ordered[0].raw_object_id,
+            *(e.raw_object_id for e in reversed(ordered[1:21])),
+        ],
+    )
+    tasks = [
+        task,
+        task.model_copy(update={"scope": ordered[-1].event_id, "evidence_refs": []}),
+        task.model_copy(update={"scope": "account:missing:asset:SOL"}),
+        task.model_copy(update={"scope": "unlinked", "evidence_refs": []}),
+        *(task.model_copy(update={"task_id": f"single-{i}", "scope": e.raw_object_id,
+                                  "evidence_refs": ["canonical:" + e.event_id]})
+          for i, e in enumerate(ordered[:40] * 2)),
+    ]
+    before = fingerprint(store)
+    calls = 0
+    original = _LockedDuckDbConnection.__getattr__
+
+    def observe(connection, name):
+        nonlocal calls
+        if name == "execute":
+            calls += 1
+        return original(connection, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_LockedDuckDbConnection, "__getattr__", observe)
+        assert service._review_items([], scopes) == []
+        calls = 0
+        items = service._review_items(tasks, scopes)
+    assert [row.task for row in items] == tasks
+    # The 21st event still counts for ambiguity, even though only 20 links are shown.
+    assert items[0].event_ids == [e.event_id for e in ordered[:20]]
+    assert items[0].raw_evidence_by_event == {e.event_id: e.raw_object_id for e in ordered[:20]}
+    assert items[0].candidate_source_refs == ["first", "second"]
+    assert items[0].context_status == "ambiguous"
+    assert items[0].source_ref is None
+    # Do not fall back to source text for an unscoped event or a missing explicit account.
+    assert items[1].event_ids == [ordered[-1].event_id] and not items[1].candidate_source_refs
+    assert items[2].account == "missing" and items[2].context_status == "unresolved"
+    assert items[2].event_ids == items[0].event_ids
+    assert items[3].candidate_source_refs == ["first", "second"] and not items[3].event_ids
+    for i, row in enumerate(items[4:]):
+        event = ordered[i % 40]
+        assert row.event_ids == [event.event_id]
+        assert row.raw_evidence_by_event == {event.event_id: event.raw_object_id}
+        assert row.source_ref == ("first" if i % 40 < 20 else "second")
+    assert fingerprint(store) == before
+    assert calls <= 1 + len(scopes)
+
+
+def test_one_raw_object_can_link_multiple_events_across_sources(workspace):
+    from steuerreport_v2.contracts.workspace import WorkspaceSource
+    from steuerreport_v2.domain.workspace import SourceScope
+
+    store, _client, events = workspace
+    event = events[0]
+    other = store.add_canonical_event(CanonicalEventCreate(
+        source="second", event_time=event.event_time, event_type="reward",
+        asset="SOL", quantity=Decimal("1"), raw_object_id=event.raw_object_id,
+        account="second-account", tx_id="second-leg",
+    ))
+    scopes = [
+        SourceScope(WorkspaceSource(ref=ref, label=ref, source_type="import", connection_status="imported"),
+                    "e.source=?", [ref])
+        for ref in ["synthetic", "second", "empty"]
+    ]
+    task = ReviewTask(
+        task_id="shared", priority="high", category="evidence", title="Review", detail="Synthetic",
+        source="empty", scope=event.raw_object_id, action_label="Review",
+        evidence_refs=[event.raw_object_id, "event:" + other.event_id],
+    )
+    shared, by_account, fallback = WorkspaceService(store)._review_items([
+        task, task.model_copy(update={"scope": "account:second-account:asset:SOL"}),
+        task.model_copy(update={"scope": "no-link", "evidence_refs": []}),
+    ], scopes)
+    assert shared.candidate_source_refs == ["second", "synthetic"]
+    assert shared.event_ids == sorted([event.event_id, other.event_id])
+    assert shared.raw_evidence_by_event == {key: event.raw_object_id for key in shared.event_ids}
+    assert by_account.source_ref == "second" and by_account.event_ids == shared.event_ids
+    assert fallback.source_ref == "empty" and fallback.event_ids == []
 
 
 def test_sync_duplicate_guard_releases_after_provider_failure(workspace, monkeypatch):

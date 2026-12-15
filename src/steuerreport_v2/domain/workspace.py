@@ -1,7 +1,7 @@
 """Read models for the UI, using existing valuation, ownership and review rules."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -28,7 +28,7 @@ from steuerreport_v2.domain.price_lookup import fiat_price_point
 from steuerreport_v2.domain.product_readiness import ProductReadinessService
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.source_registry import SourceRegistryService
-from steuerreport_v2.domain.sources import SourceService
+from steuerreport_v2.domain.sources import SourceAssessment, SourceService
 from steuerreport_v2.domain.tax_time import event_reporting_year_sql
 
 UTC = timezone.utc
@@ -67,11 +67,11 @@ class WorkspaceService:
     def __init__(self, store: DuckDbStore):
         self.store = store
 
-    def source_scopes(self) -> list[SourceScope]:
-        service = SourceService(self.store)
-        overview = service.overview()
-        groups = {SourceService.source_id(row.source_group): row for row in PortfolioService(self.store).source_overview().groups}
-        diagnostics = {row.source_id: row for row in service.connector_diagnostics().diagnostics}
+    def source_scopes(self, *, assessment: SourceAssessment | None = None) -> list[SourceScope]:
+        assessment = assessment or SourceService(self.store).assess()
+        overview = assessment.overview
+        groups = {SourceService.source_id(row.source_group): row for row in assessment.portfolio.groups}
+        diagnostics = {row.source_id: row for row in assessment.diagnostics.diagnostics}
         catalog = ConnectorService(self.store).catalog()
         prices = PortfolioService(self.store)._latest_prices()
         registry = [row for row in SourceRegistryService(self.store).config().entries
@@ -422,61 +422,95 @@ class WorkspaceService:
 
     def _review_items(self, tasks: list[ReviewTask], scopes: list[SourceScope]) -> list[WorkspaceReviewItem]:
         """Resolve exact account/source/event identities; never guess from task prose."""
-        items = []
+        if not tasks:
+            return []
+        candidate_keys = [
+            [key.removeprefix("canonical:").removeprefix("event:") for key in (task.scope, *task.evidence_refs)]
+            for task in tasks
+        ]
+        keys = sorted({key for group in candidate_keys for key in group})
+        accounts: dict[str, set[str]] = {}
+        sources: dict[str, set[str]] = {}
+        refs_by_event: dict[str, set[str]] = defaultdict(set)
         with self.store.connect() as con:
-            accounts = {}
-            sources = {}
+            # One ordered snapshot of the requested evidence. Match scopes with their
+            # original predicates, including intersections of account and wallet rules.
+            events = con.execute(
+                "select event_id, raw_object_id from canonical_events "
+                "where event_id in (select unnest(?)) or raw_object_id in (select unnest(?)) "
+                "order by event_id", [keys, keys],
+            ).fetchall()
+            event_ids = {row[0] for row in events}
             for scope in scopes:
-                rows = con.execute(f"select distinct e.account, e.wallet, e.source from canonical_events e where {scope.predicate}", scope.parameters).fetchall()
-                accounts[scope.item.ref] = {value for row in rows for value in row[:2] if value}
-                sources[scope.item.ref] = {row[2] for row in rows}
+                ref = scope.item.ref
+                accounts[ref] = set()
+                sources[ref] = set()
+                cursor = con.execute(
+                    "select e.account, e.wallet, e.source, e.event_id "
+                    f"from canonical_events e where {scope.predicate}", scope.parameters,
+                )
+                while rows := cursor.fetchmany(4096):
+                    for account_id, wallet, source, event_id in rows:
+                        if account_id:
+                            accounts[ref].add(account_id)
+                        if wallet:
+                            accounts[ref].add(wallet)
+                        sources[ref].add(source)
+                        if event_id in event_ids:
+                            refs_by_event[event_id].add(ref)
                 if scope.item.source_type == "import" and scope.predicate == "e.source=?" and len(scope.parameters) == 1:
-                    sources[scope.item.ref].add(scope.parameters[0])
+                    sources[ref].add(scope.parameters[0])
                 if scope.registry:
                     for identifier in scope.registry.identifiers:
                         if identifier.kind == "canonical_source":
-                            sources[scope.item.ref].add(identifier.value)
+                            sources[ref].add(identifier.value)
                         elif identifier.kind != "canonical_source_prefix":
-                            accounts[scope.item.ref].add(identifier.value)
-            for task in tasks:
-                identities = [task.scope, *task.evidence_refs]
-                account_ids = {identity.removeprefix("account:").rsplit(":asset:", 1)[0] for identity in identities if identity.startswith("account:")}
-                account = next(iter(account_ids)) if len(account_ids) == 1 else None
-                candidates = [value.removeprefix("canonical:").removeprefix("event:") for value in identities]
-                event_rows = con.execute("select event_id, account, wallet, source, raw_object_id from canonical_events where event_id in (select unnest(?)) or raw_object_id in (select unnest(?)) order by event_id", [candidates, candidates]).fetchall()
-                matches = set()
-                incomplete = False
-                if account_ids:
-                    matches = {ref for ref, values in accounts.items() if account_ids.intersection(values)}
-                    incomplete = any(not any(account_id in values for values in accounts.values()) for account_id in account_ids)
-                elif event_rows:
-                    for scope in scopes:
-                        found = con.execute(f"select 1 from canonical_events e where ({scope.predicate}) and e.event_id in (select unnest(?)) limit 1", [*scope.parameters, [row[0] for row in event_rows]]).fetchone()
-                        if found:
-                            matches.add(scope.item.ref)
-                else:
-                    # source_group is a structured identifier from the existing rule,
-                    # unlike a translated title or the technical producer review_gate.
-                    for scope in scopes:
-                        if task.source_group and (task.source_group in sources[scope.item.ref]
-                                                  or SourceService.source_id(task.source_group) == scope.item.legacy_source_id):
-                            matches.add(scope.item.ref)
-                        elif task.source in sources[scope.item.ref]:
-                            matches.add(scope.item.ref)
-                status = "matched" if len(matches) == 1 and not incomplete else "ambiguous" if matches else "unresolved"
-                resolved = next(iter(matches)) if status == "matched" else None
-                label = f"Konto {account}" if account else "Mehrere Konten" if len(account_ids) > 1 else next((scope.item.label for scope in scopes if scope.item.ref == resolved), "Fachliche Prüfung")
-                if task.asset:
-                    label += f" · Asset {task.asset}"
-                linked_events = event_rows[:20]
-                items.append(WorkspaceReviewItem(task=task, event_ids=[row[0] for row in linked_events],
-                    raw_evidence_by_event={row[0]: row[4] for row in linked_events if row[4]}, source_ref=resolved,
-                    candidate_source_refs=sorted(matches), account=account, account_ref=account_ref(account) if account else None,
-                    context_status=status, context_label=label,
-                    context_note="Über gespeicherte Konto-/Quellen- oder Ereignis-IDs zugeordnet." if resolved else
-                    "Nicht alle Kontobezüge lassen sich einer Quelle zuordnen. Zuordnung vor einer Entscheidung prüfen." if incomplete and matches else
-                    "Mehrere Quellen passen zu den gespeicherten IDs. Zuordnung vor einer Entscheidung prüfen." if matches else
-                    "Keine eindeutige Zuordnung zu einer eigenen Quelle belegt. Vorbereitete Liste prüfen; keine Quelle wird geraten."))
+                            accounts[ref].add(identifier.value)
+
+        # Once the connection is closed, no per-task work holds the database lock.
+        positions: dict[str, list[int]] = defaultdict(list)
+        for index, (event_id, raw_id) in enumerate(events):
+            positions[event_id].append(index)
+            if raw_id is not None:
+                positions[raw_id].append(index)
+        items = []
+        for task, candidates in zip(tasks, candidate_keys, strict=True):
+            identities = [task.scope, *task.evidence_refs]
+            account_ids = {identity.removeprefix("account:").rsplit(":asset:", 1)[0] for identity in identities if identity.startswith("account:")}
+            account = next(iter(account_ids)) if len(account_ids) == 1 else None
+            linked = sorted({i for key in candidates for i in positions.get(key, ())})
+            matches = set()
+            incomplete = False
+            if account_ids:
+                matches = {ref for ref, values in accounts.items() if account_ids.intersection(values)}
+                incomplete = any(not any(account_id in values for values in accounts.values()) for account_id in account_ids)
+            elif linked:
+                # The cap below applies to display only. A later link can change resolution.
+                for i in linked:
+                    matches.update(refs_by_event.get(events[i][0], ()))
+            else:
+                # source_group is a structured identifier from the existing rule,
+                # unlike a translated title or the technical producer review_gate.
+                for scope in scopes:
+                    if task.source_group and (task.source_group in sources[scope.item.ref]
+                                              or SourceService.source_id(task.source_group) == scope.item.legacy_source_id):
+                        matches.add(scope.item.ref)
+                    elif task.source in sources[scope.item.ref]:
+                        matches.add(scope.item.ref)
+            status = "matched" if len(matches) == 1 and not incomplete else "ambiguous" if matches else "unresolved"
+            resolved = next(iter(matches)) if status == "matched" else None
+            label = f"Konto {account}" if account else "Mehrere Konten" if len(account_ids) > 1 else next((scope.item.label for scope in scopes if scope.item.ref == resolved), "Fachliche Prüfung")
+            if task.asset:
+                label += f" · Asset {task.asset}"
+            linked_events = [events[i] for i in linked[:20]]
+            items.append(WorkspaceReviewItem(task=task, event_ids=[row[0] for row in linked_events],
+                raw_evidence_by_event={row[0]: row[1] for row in linked_events if row[1]}, source_ref=resolved,
+                candidate_source_refs=sorted(matches), account=account, account_ref=account_ref(account) if account else None,
+                context_status=status, context_label=label,
+                context_note="Über gespeicherte Konto-/Quellen- oder Ereignis-IDs zugeordnet." if resolved else
+                "Nicht alle Kontobezüge lassen sich einer Quelle zuordnen. Zuordnung vor einer Entscheidung prüfen." if incomplete and matches else
+                "Mehrere Quellen passen zu den gespeicherten IDs. Zuordnung vor einer Entscheidung prüfen." if matches else
+                "Keine eindeutige Zuordnung zu einer eigenen Quelle belegt. Vorbereitete Liste prüfen; keine Quelle wird geraten."))
         return items
 
     def scope(self, ref: str) -> SourceScope:
@@ -492,9 +526,10 @@ class WorkspaceService:
             imports, last_import = con.execute("select count(*), max(created_at) from raw_import_batches").fetchone()
             balances = con.execute("select count(*) from balance_ledger").fetchone()[0]
             calculation = con.execute("select max(created_at) from tax_run_summaries").fetchone()[0]
-        readiness = ProductReadinessService(self.store).report()
-        review = ReviewService(self.store).gate()
-        owned = len(self.source_scopes())
+        assessment = ProductReadinessService(self.store).assess()
+        readiness = assessment.report
+        review = assessment.review
+        owned = len(self.source_scopes(assessment=assessment.sources))
         stale = bool(last_import and calculation and last_import > calculation)
         preview = bool(year_events and calculation)
         final = bool(preview and not stale and review.allow_export and readiness.can_file_without_review and year in readiness.ready_years)
