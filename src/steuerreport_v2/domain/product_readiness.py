@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -10,12 +11,20 @@ from steuerreport_v2.contracts.product_readiness import (
     ProductReadinessSource,
     ProductReadinessStatus,
 )
+from steuerreport_v2.contracts.review import ReviewGate
 from steuerreport_v2.contracts.sources import SourceConnectorDiagnostic, SourceStatus
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.review import ReviewService
-from steuerreport_v2.domain.sources import SourceService
+from steuerreport_v2.domain.sources import SourceAssessment, SourceService
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.filing_binding import snapshot_binding_status
+
+
+@dataclass(frozen=True)
+class ReadinessAssessment:
+    report: ProductReadinessReport
+    review: ReviewGate
+    sources: SourceAssessment
 
 
 class ProductReadinessService:
@@ -26,14 +35,24 @@ class ProductReadinessService:
         self.store = store
 
     def report(self) -> ProductReadinessReport:
+        return self.assess().report
+
+    def assess(self) -> ReadinessAssessment:
+        """Share only the inputs just evaluated, never a cached filing decision."""
         generated_at = datetime.now(timezone.utc)
-        source_service = SourceService(self.store)
-        sources_overview = source_service.overview()
-        diagnostics = source_service.connector_diagnostics()
+        sources = SourceService(self.store).assess()
+        sources_overview = sources.overview
+        diagnostics = sources.diagnostics
         review_gate = ReviewService(self.store).gate()
         bmf_snapshot = TaxMethodologyService(self.store).bmf_filing_readiness_snapshot()
         bmf_report = bmf_snapshot.report if bmf_snapshot.status == "available" else None
-        binding_status = snapshot_binding_status(self.store, bmf_report)
+        # The snapshot reader already verified its input binding. If it rejected
+        # that binding, do not hash the entire database again. A candidate for
+        # approval must still pass the independent check against the live inputs.
+        if bmf_report is not None and bmf_snapshot.binding_status in {"stale", "unbound"}:
+            binding_status = bmf_snapshot.binding_status
+        else:
+            binding_status = snapshot_binding_status(self.store, bmf_report)
         qualified_report = bmf_report if binding_status == "current" else None
 
         source_rows = self._source_rows(sources_overview.sources, diagnostics.diagnostics)
@@ -51,7 +70,7 @@ class ProductReadinessService:
         review_items = sum(check.count for check in checks if check.status == "warning")
 
         conservative_ready_years = list(bmf_report.conservative_appendix_years) if bmf_report is not None else []
-        return ProductReadinessReport(
+        report = ProductReadinessReport(
             generated_at=generated_at,
             overall_status=overall,
             can_prepare_tax_report=overall in {"ready", "review"},
@@ -78,6 +97,7 @@ class ProductReadinessService:
             ),
             snapshot_binding_status=binding_status,
         )
+        return ReadinessAssessment(report=report, review=review_gate, sources=sources)
 
     def _historical_reference_check(self) -> ProductReadinessCheck:
         with self.store.connect() as con:

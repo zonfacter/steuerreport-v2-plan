@@ -2,7 +2,22 @@
 
 ## Unreleased
 
-## 0.2.0rc52 - 2026-12-14 (Releasekandidat)
+## 0.2.0rc52 - 2026-12-15 (Releasekandidat)
+
+- Die Quellenansicht ordnet Prüfhinweise in Sammelabfragen zu. Auch bei
+  mehr als 20 Belegverweisen pro Hinweis zählen alle Treffer. Die
+  Detailansicht zeigt wie bisher bis zu 20 verknüpfte Ereignisse.
+- Der Jahresstatus ermittelt das Portfolio und die offenen Prüfungen pro
+  Anfrage jeweils einmal. Vor einer möglichen Freigabe prüft die Anwendung
+  die Bindung an den Datenstand erneut.
+- Die Suche nach Software-Updates lässt die Bindung der Jahresberichte
+  an den Steuerlauf unverändert. Ausgenommen sind die Einstellungen der
+  Updateprüfung und ihr Zwischenspeicher. Geänderter Programmcode,
+  Kurse oder steuerliche Einstellungen machen den alten Stand weiterhin
+  ungültig.
+- Während laufender Abfragen liest die Dienstprüfung die bestätigte
+  Schemaversion über einen eigenen schreibgeschützten Cursor. Exklusive
+  Vorgänge und die Initialisierung behalten ihre Sperren.
 
 - Solana prüft beim erneuten Import den Gebührenzahler am Originalbeleg.
   Eine fremde Netzwerkgebühr mindert den eigenen Bestand bei eindeutigem

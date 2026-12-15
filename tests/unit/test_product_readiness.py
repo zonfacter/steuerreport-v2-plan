@@ -63,6 +63,38 @@ def test_product_readiness_reports_existing_sources_and_setup_blockers(tmp_path)
     assert "keine Connectoren abgefragt" in report.methodology
 
 
+def test_readiness_rechecks_any_positive_binding_and_never_promotes_a_stale_snapshot(tmp_path, monkeypatch):
+    from steuerreport_v2.contracts.tax_methodology import TaxBmfFilingReadinessReport, TaxBmfFilingReadinessSnapshot
+    from steuerreport_v2.domain import product_readiness
+    from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
+
+    store = DuckDbStore(tmp_path / "readiness.duckdb")
+    service = ProductReadinessService(store)
+    report = TaxBmfFilingReadinessReport(
+        generated_at="2025-01-01T00:00:00Z", ready_years=[2024], ascii_table="", methodology="Synthetic",
+    )
+    snapshot = TaxBmfFilingReadinessSnapshot(
+        generated_at=report.generated_at, artifact_path="synthetic", snapshot_exists=True,
+        status="available", binding_status="stale", report=report, note="Synthetic",
+    )
+    monkeypatch.setattr(TaxMethodologyService, "bmf_filing_readiness_snapshot", lambda self: snapshot)
+    calls = []
+
+    def recheck(actual_store, candidate):
+        assert actual_store is store and candidate == report
+        calls.append(candidate)
+        return "stale"
+
+    monkeypatch.setattr(product_readiness, "snapshot_binding_status", recheck)
+    for status, expected in (("stale", 0), ("unbound", 0), ("current", 1), (None, 2)):
+        snapshot.binding_status = status
+        result = service.report()
+        assert len(calls) == expected
+        assert result.snapshot_binding_status == ("unbound" if status == "unbound" else "stale")
+        assert not result.can_file_without_review
+        assert next(c for c in result.checks if c.key == "tax_years").status == "warning"
+
+
 def test_product_readiness_api_route_returns_report(tmp_path):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     app = create_app(store)

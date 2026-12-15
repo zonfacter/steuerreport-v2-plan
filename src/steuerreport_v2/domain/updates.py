@@ -31,13 +31,12 @@ from steuerreport_v2.contracts.updates import (
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.request_limits import RequestLimiter, RequestLimitError
+from steuerreport_v2.domain.update_keys import CACHE_KEY, SETTINGS_KEY
 from steuerreport_v2.private_settings import private_state_root
 
 
 REPOSITORY = "zonfacter/steuerreport-v2-plan"
 RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases"
-SETTINGS_KEY = "updates.settings.v1"
-CACHE_KEY = "updates.cache.v1"
 AUTO_INTERVAL = timedelta(hours=6)
 MANUAL_COOLDOWN = timedelta(seconds=60)
 MAX_PAGES = 5

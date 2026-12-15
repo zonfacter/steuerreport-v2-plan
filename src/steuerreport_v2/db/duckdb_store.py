@@ -34,11 +34,13 @@ class _LockedDuckDbConnection:
     def __init__(
         self,
         connection: duckdb.DuckDBPyConnection,
-        lock: threading.RLock,
+        store: DuckDbStore,
     ) -> None:
         self._connection = connection
-        self._lock = lock
+        self._store = store
         self._closed = False
+        with store._schema_lock:
+            store._health_sources[id(self)] = connection
 
     def __enter__(self) -> "_LockedDuckDbConnection":
         return self
@@ -53,10 +55,12 @@ class _LockedDuckDbConnection:
         if self._closed:
             return
         try:
-            self._connection.close()
+            with self._store._schema_lock:
+                self._store._health_sources.pop(id(self))
+                self._connection.close()
         finally:
             self._closed = True
-            self._lock.release()
+            self._store._connection_lock.release()
 
 
 class DuckDbStore:
@@ -68,7 +72,8 @@ class DuckDbStore:
         self.path = Path(configured_path).expanduser()
         self.cex_transfer_evidence_workspace: Path | None = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._schema_lock = threading.Lock()
+        self._schema_lock = threading.RLock()
+        self._health_sources: dict[int, duckdb.DuckDBPyConnection] = {}
         self._connection_lock = threading.RLock()
         self._schema_ready = False
 
@@ -85,7 +90,7 @@ class DuckDbStore:
                     if not self._schema_ready:
                         self.ensure_schema(con)
                         self._schema_ready = True
-            return _LockedDuckDbConnection(con, self._connection_lock)
+            return _LockedDuckDbConnection(con, self)
         except Exception:
             try:
                 if con is not None:
@@ -96,11 +101,8 @@ class DuckDbStore:
 
     @contextmanager
     def exclusive_access(self):
-        self._connection_lock.acquire()
-        try:
+        with self._connection_lock, self._schema_lock:
             yield
-        finally:
-            self._connection_lock.release()
 
     @contextmanager
     def read_snapshot(self):
@@ -847,10 +849,23 @@ class DuckDbStore:
             con.execute(f"drop table {table_name}")
 
     def health(self) -> dict[str, str | int | bool]:
+        # A long fingerprint or portfolio query must not monopolize schema probes.
+        # Pin the parent until this thread's own cursor closes. Never reuse the
+        # active query, open a second database file or bypass explicit exclusion.
+        with self._schema_lock:
+            parent = next(iter(self._health_sources.values()), None)
+            if parent is not None:
+                with parent.cursor() as probe:
+                    probe.execute("BEGIN TRANSACTION READ ONLY")
+                    return self._health_payload(probe)
+        # Keep initialization, migration and the normal connection lock order.
         with self.connect() as con:
-            version = con.execute(
-                "select value from schema_meta where key = 'schema_version'"
-            ).fetchone()[0]
+            return self._health_payload(con)
+
+    def _health_payload(self, con) -> dict[str, str | int | bool]:
+        version = con.execute(
+            "select value from schema_meta where key = 'schema_version'"
+        ).fetchone()[0]
         return {
             "database_type": "duckdb",
             "path": str(self.path),
@@ -2188,6 +2203,8 @@ class _ReadSnapshotStore(DuckDbStore):
         self.path = source.path
         self.cex_transfer_evidence_workspace = source.cex_transfer_evidence_workspace
         self._schema_lock = source._schema_lock
+        # A snapshot must never escape its own transaction through health().
+        self._health_sources = {}
         self._connection_lock = source._connection_lock
         self._schema_ready = True
         self._snapshot_connection = connection

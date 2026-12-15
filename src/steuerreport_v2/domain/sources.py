@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from steuerreport_v2.private_settings import private_alias
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import json
 import re
 
+from steuerreport_v2.contracts.portfolio import PortfolioSourceOverview
 from steuerreport_v2.contracts.sources import (
     BinanceEvidenceAssetReport,
     BinanceEvidenceEventSummary,
@@ -39,6 +41,15 @@ from steuerreport_v2.domain.secrets import resolve_secret_value, secret_metadata
 from steuerreport_v2.domain.tax_time import reporting_year_sql
 
 
+@dataclass(frozen=True)
+class SourceAssessment:
+    """Related read models from one portfolio evaluation within a request."""
+
+    portfolio: PortfolioSourceOverview
+    overview: SourceOverview
+    diagnostics: SourceConnectorDiagnosticsReport
+
+
 class SourceService:
     CONNECTOR_BY_SOURCE = {
         "Bitget": "bitget",
@@ -65,8 +76,14 @@ class SourceService:
         self._import_batches_cache: list[object] | None = None
         self._raw_payload_cache: dict[str, dict[str, object]] | None = None
 
+    def assess(self) -> SourceAssessment:
+        portfolio = PortfolioService(self.store).source_overview()
+        return SourceAssessment(portfolio, self._overview(portfolio), self._diagnostics(portfolio))
+
     def overview(self) -> SourceOverview:
-        portfolio_sources = PortfolioService(self.store).source_overview()
+        return self._overview(PortfolioService(self.store).source_overview())
+
+    def _overview(self, portfolio_sources: PortfolioSourceOverview) -> SourceOverview:
         display_total = sum(
             (
                 self._display_value_for_group(group)[0]
@@ -131,7 +148,9 @@ class SourceService:
         )
 
     def connector_diagnostics(self) -> SourceConnectorDiagnosticsReport:
-        overview = PortfolioService(self.store).source_overview()
+        return self._diagnostics(PortfolioService(self.store).source_overview())
+
+    def _diagnostics(self, overview: PortfolioSourceOverview) -> SourceConnectorDiagnosticsReport:
         groups_by_label = {item.source_group: item for item in overview.groups}
         diagnostics: list[SourceConnectorDiagnostic] = []
         for label, connector_id in sorted(self.CONNECTOR_BY_SOURCE.items(), key=lambda item: item[0]):
