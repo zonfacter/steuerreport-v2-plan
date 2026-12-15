@@ -526,3 +526,102 @@ def test_archive_checks_each_account_before_exchange_and_keeps_all_digits():
     amount = Decimal("12345678901234567890.123456789012345678")
     after = {**before, "balances": [("A", "USDT", amount), ("B", "USDT", 8)]}
     assert _deltas(before, after, "A")["usdt_delta"] == "12345678901234567878.123456789012345678"
+
+
+@pytest.mark.parametrize(("selected", "suffix"), [
+    ("UTC", ""), ("Europe/Berlin", ""), ("UTC+08:30", ""), ("UTC+08:00", "+01:00"),
+])
+def test_spot_header_rejects_conflicting_offset_before_writing(bound, selected, suffix):
+    db, tool, kw = bound
+    kw["import_context"] = bitget_import_context(export_timezone=selected, product_scope="spot", margin_pair=None)
+    row = _credit(**{"Creation timestamp (+8 UTC)": "2025-01-01 03:00:00" + suffix})
+    kw["content_base64"] = _file(row)
+    assert not tool.preview_base64(**kw).can_import
+    with pytest.raises(ValueError):
+        tool.import_base64(**kw)
+    assert db.list_import_batches() == db.list_canonical_events() == []
+
+
+@pytest.mark.parametrize(("selected", "suffix"), [
+    ("Asia/Shanghai", ""), ("UTC+08:00", ""), ("UTC", "+08:00"), ("UTC", "+0800"),
+])
+def test_spot_header_respects_local_date_microseconds_and_matching_explicit_offset(bound, selected, suffix):
+    db, tool, kw = bound
+    kw["import_context"] = bitget_import_context(export_timezone=selected, product_scope="spot", margin_pair=None)
+    row = _credit(**{"Creation timestamp (+8 UTC)": "2025-01-01 03:00:00.123456" + suffix})
+    kw["content_base64"] = _file(row)
+    assert tool.preview_base64(**kw).can_import
+    batch = tool.import_base64(**kw)
+    RawNormalizer(db).normalize_batch(batch.batch_id)
+    event, = db.list_canonical_events()
+    assert event.event_time == datetime(2024, 12, 31, 19, 0, 0, 123456)
+
+
+def test_spot_header_replay_repairs_stored_times_without_losing_ids_or_counting_twice(bound):
+    db, tool, kw = bound
+    deposit = _credit(**{
+        "Order no.": "104", "Type": "Deposit", "Action": "RECHARGE", FEE: "0", "Fee (USDT)": "0", CHANGE: "5",
+    })
+    book = tool.import_base64(**kw, content_base64=_file(_credit(), _debit(), deposit))
+    normalizer = RawNormalizer(db)
+    normalizer.normalize_batch(book.batch_id)
+    originals = {e.event_id: e.raw_object_id for e in db.list_canonical_events()}
+    assert len(originals) == 3
+    with db.connect() as con:
+        # Früher mit UTC importiert. Die unveränderten Rohzeilen tragen den Offset +8 UTC.
+        con.execute("update canonical_events set event_time='2025-01-01 03:00:00'")
+        con.execute("""update raw_import_batches
+                       set import_context_json=json_merge_patch(import_context_json, '{"export_timezone":"UTC"}')
+                       where batch_id=?""", [book.batch_id])
+    history = tool.import_base64(**_history(kw, _fill()))
+    for batch in (history, book, history):
+        normalizer.normalize_batch(batch.batch_id)
+        events = db.list_canonical_events()
+        assert len(events) == 4
+        assert originals.items() < {e.event_id: e.raw_object_id for e in events}.items()
+        assert {e.event_time for e in events} == {datetime(2024, 12, 31, 19)}
+        assert [e.source_ref for e in events if e.event_type == "trade"] == ["888"]
+        assert [e.source_ref for e in events if e.event_type == "transfer"] == ["104"]
+        assert _totals(db) == {"DEMO": Decimal("9.995"), "USDT": Decimal("-30")}
+        assert _issues(db) == []
+    assert len(db.list_import_batches()) == 2
+
+
+def test_spot_header_replay_preserves_a_manual_adjustment_and_protects_the_receipt_group(bound):
+    db, tool, kw = bound
+    book = tool.import_base64(**kw, content_base64=_file(_credit(), _debit()))
+    normalizer = RawNormalizer(db)
+    normalizer.normalize_batch(book.batch_id)
+    with db.connect() as con:
+        con.execute("""insert into ai_correction_overrides
+                       select 'event',event_id,'{"event_time":"2024-12-31T19:00:00Z"}',
+                              '{"event_time":"2024-12-31T19:00:02Z"}','manual'
+                       from canonical_events where source_ref='101'""")
+        con.execute("update canonical_events set event_time='2024-12-31 19:00:02' where source_ref='101'")
+    before = {e.event_id: e for e in db.list_canonical_events()}
+    history = tool.import_base64(**_history(kw, _fill()))
+    normalizer.normalize_batch(history.batch_id)
+    normalizer.normalize_batch(book.batch_id)
+    events = db.list_canonical_events()
+    assert len(events) == 3 and not any(e.event_type == "trade" for e in events)
+    assert {e.event_id: e for e in events if e.event_id in before} == before
+    assert _totals(db) == {"DEMO": Decimal("4.995"), "USDT": Decimal("-30")}
+
+
+def test_spot_header_replay_aborts_atomically_if_manual_origin_conflicts_with_receipt(bound):
+    db, tool, kw = bound
+    book = tool.import_base64(**kw, content_base64=_file(_credit(), _debit()))
+    normalizer = RawNormalizer(db)
+    normalizer.normalize_batch(book.batch_id)
+    with db.connect() as con:
+        con.execute("""insert into ai_correction_overrides
+                       select 'event',event_id,'{"event_time":"2025-01-01T03:00:00Z"}',
+                              '{"event_time":"2025-01-01T03:00:02Z"}','manual'
+                       from canonical_events where source_ref='101'""")
+        con.execute("update canonical_events set event_time='2025-01-01 03:00:02' where source_ref='101'")
+    before = {e.event_id: e for e in db.list_canonical_events()}
+    history = tool.import_base64(**_history(kw, _fill()))
+    with pytest.raises(ValueError, match="manuellen Bitget-Korrektur"):
+        normalizer.normalize_batch(history.batch_id)
+    assert {e.event_id: e for e in db.list_canonical_events()} == before
+    assert len(db.list_raw_objects(history.batch_id)) == 1

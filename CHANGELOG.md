@@ -4,6 +4,16 @@
 
 ## 0.2.0rc52 - 2026-12-15 (Releasekandidat)
 
+- Beim Lesen archivierter Prüfberichte vergleicht die Anwendung den Inhalt
+  zweimal über dieselbe geöffnete Datei. So erkennt sie auch abweichende
+  Bytes bei unveränderter Dateigröße und identischen Zeitstempeln. Beim
+  erneuten Ablegen bleibt ein abweichendes Original unangetastet.
+  Für das JSON eines Prüfberichts gilt unter Python 3.11 und 3.12 dieselbe
+  Höchsttiefe von 512 Objekten oder Listen auf einem Pfad inklusive Wurzel.
+- Der Bitget-Spot-Import liest die Angabe `+8 UTC` im Finanzbuch als
+  UTC+08:00. Vorschau und Import melden widersprüchliche Zeiten vor dem
+  Speichern. Bei der erneuten Normalisierung bleiben die Originalzeilen,
+  Ereignis-IDs und manuellen Korrekturen erhalten.
 - Dashboard und Prüfhinweise respektieren bestätigte leere Kontostände.
   Ältere Positionen bleiben als Beleg erhalten. Fehler beim Abruf löschen
   keinen bestätigten Bestand. Auch Coinbase nutzt die gemeinsame Zuordnung.
