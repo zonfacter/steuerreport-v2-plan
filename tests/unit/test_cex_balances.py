@@ -3,12 +3,16 @@ from decimal import Decimal
 import base64
 import json
 
+import pytest
+
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from steuerreport_v2.contracts.portfolio import PortfolioLiveBalanceSnapshot
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.cex_balances import CexBalanceService
+from steuerreport_v2.domain.connections import ConnectionService
+from steuerreport_v2.domain.sources import SourceService
 from steuerreport_v2.domain.portfolio import PortfolioService
 from steuerreport_v2.domain.secrets import upsert_secret
 
@@ -243,3 +247,80 @@ def test_portfolio_refresh_prefers_direct_v2_cex_connector(tmp_path, monkeypatch
     assert result.imported_snapshots == 1
     assert result.connector_results[0].status == "refreshed"
     assert result.snapshots[0].source == "binance_api_v2"
+
+
+def _pionex_case(tmp_path, monkeypatch, reply):
+    store = DuckDbStore(tmp_path / "pionex.duckdb")
+    _credentials(store, "pionex")
+    monkeypatch.setattr(CexBalanceService, "_pionex_get", lambda *args: reply)
+    return store, CexBalanceService(store)
+
+
+@pytest.mark.parametrize("code", ["APIKEY_EXPIRED", "API_KEY_EXPIRED"])
+def test_expired_pionex_access_is_actionable_without_echoing_provider_content(tmp_path, monkeypatch, code):
+    store, service = _pionex_case(tmp_path, monkeypatch, {
+        "result": False, "code": code, "message": "NEVER-EXPOSE-THIS",
+    })
+    for test in (lambda: service.test_connection("pionex"),
+                 lambda: service.fetch("pionex", datetime.now(timezone.utc))):
+        with pytest.raises(RuntimeError, match="^pionex_apikey_expired$") as exc:
+            test()
+        assert ConnectionService._safe_error(exc.value) == "pionex_apikey_expired"
+    item, = PortfolioService(store).refresh_reconciliation_snapshots(["pionex"]).connector_results
+    assert item.status == "connector_error"
+    assert "NEVER-EXPOSE" not in item.message
+    attempt = SourceService(store).latest_connector_attempt("pionex")
+    assert "erneuern" in SourceService._connector_error_next_action(attempt.message)
+    assert PortfolioService(store)._latest_live_connector_anchor("pionex") == (None, None)
+
+
+@pytest.mark.parametrize("bad", [
+    None, "not a row", {}, {"coin": "BTC", "free": "10"},
+    {"coin": " ", "free": "2", "frozen": "0"},
+    {"coin": "EUR", "free": "NaN", "frozen": "0"},
+    {"coin": "EUR", "free": True, "frozen": "0"},
+    {"coin": "EUR", "free": "0", "frozen": "-1"},
+    {"coin": "EUR", "free": "0", "frozen": "Infinity"},
+    {"coin": "EUR", "free": "0", "frozen": "broken"},
+    {"coin": "EUR", "free": "1e-30", "frozen": "0"},
+])
+def test_invalid_pionex_balance_never_becomes_empty_or_partial(tmp_path, monkeypatch, bad):
+    reply = {"result": True, "data": {"balances": [bad]}}
+    store, service = _pionex_case(tmp_path, monkeypatch, reply)
+    with pytest.raises(RuntimeError, match="^pionex_balance_rows_invalid$"):
+        service.test_connection("pionex")
+    reply["data"]["balances"].insert(0, {"coin": "EUR", "free": "1", "frozen": "0"})
+    item, = PortfolioService(store).refresh_reconciliation_snapshots(["pionex"]).connector_results
+    assert (item.status, item.snapshots) == ("connector_error", 0)
+    assert PortfolioService(store)._latest_live_connector_anchor("pionex") == (None, None)
+
+
+@pytest.mark.parametrize("rows", [[], [{"coin": "USDT", "free": "0", "frozen": "0.00000000"}]])
+def test_valid_pionex_empty_and_zero_are_accepted(tmp_path, monkeypatch, rows):
+    store, service = _pionex_case(tmp_path, monkeypatch, {"result": True, "data": {"balances": rows}})
+    service.test_connection("pionex")
+    item, = PortfolioService(store).refresh_reconciliation_snapshots(["pionex"]).connector_results
+    assert item.status == "empty_response"
+
+
+@pytest.mark.parametrize("reply", [
+    {"result": False, "code": "OTHER-NEVER-EXPOSE", "message": "APIKEY_EXPIRED"},
+    {"result": False, "code": ["APIKEY_EXPIRED"]}, {"code": "APIKEY_EXPIRED"},
+    {"result": True, "data": {}}, {"result": True, "data": {"balances": "wrong"}},
+])
+def test_pionex_access_check_validates_payload_and_only_maps_known_codes(tmp_path, monkeypatch, reply):
+    _, service = _pionex_case(tmp_path, monkeypatch, reply)
+    with pytest.raises(RuntimeError) as exc:
+        service.test_connection("pionex")
+    assert str(exc.value) in {"pionex_balance_api_error", "pionex_balance_rows_missing"}
+    assert "NEVER-EXPOSE" not in str(exc.value)
+
+
+@pytest.mark.parametrize("entries", [
+    [{"coin": "EUR", "free": "1", "frozen": "0"},
+     {"coin": "eur", "free": "1", "frozen": "0"}],
+    [{"coin": "XYZ", "free": "99999999999999999999", "frozen": "1"}],
+])
+def test_pionex_duplicate_or_overflow_is_not_an_empty_balance(entries):
+    with pytest.raises(RuntimeError, match="^pionex_balance_rows_invalid$"):
+        CexBalanceService._pionex_balances({"result": True, "data": {"balances": entries}})

@@ -839,3 +839,13 @@ def test_binance_credited_but_restricted_deposit_requires_classification(monkeyp
     assert event.asset == "USDT" and event.fee_quantity is None
     assert record.rows[0]["history_classification_required"] == "1"
     assert record.raw["payload"] == item
+
+
+def test_pionex_expired_history_is_non_resumable_and_redacted(monkeypatch):
+    instance = collector("pionex")
+    mocked(monkeypatch, instance, [
+        {"result": False, "code": "APIKEY_EXPIRED", "message": "NEVER-EXPOSE"},
+    ])
+    with pytest.raises(HistoryFetchError, match="^pionex_apikey_expired$") as exc:
+        instance.fetch_page({}, lambda: None)
+    assert not exc.value.resumable

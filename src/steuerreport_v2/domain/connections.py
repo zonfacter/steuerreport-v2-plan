@@ -501,6 +501,8 @@ class ConnectionService:
             "cex_authentication_failed", "cex_request_timeout", "external_http_unavailable",
             "coinbase_api_secret_invalid_ecdsa_private_key", "coinbase_api_secret_requires_es256_key",
             "cex_connection_response_invalid", "cex_provider_request_failed",
+            "pionex_apikey_expired", "pionex_balance_rows_invalid",
+            "pionex_balance_rows_missing", "pionex_balance_api_error",
         }
         return code if isinstance(code, str) and code in allowed else "connection_provider_request_failed"
 

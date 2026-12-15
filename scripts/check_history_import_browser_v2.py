@@ -580,6 +580,13 @@ class Run:
             expect(area.get_by_role("button", name="Abruf fortsetzen", exact=True)).to_have_count(0)
             assert not fixture.posts()
 
+        def expired_access(page, fixture):
+            fixture.job(status="failed", can_resume=False, error_code="pionex_apikey_expired")
+            area = open_source(page, self.base)
+            expect(area.get_by_role("alert")).to_contain_text("Pionex-Schlüssel ist abgelaufen")
+            expect(area.get_by_role("button", name="Abruf fortsetzen", exact=True)).to_have_count(0)
+            assert not fixture.posts()
+
         def ready_approval(page, fixture):
             """Exakte Mengen, Actor und zwei Freigaben; neuer Hash setzt Freigaben zurueck, Apply sendet nur aktuellen Hash und refresht."""
             job = fixture.job(status="ready")
@@ -882,7 +889,7 @@ class Run:
         return {"loading": loading, "overview-file": overview_and_file, "consent-uuid": consent_uuid, "solana-start": solana_start,
                 "progress-controls": progress_controls, "ready-approval": ready_approval, "prior-jobs": prior_jobs,
                 "binance-spot-csv-match": binance_spot_csv_match,
-                "non-resumable": non_resumable, "legacy-rpc-jobs": legacy_rpc_jobs,
+                "non-resumable": non_resumable, "expired-access": expired_access, "legacy-rpc-jobs": legacy_rpc_jobs,
                 "source-races": source_races, "unsupported-setup": unsupported_setup, "mapped-errors": mapped_errors,
                 "responsive-keyboard": responsive_keyboard}
 

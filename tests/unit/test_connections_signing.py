@@ -136,3 +136,25 @@ def test_auth_error_has_no_sensitive_url_or_retry(tmp_path, monkeypatch):
     assert "SENSITIVE-MOCK" not in str(error.value)
     assert error.value.__cause__ is None
     assert limiter.acquisitions == 1
+
+
+@pytest.mark.parametrize("status", [400, 401, 403])
+@pytest.mark.parametrize("path", ["/api/v1/account/balances", "/api/v1/trade/fills"])
+def test_only_known_pionex_expiry_is_mapped_on_http_errors(tmp_path, monkeypatch, status, path):
+    limiter = _WaitingLimiter([1000])
+    original_client = external_http.managed_client
+    data = {"result": False, "code": "APIKEY_EXPIRED", "message": "NEVER-EXPOSE"}
+    monkeypatch.setattr(external_http, "managed_client", lambda **kwargs: original_client(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(status, json=data)),
+        limiter=limiter, **kwargs,
+    ))
+    service = CexBalanceService(DuckDbStore(tmp_path / "pionex-status.duckdb"))
+    assert service._get_json(service.PIONEX_BASE_URL + path, {}) == {
+        "result": False, "code": "APIKEY_EXPIRED",
+    }
+    assert limiter.acquisitions == 1
+    with pytest.raises(RuntimeError, match="^cex_(authentication_failed|provider_request_failed)$"):
+        service._get_json(service.BINANCE_BASE_URL + "/api/v3/account", {})
+    data["code"] = "UNKNOWN"
+    with pytest.raises(RuntimeError, match="^cex_(authentication_failed|provider_request_failed)$"):
+        service._get_json(service.PIONEX_BASE_URL + path, {})

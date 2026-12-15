@@ -312,6 +312,8 @@ class CexHistoryCollector:
             # Pionex has no limit parameter and silently truncates to the latest 100.
             params.pop("limit")
             body = call(self._pionex_get, path, *credentials[:2], params)
+            if CexBalanceService.pionex_key_expired(body):
+                _fail("pionex_apikey_expired")
             if not isinstance(body, dict) or body.get("result") is not True:
                 _fail("cex_history_provider_error")
             data = body.get("data")
