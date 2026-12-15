@@ -16,6 +16,8 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.derived_prices import DerivedPriceService
 from steuerreport_v2.domain.derivatives import DerivativesManager
 from steuerreport_v2.domain.flows import FlowService
+from steuerreport_v2.domain.helium_claims import legacy_hotspot_candidate
+from steuerreport_v2.domain.jupiter_order_returns import affected_refund_batches, apply_order_returns
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
@@ -31,6 +33,7 @@ class PipelineService:
         normalized_events = 0
         for batch in self.store.list_import_batches():
             normalized_events += len(RawNormalizer(self.store).normalize_batch(batch.batch_id))
+        apply_order_returns(self.store)
         self._suppress_solana_rpc_duplicate_reward_income_events()
         self._carry_forward_solana_rpc_legacy_helium_claim_rewards()
         self._carry_forward_solana_defi_position_principal()
@@ -43,6 +46,9 @@ class PipelineService:
         if batch is None:
             raise ValueError(f"unknown import batch: {batch_id}")
         _, report = RawNormalizer(self.store).normalize_batch_with_report(batch_id)
+        if batch.source in {"helium", "solana_rpc"}:
+            self._refresh_related_solana_batches(batch_id, batch.source)
+        apply_order_returns(self.store)
         self._suppress_solana_rpc_duplicate_reward_income_events()
         self._carry_forward_solana_rpc_legacy_helium_claim_rewards()
         self._carry_forward_solana_defi_position_principal()
@@ -55,6 +61,24 @@ class PipelineService:
             skipped_raw_objects=report.skipped_raw_objects,
             pipeline=pipeline,
         )
+
+    def _refresh_related_solana_batches(self, batch_id: str, source: str) -> None:
+        # Die Normalisierung betrifft immer eine vollständige Quelldatei.
+        # Eine gemischte Datei kann dadurch weitere Jahre, Token oder Aufträge
+        # wieder öffnen. Erst nach dem Einlesen sind alle Gruppen sichtbar.
+        processed: set[str] = set()
+        pending = [batch_id]
+        while pending:
+            current = pending.pop()
+            if current in processed:
+                continue
+            processed.add(current)
+            if current != batch_id:
+                RawNormalizer(self.store).normalize_batch(current)
+            related = set(self._legacy_helium_batches(current))
+            if current != batch_id or source == "solana_rpc":
+                related.update(affected_refund_batches(self.store, current))
+            pending.extend(sorted(related - processed))
 
     def _mark_solana_history_normalized(self, batch_id: str | None = None) -> None:
         with self.store.connect() as con:
@@ -134,17 +158,60 @@ class PipelineService:
             ).fetchall()
         return len(suppressed)
 
-    def _carry_forward_solana_rpc_legacy_helium_claim_rewards(self) -> int:
-        # 2025/HNT is explicitly covered because the source audit matched the
-        # legacy monthly quantity to the Solana claim quantity within 0.23%.
-        # These Solana claim rows are retained as raw/canonical evidence but
-        # neutralized from tax lots; treating them as transfers would create
-        # artificial wallet-provenance blockers for the same reward.
-        # Other years/assets remain opt-in until the same evidence exists.
+    def _legacy_helium_batches(self, batch_id: str) -> list[str]:
+        # Ein Teilimport kann den früheren Jahresvergleich in beide Richtungen
+        # ändern. Die bisher neutralisierten Zeilen müssen wieder aus den
+        # Originalen entstehen. Keine Rückrechnung aus einer Menge von null.
         with self.store.connect() as con:
+            batches = con.execute(
+                """
+                with affected as (
+                    select distinct e.asset, year(e.event_time) as y
+                    from canonical_events e join raw_objects r using (raw_object_id)
+                    where r.batch_id=? and e.asset in ('HNT','MOBILE','IOT')
+                      and e.quantity>0 and e.event_type in ('mining','reward')
+                      and (year(e.event_time)=2024 or (year(e.event_time)=2025 and e.asset='HNT'))
+                )
+                select distinct r.batch_id
+                from canonical_events e join raw_objects r using (raw_object_id)
+                join affected on e.asset=affected.asset and year(e.event_time)=affected.y
+                where e.source='solana_rpc' and r.batch_id<>? and e.confidence=0.85
+                  and e.quote_asset is null and e.quote_quantity is null
+                  and ((affected.y=2024 and e.event_type='transfer' and e.quantity>0)
+                    or (affected.y=2025 and e.event_type='unknown' and e.quantity=0))
+                order by r.batch_id
+                """,
+                [batch_id, batch_id],
+            ).fetchall()
+        return [r[0] for r in batches]
+
+    def _carry_forward_solana_rpc_legacy_helium_claim_rewards(self) -> int:
+        # Nur einschlägige Ausschüttungen zählen für die Altdatenregel.
+        # Die gleiche Auswahl muss auch das UPDATE schützen. Eine Delegation
+        # darf weder die Vergleichssumme beeinflussen noch neutralisiert werden.
+        with self.store.connect() as con:
+            candidates = con.execute(
+                """
+                select e.event_id, e.event_time, e.asset, e.quantity, e.tx_id,
+                       coalesce(nullif(e.account, ''), e.wallet), r.payload_json
+                from canonical_events e
+                join raw_objects r on r.raw_object_id = e.raw_object_id
+                where e.source = 'solana_rpc' and e.event_type = 'reward'
+                  and e.asset in ('HNT', 'IOT', 'MOBILE') and e.quantity > 0
+                  and (year(e.event_time) = 2024 or (year(e.event_time) = 2025 and e.asset = 'HNT'))
+                  and e.quote_asset is null and e.quote_quantity is null
+                """
+            ).fetchall()
+            ids = [
+                event_id for event_id, *values in candidates
+                if legacy_hotspot_candidate(*values)
+            ]
+            if not ids:
+                return 0
             carried = con.execute(
                 """
-                with legacy as (
+                with eligible as (select unnest(?::varchar[]) as event_id),
+                legacy as (
                     select
                         extract(year from event_time)::integer as tax_year,
                         asset,
@@ -163,10 +230,12 @@ class PipelineService:
                         sum(quantity) as solana_quantity
                     from canonical_events
                     where source = 'solana_rpc'
+                      and event_id in (select event_id from eligible)
                       and event_type = 'reward'
                       and asset in ('HNT', 'IOT', 'MOBILE')
                       and quantity > 0
                     group by 1, 2
+                    having count(distinct coalesce(nullif(account, ''), wallet)) = 1
                 ),
                 matched as (
                     select solana.tax_year, solana.asset
@@ -200,11 +269,13 @@ class PipelineService:
                        confidence = 0.85
                   from matched
                  where event.source = 'solana_rpc'
+                   and event.event_id in (select event_id from eligible)
                    and event.event_type = 'reward'
                    and event.asset = matched.asset
                    and extract(year from event.event_time)::integer = matched.tax_year
                 returning event.event_id
-                """
+                """,
+                [ids],
             ).fetchall()
         return len(carried)
 

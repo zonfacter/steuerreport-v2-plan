@@ -22,6 +22,7 @@ import httpx
 from steuerreport_v2.domain.external_http import managed_client
 from steuerreport_v2.domain.binance_journal import journal_candidates
 from steuerreport_v2.domain.solana_mint_evidence import is_direct_token_mint
+from steuerreport_v2.domain.jupiter_order_returns import OrderReturn, order_positions
 from steuerreport_v2.domain.helium_fifo import (
     HeliumFifoPosition,
     helium_fifo_input_binding,
@@ -260,7 +261,7 @@ def raw_backed_fifo_event_ids(store: DuckDbStore) -> set[str]:
 
 
 class WalletFifoPreviewService:
-    METHOD_VERSION = "wallet_asset_preview_v51_bound_inflow_evidence"
+    METHOD_VERSION = "wallet_asset_preview_v52_bound_program_orders"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
         {
             "binance_internal_earn_transfer",
@@ -999,26 +1000,27 @@ class WalletFifoPreviewService:
             for anchor in redenomination_anchors.values()
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
-        helium_escrow_anchors = self._helium_position_escrow_anchors(events, helium_positions)
-        helium_event_ids = {
-            event_id for anchor in helium_escrow_anchors.values()
+        positions = (*helium_positions, *order_positions(self.store, canonical_events))
+        confirmed_escrow_anchors = self._position_escrow_anchors(events, positions)
+        confirmed_escrow_event_ids = {
+            event_id for anchor in confirmed_escrow_anchors.values()
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
-        if helium_event_ids.intersection(mapped_service_swap_event_ids):
-            raise ValueError("helium_fifo_position_conflicting_service_swap")
-        if helium_event_ids.intersection(redenomination_by_event_id):
-            raise ValueError("helium_fifo_position_conflicting_conversion")
+        if confirmed_escrow_event_ids.intersection(mapped_service_swap_event_ids):
+            raise ValueError("fifo_escrow_conflicting_service_swap")
+        if confirmed_escrow_event_ids.intersection(redenomination_by_event_id):
+            raise ValueError("fifo_escrow_conflicting_conversion")
         defi_position_anchors = self._solana_defi_position_principal_anchors(events)
         defi_position_by_event_id = {
             event_id: anchor
             for anchor in defi_position_anchors.values()
-            if not helium_event_ids.intersection((anchor.source_event_id, anchor.target_event_id))
+            if not confirmed_escrow_event_ids.intersection((anchor.source_event_id, anchor.target_event_id))
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
         program_escrow_anchors = self._solana_program_escrow_anchors(events)
         program_escrow_by_event_id = {
             event_id: anchor
-            for anchor in (*program_escrow_anchors.values(), *helium_escrow_anchors.values())
+            for anchor in (*program_escrow_anchors.values(), *confirmed_escrow_anchors.values())
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
         program_escrow_fee_mirror_event_ids = (
@@ -1234,7 +1236,7 @@ class WalletFifoPreviewService:
                     transfers.append(moved)
                     tax_lines.extend(fee_lines)
                     unmatched.extend(missing)
-                    if event.event_id in helium_event_ids:
+                    if event.event_id in confirmed_escrow_event_ids:
                         target = (program_escrow_anchor.target_pool_id, program_escrow_anchor.asset)
                         lots_by_pool_asset[target] = deque(sorted(
                             lots_by_pool_asset[target],
@@ -2599,10 +2601,10 @@ class WalletFifoPreviewService:
             target_event_id=target_event.event_id,
         ), missing
 
-    def _helium_position_escrow_anchors(
+    def _position_escrow_anchors(
         self,
         events: list[CanonicalEvent],
-        positions: tuple[HeliumFifoPosition, ...],
+        positions: tuple[HeliumFifoPosition | OrderReturn, ...],
     ) -> dict[str, _SolanaProgramEscrowAnchor]:
         if not positions:
             return {}

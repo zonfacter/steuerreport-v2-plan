@@ -14,6 +14,7 @@ from steuerreport_v2.domain.account_aliases import (
     canonical_account_label,
 )
 from steuerreport_v2.domain.derivative_cash import derivative_cash, derivative_raw_rows
+from steuerreport_v2.domain.jupiter_order_returns import reserve_accounts
 from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfers
 
 MIN_DECIMAL_DUST = Decimal("0.000000000001")
@@ -28,6 +29,7 @@ class BalanceLedgerBuilder:
     def rebuild(self) -> list[BalanceLedgerEntry]:
         events = self.store.list_canonical_events()
         verified_transfers = verified_cex_transfers(self.store, events)
+        reservations = reserve_accounts(self.store, events)
         derivative_rows = derivative_raw_rows(self.store)
         account_aliases = build_account_alias_map_for_store(self.store)
         bitget_quote_mirrors = {
@@ -86,8 +88,13 @@ class BalanceLedgerBuilder:
             ):
                 movements.append((event.fee_asset, -abs(event.fee_quantity)))
 
-            for asset, delta_quantity in movements:
-                key = (account, asset)
+            effects = [(account, asset, qty) for asset, qty in movements]
+            # Das Programm hält ausschließlich den reservierten Token.
+            # Eine mögliche Netzwerkgebühr verbleibt im ursprünglichen Wallet.
+            if event.event_id in reservations:
+                effects.append((reservations[event.event_id], event.asset, -event.quantity))
+            for balance_account, asset, delta_quantity in effects:
+                key = (balance_account, asset)
                 with localcontext() as context:
                     context.prec = 80
                     balances[key] += delta_quantity
@@ -97,7 +104,7 @@ class BalanceLedgerBuilder:
                         ledger_id=str(uuid4()),
                         event_id=event.event_id,
                         event_time=event.event_time,
-                        account=account,
+                        account=balance_account,
                         asset=asset,
                         delta_quantity=delta_quantity,
                         balance_quantity=balances[key],

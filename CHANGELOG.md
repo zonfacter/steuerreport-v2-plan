@@ -4,6 +4,18 @@
 
 ## 0.2.0rc52 - 2026-12-15 (Releasekandidat)
 
+- Der Helium-Import trennt belegte Delegationen von Hotspot-Auszahlungen.
+  Er prüft ältere Zuordnungen bei ergänzenden Importen erneut und meldet
+  parallel erfasste Mining- und Wallet-Erträge je Jahr und Token.
+- Vollständig stornierte Jupiter-Limitaufträge werden anhand der
+  Programmanweisungen, Wallets und Reserven abgeglichen. In der globalen
+  FIFO-Rechnung und der Wallet-Vorschau v52 behalten die zurückgegebenen
+  Token ihre bisherigen Lose. Die interne Reserve erscheint im
+  Bestandsverlauf und im Geldfluss.
+- Vorhandene Rechnungen bleiben beim Update erhalten. Die Prüfliste
+  meldet betroffene Altbuchungen ohne Exportsperre. Hinweise zum
+  [Vorgehen und zu den Grenzen](docs/HELIUM_UND_JUPITER.md).
+
 - Der Methodenbericht gleicht Herkunftsnachweise mit den einzelnen offenen
   Wallet-Zugängen ab. Bereits geklärte Käufe und Anfangsbestände können
   andere Lücken nicht mehr verdecken. Die Prüfung umfasst auch Transfers

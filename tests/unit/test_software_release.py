@@ -71,6 +71,7 @@ def test_release_excludes_case_work_runtime_and_originals():
         "frontend/public/import-vorlagen/bitget.csv",
         "frontend/public/import-vorlagen/mexc.csv",
         "docs/RELEASE_0.2.0rc52.md", "docs/PRODUKTABNAHME.md", "docs/BITGET_SPOT_ARCHIV.md",
+        "docs/HELIUM_UND_JUPITER.md",
         "docs/portfolio-current-price-selection.md", "docs/market-prices-native-docker.md",
         "docs/MARKTPREISE_TAGESABRUF.md",
         "docs/audit/LEGACY_NACHWEISE_2026-12-14.md",
@@ -98,7 +99,8 @@ def test_release_contains_local_links_from_entry_points():
     builder = _builder()
     for guide in ("README.md", "docs/PRODUKTABNAHME.md", "docs/RELEASE_0.2.0rc52.md",
                   "docs/audit/LEGACY_NACHWEISE_2026-12-14.md", "docs/MARKTPREISE_TAGESABRUF.md",
-                  "docs/market-prices-native-docker.md", "docs/INBETRIEBNAHME.md", "docs/BITGET_SPOT_ARCHIV.md"):
+                  "docs/market-prices-native-docker.md", "docs/INBETRIEBNAHME.md", "docs/BITGET_SPOT_ARCHIV.md",
+                  "docs/HELIUM_UND_JUPITER.md"):
         path = builder.ROOT / guide
         for href in re.findall(r"\]\(([^ )]+)", path.read_text(encoding="utf-8")):
             name = href.split("#", 1)[0]
