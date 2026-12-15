@@ -4,6 +4,11 @@
 
 ## 0.2.0rc52 - 2026-12-15 (Releasekandidat)
 
+- Die beiden Backend-Testgruppen melden einen unerwartet beendeten
+  Testprozess auch dann als Fehler, wenn alle einzelnen Tests schon
+  bestanden sind. Sie starten abgestürzte Prozesse nicht automatisch neu.
+  Jede Gruppe hat für den Testschritt 45 Minuten Zeit. Die unabhängigen
+  Referenz- und Browserprüfungen bleiben unverändert.
 - Beim Lesen archivierter Prüfberichte vergleicht die Anwendung den Inhalt
   zweimal über dieselbe geöffnete Datei. So erkennt sie auch abweichende
   Bytes bei unveränderter Dateigröße und identischen Zeitstempeln. Beim
