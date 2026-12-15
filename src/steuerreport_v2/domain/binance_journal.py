@@ -21,32 +21,60 @@ def _quantity(value: str) -> Decimal | None:
     return amount if amount.is_finite() else None
 
 
+_SUCCESS = {"completed", "successful", "success", "confirmed"}
+
+
 def _same_journal_entry(
     source: CanonicalEvent,
     target: CanonicalEvent,
     evidence: dict[str, WalletFifoOriginRawEvidence],
+    *,
+    manual: bool,
+    legacy: bool,
 ) -> bool:
-    # Die zwei Dateien dokumentieren denselben Geldeingang aus verschiedenen
+    # Zwei Belege dokumentieren denselben Geldeingang aus verschiedenen
     # Perspektiven. Ein gemeinsames Symbol und eine nahe Uhrzeit reichen nicht.
     original = evidence.get(source.raw_object_id or "")
     ledger = evidence.get(target.raw_object_id or "")
     if (
         original is None
-        or ledger is None
         or original.source != "binance"
-        or ledger.source != "binance"
-        or original.batch_id == ledger.batch_id
         or not source.tx_id
         or (target.tx_id and source.tx_id != target.tx_id)
     ):
         return False
-    first, second = original.payload, ledger.payload
+    first = original.payload
+    if ledger is None:
+        # Das alte HNT-Format führte den Spot-Eingang nur als Buchung.
+        # Sender, Tracker und Einzahlung müssen diesen Ursprung stützen.
+        return bool(
+            legacy
+            and not target.raw_object_id
+            and not target.source_ref
+            and not source.quote_asset
+            and source.asset.upper() == "HNT"
+            and _text(first, "TXID") == source.tx_id
+            and _text(first, "Address")
+            and _text(first, "Network").upper() == "HNT"
+            and ("Status" not in first or _text(first, "Status").lower() in _SUCCESS)
+            and ("Coin" not in first or _text(first, "Coin").upper() == "HNT")
+            and ("Amount" not in first or _quantity(_text(first, "Amount")) == source.quantity)
+        )
+    second = ledger.payload
+    same_batch = original.batch_id == ledger.batch_id
+    combined = same_batch and manual and _text(second, "Operation").lower() == "deposit"
+    user = _text(second, "User_ID") or _text(second, "User ID")
+    owner = _text(first, "User_ID") or _text(first, "User ID")
     if (
-        _text(second, "Account").lower() != "spot"
-        or not (_text(second, "User_ID") or _text(second, "User ID"))
+        ledger.source != "binance"
+        or ledger.raw_object_id == original.raw_object_id
+        or (same_batch and not combined)
+        or (not user and not combined)
+        or (owner and owner != user)
+        or _text(second, "Account").lower() != "spot"
         or _text(second, "Coin").upper() != target.asset.upper()
         or _quantity(_text(second, "Change")) != target.quantity
-        or _text(first, "Status").lower() not in {"completed", "successful", "success", "confirmed"}
+        or _text(first, "Status").lower() not in _SUCCESS
     ):
         return False
     operation = _text(second, "Operation").lower()
@@ -75,6 +103,9 @@ def _same_journal_entry(
 def journal_candidates(
     events: list[CanonicalEvent],
     evidence: dict[str, WalletFifoOriginRawEvidence],
+    *,
+    manual_deposits: frozenset[str] = frozenset(),
+    legacy_hnt: frozenset[str] = frozenset(),
 ) -> dict[str, CanonicalEvent]:
     """Nur eindeutige mögliche Spiegelungen innerhalb der Binance-Vorschau.
 
@@ -120,10 +151,16 @@ def journal_candidates(
                     or not origin.quote_quantity
                     or target.tx_id != origin.tx_id
                     or origin.source_ref != target.source_ref
+                    or (
+                        (origin.raw_object_id or target.raw_object_id)
+                        and not (origin.tx_id or origin.source_ref)
+                    )
                 ):
                     continue
             elif elapsed > timedelta(minutes=1) or not _same_journal_entry(
-                origin, target, evidence
+                origin, target, evidence,
+                manual=origin.event_id in manual_deposits and not users,
+                legacy=origin.event_id in legacy_hnt and not users,
             ):
                 continue
             candidates.append((target.event_id, origin))

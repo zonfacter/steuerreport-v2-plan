@@ -68,6 +68,14 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
    höchstens einen Tag lang als möglicher Ursprung sichtbar. Diese Fenster
    dienen der Suche und begründen keine steuerliche Entscheidung.
 
+   Für zwei ältere Formate gibt es gesonderte Prüfungen. Bei einer
+   gemeinsamen Einzahlungs- und Spot-Datei ist zusätzlich ein manueller
+   Nachweis mit derselben Transaktionskennung erforderlich. Beim alten
+   HNT-Import ohne eigene Spot-Belegzeile müssen der Abgang der eigenen
+   Wallet, der Tracker-Eintrag und der Binance-Beleg zusammenpassen.
+   Eine fehlende referenzierte Belegzeile oder widersprechende Angaben
+   lassen sich so nicht ersetzen. Auch diese Hinweise bleiben Vorschläge.
+
    Für eine direkte [Token-Ausgabe auf Solana](https://solana.com/developers/docs/tokens/basics/mint-tokens)
    zeigt der Methodenbericht bei passendem Original den Hinweis „MintTo“.
    Die gruppierte Belegprüfung unter

@@ -233,3 +233,63 @@ def test_fiat_purchase_requires_the_complete_transaction_id_in_the_journal():
     assert journal_candidates(events, evidence) == {"spot": events[0]}
     evidence["ledger"].payload["Remark"] = "Order: deposit-id-2"
     assert not journal_candidates(events, evidence)
+
+
+def test_deposit_receipt_and_journal_must_not_identify_different_users():
+    events, evidence = _journal()
+    evidence["receipt"].payload["User ID"] = "second"
+    assert not journal_candidates(events, evidence)
+
+
+def test_manual_evidence_only_explains_a_combined_deposit_file():
+    events, evidence = _journal()
+    evidence["ledger"].payload.pop("User_ID")
+    manual = frozenset({"dep"})
+    assert not journal_candidates(events, evidence, manual_deposits=manual)
+    evidence["ledger"] = evidence["ledger"].model_copy(update={"batch_id": "deposit"})
+    assert not journal_candidates(events, evidence)
+    assert journal_candidates(events, evidence, manual_deposits=manual) == {"spot": events[0]}
+    evidence["receipt"].payload["Status"] = "Failed"
+    assert not journal_candidates(events, evidence, manual_deposits=manual)
+
+
+@pytest.mark.parametrize("fault", [
+    "none", "wrong_id", "unrelated_target", "other_network",
+    "failed", "asset", "other_spot", "new_record", "different_amount", "missing_raw",
+])
+def test_legacy_hnt_requires_a_separate_payer_and_tracker_pair(fault):
+    events, evidence = _journal()
+    events[1] = events[1].model_copy(update={"raw_object_id": None})
+    raw = {"Network": "HNT", "Address": "legacy", "TXID": "deposit-id"}
+    evidence["receipt"].payload = raw
+    assert not journal_candidates(events, evidence)
+    if fault == "wrong_id":
+        raw["TXID"] = "someone-else"
+    elif fault == "unrelated_target":
+        events[1] = events[1].model_copy(update={"tx_id": "other"})
+    elif fault == "other_network":
+        raw["Network"] = "SOL"
+    elif fault == "failed":
+        raw["Status"] = "Failed"
+    elif fault == "asset":
+        events = [row.model_copy(update={"asset": "SOL"}) for row in events]
+    elif fault == "other_spot":
+        events.append(events[1].model_copy(update={"event_id": "again"}))
+    elif fault == "new_record":
+        events[1] = events[1].model_copy(update={"raw_object_id": "missing"})
+    elif fault == "different_amount":
+        raw["Amount"] = "5"
+    elif fault == "missing_raw":
+        del evidence["receipt"]
+    expected = {"spot": events[0]} if fault == "none" else {}
+    assert journal_candidates(events, evidence, legacy_hnt=frozenset({"dep"})) == expected
+
+
+def test_two_funding_references_must_not_collide_with_anonymous_entries():
+    events, evidence = _journal()
+    events[0] = events[0].model_copy(update={
+        "account": "Funding", "event_type": "trade", "quote_asset": "EUR",
+        "quote_quantity": Decimal("15"), "tx_id": None,
+    })
+    assert not journal_candidates(events, evidence)
+    assert not journal_candidates(events, {})

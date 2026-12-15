@@ -1079,12 +1079,31 @@ class WalletFifoPreviewService:
             and event.event_id not in mapped_service_swap_event_ids
             and (event.account or "").lower() in {"binance", "spot", "funding"}
         ]
+        # Ältere HNT-Importe enthalten teilweise keine eigene Spot-Zeile.
+        # Den Vorschlag nur bei gleicher Senderbuchung, Tracker-Spiegelung
+        # und zugehöriger Binance-Einzahlung zulassen.
+        legacy_keys = Counter(
+            (self._transaction_group_key(outflow), -outflow.quantity, outflow.event_time.date())
+            for mirror in unpaired_events
+            if (mirror.account or "").lower() == "binance"
+            and (outflow := legacy_evidence_mirrors.get(mirror.event_id)) is not None
+            and outflow.quantity < 0 and self._transaction_group_key(outflow)
+            and mirror.quantity == -outflow.quantity
+        )
         journal_sources = journal_candidates(
             journal_events,
             self._raw_evidence_map([
                 event.raw_object_id for event in journal_events
                 if event.event_type == "transfer" and event.raw_object_id
             ]),
+            manual_deposits=frozenset(manual_cex_deposit_anchors),
+            legacy_hnt=frozenset(
+                event.event_id for event in journal_events
+                if event.asset.upper() == "HNT" and event.tx_id
+                and legacy_keys[
+                    (self._transaction_group_key(event), event.quantity, event.event_time.date())
+                ] == 1
+            ),
         )
         for operation in replay_operations:
             if isinstance(operation, _WalletServiceSwapOperation):
