@@ -62,7 +62,10 @@ def fail(code):
     raise AiChangeError(code)
 
 
-def _fingerprint(con, *, excluded_admin_prefixes=(), excluded_tables=(), excluded_config_inputs=()):
+def _fingerprint(
+    con, *, excluded_admin_prefixes=(), excluded_admin_keys=(),
+    excluded_tables=(), excluded_config_inputs=(),
+):
     checksum = hashlib.sha256(__version__.encode())
     tables = [row[0] for row in con.execute("select table_name from information_schema.tables where table_schema='main' and table_type='BASE TABLE' order by table_name").fetchall()]
     for table in tables:
@@ -70,9 +73,14 @@ def _fingerprint(con, *, excluded_admin_prefixes=(), excluded_tables=(), exclude
             continue
         safe = '"' + table.replace('"', '""') + '"'
         checksum.update(table.encode())
-        if table == "admin_settings" and excluded_admin_prefixes:
-            predicate = " and ".join("not starts_with(key, ?)" for _ in excluded_admin_prefixes)
-            cursor = con.execute(f"select * from {safe} where {predicate} order by all", list(excluded_admin_prefixes))
+        if table == "admin_settings" and (excluded_admin_prefixes or excluded_admin_keys):
+            clauses = ["not starts_with(key, ?)" for _ in excluded_admin_prefixes]
+            clauses.extend("key <> ?" for _ in excluded_admin_keys)
+            predicate = " and ".join(clauses)
+            cursor = con.execute(
+                f"select * from {safe} where {predicate} order by all",
+                [*excluded_admin_prefixes, *excluded_admin_keys],
+            )
         else:
             cursor = con.execute(f"select * from {safe} order by all")
         while rows := cursor.fetchmany(1000):

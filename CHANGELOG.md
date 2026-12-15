@@ -10,6 +10,11 @@
 - Der Jahresstatus ermittelt das Portfolio und die offenen Prüfungen pro
   Anfrage jeweils einmal. Vor einer möglichen Freigabe prüft die Anwendung
   die Bindung an den Datenstand erneut.
+- Die Suche nach Software-Updates lässt die Bindung der Jahresberichte
+  an den Steuerlauf unverändert. Ausgenommen sind die Einstellungen der
+  Updateprüfung und ihr Zwischenspeicher. Geänderter Programmcode,
+  Kurse oder steuerliche Einstellungen machen den alten Stand weiterhin
+  ungültig.
 - Während laufender Abfragen liest die Dienstprüfung die bestätigte
   Schemaversion über einen eigenen schreibgeschützten Cursor. Exklusive
   Vorgänge und die Initialisierung behalten ihre Sperren.

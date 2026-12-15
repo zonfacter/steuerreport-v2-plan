@@ -8,7 +8,11 @@ import httpx
 
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.api.updates import build_updates_router
+from steuerreport_v2.contracts.admin import AdminSettingWrite
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.ai_changes import _fingerprint
+from steuerreport_v2.domain.filing_binding import current_filing_binding
+from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
 from steuerreport_v2.domain.updates import UpdateService
 from steuerreport_v2.domain.wallet_fifo_runs import WalletFifoParallelRunService
 
@@ -114,3 +118,52 @@ def test_app_wires_local_only_status_with_same_backend_version_as_health(tmp_pat
         assert updates.status_code == 200
         assert updates.json()["data"]["installed_version"] == health["app_version"]
         assert updates.json()["data"]["status"] == "not_checked"
+
+
+def test_update_metadata_preserves_current_filing_snapshot(tmp_path):
+    store, client, calls, provider = setup_client(tmp_path)
+    service = TaxMethodologyService(store)
+    with client, provider:
+        before = current_filing_binding(store)
+        path = service.write_bmf_filing_readiness_snapshot(
+            expected_binding=before, scope="years_2021_2026"
+        )
+        original = path.read_bytes()
+        assert service.bmf_filing_readiness_snapshot().binding_status == "current"
+        with store.connect() as con:
+            strict = _fingerprint(con)
+        saved = client.put(
+            "/api/v1/updates/settings", json={"channel": "stable_rc", "automatic": True}
+        )
+        assert saved.status_code == 200 and not calls
+        configured = current_filing_binding(store)
+        checked = client.post("/api/v1/updates/check", json={"mode": "automatic"})
+        assert checked.status_code == 200 and len(calls) == 1
+        assert checked.json()["data"]["status"] == "update_available"
+        assert current_filing_binding(store) == configured == before
+        assert service.bmf_filing_readiness_snapshot().binding_status == "current"
+        assert path.read_bytes() == original
+        with store.connect() as con:
+            assert _fingerprint(con) != strict
+        store.upsert_admin_setting(
+            AdminSettingWrite(key="updates.cache.v1.other", value_json="{}")
+        )
+        assert service.bmf_filing_readiness_snapshot().binding_status == "stale"
+
+
+def test_failed_manual_update_check_preserves_filing_binding(tmp_path):
+    store = DuckDbStore(tmp_path / "synthetic.duckdb")
+    before = current_filing_binding(store)
+
+    def offline(request):
+        raise httpx.ConnectError("offline", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(offline)) as provider:
+        service = UpdateService(
+            store, client=provider, clock=lambda: NOW, state_dir=tmp_path / "state"
+        )
+        assert service.check("manual").status == "unavailable"
+    assert any(item.key == "updates.cache.v1" for item in store.list_admin_settings())
+    assert current_filing_binding(store) == before
+    store.upsert_admin_setting(AdminSettingWrite(key="tax.fee_accounting_binding", value_json="{}"))
+    assert current_filing_binding(store) != before

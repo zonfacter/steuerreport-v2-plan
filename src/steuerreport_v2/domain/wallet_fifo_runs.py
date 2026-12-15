@@ -45,6 +45,7 @@ from steuerreport_v2.domain.bitget_strategy_reconstruction import (
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
 from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService, WalletFifoReplayState
 from steuerreport_v2.domain.tax_time import reporting_tax_year
+from steuerreport_v2.domain.update_keys import UPDATE_METADATA_KEYS
 
 
 class WalletFifoParallelRunService:
@@ -735,10 +736,10 @@ class WalletFifoParallelRunService:
                     """
                     select key, value_json
                     from admin_settings
-                    where key not in ('tax.fee_accounting_binding', 'updates.settings.v1', 'updates.cache.v1', ?)
+                    where key not in ('tax.fee_accounting_binding', ?, ?, ?)
                     order by key
                     """,
-                    [HELIUM_FIFO_RUN_BINDING_KEY],
+                    [*UPDATE_METADATA_KEYS, HELIUM_FIFO_RUN_BINDING_KEY],
                 ),
             }
         from steuerreport_v2.domain.token_conversion import config_binding

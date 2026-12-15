@@ -11,6 +11,7 @@ from typing import BinaryIO, Literal
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.helium_fifo import HELIUM_FIFO_CONFIG_INPUTS, HELIUM_FIFO_RUN_BINDING_KEY
+from steuerreport_v2.domain.update_keys import UPDATE_METADATA_KEYS
 
 
 BINDING_VERSION = "filing_state_binding_v1"
@@ -99,6 +100,8 @@ def current_filing_binding(store: DuckDbStore) -> tuple[str, str | None]:
             con,
             excluded_tables=ARCHIVE_TABLES,
             excluded_admin_prefixes=(EXPORT_BINDING_PREFIX, "history.job."),
+            # Die Release-Suche ändert weder den installierten Code noch den Steuerlauf.
+            excluded_admin_keys=UPDATE_METADATA_KEYS,
             excluded_config_inputs=HELIUM_FIFO_CONFIG_INPUTS,
         )
         row = con.execute("select run_id from tax_run_summaries order by created_at desc limit 1").fetchone()
