@@ -52,6 +52,7 @@ DOCUMENTS = {
     "docs/RELEASE_0.2.0rc46.md",
     "docs/RELEASE_0.2.0rc52.md",
     "docs/PRODUKTABNAHME.md",
+    "docs/HELIUM_UND_JUPITER.md",
     "docs/BITGET_SPOT_ARCHIV.md",
     "docs/portfolio-current-price-selection.md",
     "docs/market-prices-native-docker.md",
