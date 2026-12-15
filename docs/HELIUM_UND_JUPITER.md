@@ -7,7 +7,7 @@ Dieses Kapitel beschreibt, was der Import automatisch zuordnet und wie sich ein 
 Die Installation allein ändert keine bestehenden Jahresrechnungen. **Prüfen** weist auf erhaltene Delegationen und vollständig stornierte Aufträge hin, die im Altstand noch anders zugeordnet sind. Eine vollständige Neuberechnung im Dashboard verarbeitet alle gespeicherten Originale erneut. Die Hinweise sperren den Export nicht.
 
 1. Vor dem Wechsel eine Sicherung mit Datenvolume, privater Konfiguration und Schlüssel erstellen und auf einer isolierten Maschine prüfen.
-2. Im Dashboard **Technische Prüfdetails und zentrale Neuberechnung** öffnen und **Bestehende Daten neu berechnen** wählen. Der Dialog nennt die betroffenen Auswertungen. Beim Import prüft die Anwendung zusammenhängende Quellen ebenfalls erneut.
+2. Im Dashboard **Technische Prüfdetails und zentrale Neuberechnung** öffnen und **Bestehende Daten neu berechnen** wählen. Der Dialog nennt die betroffenen Auswertungen. Auch ein Teilimport prüft alle miteinander verbundenen Quelldateien erneut. Enthält eine davon weitere Token oder Jahre, bezieht der Import auch deren Vergleichsgruppen ein. Jede betroffene Datei wird dabei nur einmal normalisiert.
 3. Im betroffenen Jahr die Erträge, Anschaffungskosten, Veräußerungserlöse und offenen FIFO-Mengen prüfen. Auch die Folgejahre vergleichen. Ein anderer Losverbrauch kann spätere Haltedauern und die Aufteilung in steuerpflichtige und steuerfreie Vorgänge ändern.
 4. Eine neue Berechnung ist keine Bestätigung der steuerlichen Einordnung. Alte Abgabestände verbleiben im Archiv. Nach fachlicher Prüfung die gewünschten Jahresstände und Exporte neu erzeugen.
 
@@ -24,6 +24,8 @@ Quellen sind die [Helium-Programme](https://docs.helium.com/network-data/solana-
 ## Jupiter
 
 Die Originalbuchung der Sperre und die Rückgabe bleiben sichtbar. Ein vollständig zurückgezahlter SPL-Limitauftrag erzeugt kein neues Anschaffungslos. Die reservierten Teilmengen stehen während der Sperre nicht für Zwischenverkäufe zur Verfügung. Beim Storno kehren sie mit ihrem ursprünglichen Datum und ihrer Kostenbasis in die FIFO-Reihenfolge zurück. Das interne Reservekonto macht den Verlauf im Bestands- und Geldflussbericht nachvollziehbar. Netzwerkgebühren bleiben beim ursprünglichen Vorgang.
+
+Im globalen FIFO gehören auch auf anderen Konten erworbene und anschließend übertragene Lose zum gemeinsamen Bestand des jeweiligen Tokens. Bei der walletbezogenen Berechnung folgt die Reservierung dem Bestand der beteiligten Wallet. Ein interner Transfer ändert das Anschaffungsdatum nicht.
 
 Der Nachweis setzt folgende Übereinstimmungen voraus.
 

@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+from steuerreport_v2.contracts.events import CanonicalEventCreate
 from steuerreport_v2.contracts.prices import PricePointCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.jupiter_order_returns import pending_order_returns, verified_order_returns
@@ -339,3 +340,37 @@ def test_updating_the_software_only_explains_pending_returns(tmp_path):
     PipelineService(store).rebuild_all()
     with store.connect() as con:
         assert pending_order_returns(con) == []
+
+
+def test_global_reserve_keeps_cost_after_a_transfer_into_the_order_wallet(tmp_path):
+    store = DuckDbStore(tmp_path / "transferred.duckdb")
+    _load(store, "pair", [_make("initialize_order"), _make("cancel_order")])
+    service = PipelineService(store)
+    service.rebuild_all()
+
+    def event(day, hour, qty, account, euros=None):
+        return CanonicalEventCreate(
+            source="fixture", source_ref=f"{day}-{hour}-{qty}", account=account, asset="IOT",
+            event_type="trade" if euros else "transfer", quantity=Decimal(qty),
+            quote_asset="EUR" if euros else None, quote_quantity=Decimal(euros) if euros else None,
+            event_time=datetime.fromisoformat(f"2024-02-{day:02d}T{hour:02d}:00:00+00:00"),
+        )
+
+    store.add_canonical_events([
+        event(1, 8, 2, "exchange", 20),
+        event(1, 9, -2, "exchange"),
+        event(1, 10, 2, WALLET),
+        event(3, 10, 1, WALLET, 100),
+        event(4, 10, -1, WALLET, 80),
+        event(6, 10, -1, WALLET, 60),
+    ])
+    for _ in range(2):
+        service.rebuild_ledgers()
+        with store.connect() as con:
+            assert con.execute("select count(*) from tax_unmatched_disposals").fetchone()[0] == 0
+            assert con.execute(
+                "select quantity,acquisition_cost_eur from tax_lines order by disposed_at"
+            ).fetchall() == [(1, 100), (1, 10)]
+            assert con.execute(
+                "select sum(quantity_remaining),sum(cost_basis_eur_total) from tax_lots"
+            ).fetchone() == (1, 120)

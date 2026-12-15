@@ -46,13 +46,8 @@ class PipelineService:
         if batch is None:
             raise ValueError(f"unknown import batch: {batch_id}")
         _, report = RawNormalizer(self.store).normalize_batch_with_report(batch_id)
-        refresh = set()
         if batch.source in {"helium", "solana_rpc"}:
-            refresh.update(self._legacy_helium_batches(batch_id))
-        if batch.source == "solana_rpc":
-            refresh.update(affected_refund_batches(self.store, batch_id))
-        for prior_id in sorted(refresh):
-            RawNormalizer(self.store).normalize_batch(prior_id)
+            self._refresh_related_solana_batches(batch_id, batch.source)
         apply_order_returns(self.store)
         self._suppress_solana_rpc_duplicate_reward_income_events()
         self._carry_forward_solana_rpc_legacy_helium_claim_rewards()
@@ -66,6 +61,24 @@ class PipelineService:
             skipped_raw_objects=report.skipped_raw_objects,
             pipeline=pipeline,
         )
+
+    def _refresh_related_solana_batches(self, batch_id: str, source: str) -> None:
+        # Die Normalisierung betrifft immer eine vollständige Quelldatei.
+        # Eine gemischte Datei kann dadurch weitere Jahre, Token oder Aufträge
+        # wieder öffnen. Erst nach dem Einlesen sind alle Gruppen sichtbar.
+        processed: set[str] = set()
+        pending = [batch_id]
+        while pending:
+            current = pending.pop()
+            if current in processed:
+                continue
+            processed.add(current)
+            if current != batch_id:
+                RawNormalizer(self.store).normalize_batch(current)
+            related = set(self._legacy_helium_batches(current))
+            if current != batch_id or source == "solana_rpc":
+                related.update(affected_refund_batches(self.store, current))
+            pending.extend(sorted(related - processed))
 
     def _mark_solana_history_normalized(self, batch_id: str | None = None) -> None:
         with self.store.connect() as con:

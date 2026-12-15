@@ -281,14 +281,18 @@ class TaxService:
             event = operation
             deposit = escrow_deposits.pop(event.event_id, None)
             if deposit is not None:
-                wallet = deposit.wallet or event.account or event.wallet
-                funding_events = {
-                    candidate.event_id for candidate in events
-                    if wallet and wallet in (candidate.account, candidate.wallet)
-                }
-                funding_lot_ids = {
-                    lot.lot_id for lot in all_lots if lot.source_event_id in funding_events
-                }
+                # Globale Lose behalten bei internen Transfers ihren Kaufbeleg.
+                # Nur die Helium-Zuordnung grenzt die Finanzierungsquelle ein.
+                funding_lot_ids: set[str] | None = None
+                if isinstance(deposit, HeliumFifoPosition):
+                    wallet = deposit.wallet or event.account or event.wallet
+                    funding_events = {
+                        candidate.event_id for candidate in events
+                        if wallet and wallet in (candidate.account, candidate.wallet)
+                    }
+                    funding_lot_ids = {
+                        lot.lot_id for lot in all_lots if lot.source_event_id in funding_events
+                    }
                 reserved, missing = self._reserve_escrow_lots(
                     event, deposit.quantity, lots_by_asset[deposit.asset], all_lots, funding_lot_ids,
                 )
@@ -1134,14 +1138,14 @@ class TaxService:
         quantity: Decimal,
         available: deque[TaxLot],
         all_lots: list[TaxLot],
-        funding_lot_ids: set[str],
+        funding_lot_ids: set[str] | None,
     ) -> tuple[list[TaxLot], TaxUnmatchedDisposal | None]:
         reserved: list[TaxLot] = []
         passed_lots: list[TaxLot] = []
         remaining = quantity
         while available and remaining > 0:
             lot = available.popleft()
-            if (lot.origin_lot_id or lot.lot_id) not in funding_lot_ids:
+            if funding_lot_ids is not None and (lot.origin_lot_id or lot.lot_id) not in funding_lot_ids:
                 passed_lots.append(lot)
                 continue
             if lot.quantity_remaining <= remaining:

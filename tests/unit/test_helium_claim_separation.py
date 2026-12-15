@@ -373,3 +373,27 @@ def test_old_delegation_has_advice_until_user_recalculates(tmp_path, asset, supp
     PipelineService(store).rebuild_all()
     with store.connect() as con:
         assert pending_delegations(con) == []
+
+
+def test_partial_reimport_rechecks_secondary_year_and_asset_of_mixed_source(tmp_path):
+    store = DuckDbStore(tmp_path / "mixed.duckdb")
+    imp = CsvRawImporter(store)
+    for asset, year in (("IOT", 2024), ("HNT", 2025)):
+        imp.import_rows(source="helium", filename=asset + ".csv", file_hash=asset, rows=[{
+            "type": "mining", "asset": asset, "time": f"{year}-03-10T00:00:00Z", "amount": "100",
+        }])
+    first = _reward("HNT", "distribution", 40)
+    second = {**_reward("HNT", "distribution", 60), "tx_id": "other-hnt"}
+    imp.import_rows(source="solana_rpc", filename="mix.csv", file_hash="mix", rows=[
+        _reward("IOT", "distribution", 100), first,
+    ])
+    imp.import_rows(source="solana_rpc", filename="remaining.csv", file_hash="remaining", rows=[second])
+    pipeline = PipelineService(store)
+    pipeline.rebuild_all()
+    _partial(store, "solana_rpc", "extra-iot", {
+        **_reward("IOT", "distribution", 3), "tx_id": "other-iot",
+    })
+    actual = _summary(store)
+    pipeline.rebuild_all()
+    assert [row[2] for row in _summary(store)[0] if row[0] in (first["tx_id"], second["tx_id"])] == [0, 0]
+    assert actual == _summary(store)
