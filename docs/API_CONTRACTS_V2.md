@@ -825,7 +825,10 @@ Zeitwerten bleiben massgeblich. Ein
 Widerspruch zwischen einem expliziten Zeitwert und dem UTC-Offset im Spaltenkopf
 blockiert die Vorschau. Bei Zeitwerten ohne Offset blockiert auch ein Widerspruch
 zwischen Spaltenkopf und ausgewaehlter Exportzeitzone; bei IANA-Zonen wird der
-Offset zum jeweiligen Ereigniszeitpunkt beruecksichtigt. Mehrdeutige
+Offset zum jeweiligen Ereigniszeitpunkt beruecksichtigt. Im Spot-Supportexport
+bedeuten `Creation timestamp (+8 UTC)` im Finanzbuch und
+`Timestamp UTC+8 (Created)` in den Ausfuehrungen beide UTC+08:00.
+Der Abgleich verwendet jeweils die gepruefte Erstellungszeit. Mehrdeutige
 oder nicht existierende lokale Zeiten einer IANA-Zone sowie fehlende oder
 ungueltige Zeilenzeitstempel blockieren bereits die Preview vor der Anlage
 eines Batches. Nichtkanonische Schreibweisen der Quelle werden vor Preview und

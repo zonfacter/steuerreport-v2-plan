@@ -23,7 +23,6 @@ from steuerreport_v2.importers.bitget_support import (
     spot_execution,
     spot_posting,
     support_identity,
-    support_time,
 )
 from steuerreport_v2.importers.bitget_trade_evidence import normalized_bitget_row
 
@@ -137,7 +136,7 @@ def _book(con: DuckDBPyConnection, book: bytes, book_hash: str) -> tuple[str, st
         posting = spot_posting(row)
         if not posting.trading:
             continue  # Einzahlungen, Auszahlungen und ihre Korrekturen bleiben unverändert.
-        stamp = support_time(row["creation timestamp (+8 utc)"].strip()).replace(tzinfo=None)
+        stamp = posting.created_at.replace(tzinfo=None)
         current = record(con, "event", event_id)
         original = current
         evidence = None
@@ -219,7 +218,7 @@ def plan_spot_archive(con: DuckDBPyConnection, book: bytes, executions: bytes) -
         _require(support_identity(row)[0] == uid and doc.reference not in references, "foreign_or_duplicate_fill")
         _require(doc.trade_legs()[2] == "USDT", "requires_usdt_quote")
         references.add(doc.reference)
-        stamp = support_time(row["timestamp utc+8 (created)"].strip()).replace(tzinfo=None)
+        stamp = doc.created_at.replace(tzinfo=None)
         by_stamp[stamp].append((number, doc))
     _require(set(by_stamp) == set(groups), "different_account_times")
     conflicts = con.execute(

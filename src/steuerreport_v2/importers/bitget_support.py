@@ -14,6 +14,8 @@ from pathlib import Path
 from steuerreport_v2.importers.bitget_csv import validate_booking_columns
 
 
+SUPPORT_TIMEZONE = timezone(timedelta(hours=8))
+
 # Schlüssel, Bestands- bzw. Cashflowbuch, Ausführungsbeleg.
 BITGET_SUPPORT_FILES = {
     "Deposit-Withdrawal History.csv": ("transfer_evidence", False, False),
@@ -99,6 +101,7 @@ class SpotExecution:
     gross: Decimal
     fee: Decimal
     buy: bool
+    created_at: datetime
 
     def trade_legs(self) -> tuple[str, Decimal, str, Decimal]:
         """Das ausgewiesene Handelspaar bestimmt die Kurswährung, unabhängig von der Richtung."""
@@ -121,7 +124,7 @@ def support_time(text: str) -> datetime:
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:\+08:?00)?", text):
         raise ValueError("Im Bitget-Finanzbuch fehlt eine eindeutige Uhrzeit mit dem erwarteten Offset.")
     try:
-        return datetime.fromisoformat(text).replace(tzinfo=timezone(timedelta(hours=8))).astimezone(timezone.utc)
+        return datetime.fromisoformat(text).replace(tzinfo=SUPPORT_TIMEZONE).astimezone(timezone.utc)
     except OverflowError:
         raise ValueError("Die Uhrzeit im Bitget-Finanzbuch liegt außerhalb des UTC-Zeitraums.") from None
 
@@ -161,7 +164,7 @@ def spot_execution(row: Mapping[str, object]) -> SpotExecution:
             or display < 0 or (display == 0) != (fee == 0) or (received == "USDT" and display != fee)
         ):
             raise ValueError(problem)
-    return SpotExecution(reference, spent, amount, received, gross, fee, buy=action == "buy")
+    return SpotExecution(reference, spent, amount, received, gross, fee, buy=action == "buy", created_at=created)
 
 
 def is_support_ledger(row: Mapping[str, object]) -> bool:
@@ -204,6 +207,7 @@ class SpotPosting:
     quantity: Decimal
     fee: Decimal
     trading: bool
+    created_at: datetime
 
 
 def spot_posting(row: Mapping[str, object]) -> SpotPosting:
@@ -214,7 +218,7 @@ def spot_posting(row: Mapping[str, object]) -> SpotPosting:
     coin = _value(row, "coin").upper()
     if not reference or not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,39}", coin):
         raise ValueError("Die Buchungswährung im Bitget-Spot-Finanzbuch fehlt oder ist ungültig.")
-    support_time(_value(row, "creation timestamp (+8 utc)"))
+    created = support_time(_value(row, "creation timestamp (+8 utc)"))
     action, kind = _value(row, "action").lower(), _value(row, "type").lower()
     values = {key: _number(_value(row, key)) for key in _SPOT_MONEY}
     quantity, fee = _stored(values["quantity"]), _stored(values["fee (coin quantity)"])
@@ -253,7 +257,7 @@ def spot_posting(row: Mapping[str, object]) -> SpotPosting:
             valid = False
     if not valid:
         raise ValueError(problem)
-    return SpotPosting(reference, coin, quantity, fee, kind == "trading")
+    return SpotPosting(reference, coin, quantity, fee, kind == "trading", created_at=created)
 
 
 def ledger_digest(path: Path, uid: str) -> str | None:

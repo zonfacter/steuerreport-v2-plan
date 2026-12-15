@@ -8,6 +8,21 @@ importieren. Das Finanzbuch enthält die Bewegungen. Die Ausführungsdatei
 allein erzeugt keinen Bestand. Bei vollständiger Übereinstimmung zählt
 jede Ausführung einmal. Eine Abweichung bleibt als Hinweis sichtbar.
 
+Im Finanzbuch bedeutet `Creation timestamp (+8 UTC)` denselben Offset
+wie `Timestamp UTC+8 (Created)` bei den Ausführungen. Der Zeitwert
+`2025-01-01 03:00:00` entspricht dem 31. Dezember 2024 um 19 Uhr UTC.
+Fehlt im Wert ein eigener Offset, muss die gewählte Exportzeitzone zum
+Spaltenkopf passen. Ein expliziter Offset muss immer zum Kopf passen.
+
+Beim erneuten Normalisieren eines kontogebundenen Spot-Supportimports
+prüft das Programm die Originalzeiten beider Dateien desselben Kontos.
+Es berichtigt abweichende Zeiten auch bei Ein- und Auszahlungen. IDs und
+Originaldateien bleiben erhalten. Manuelle Korrekturen werden nicht
+überschrieben. Widerspricht bereits die Ausgangszeit einer manuellen
+Handelskorrektur dem Beleg, bricht der Abgleich der Beleggruppe ab.
+Nach einer Berichtigung die betroffenen Jahre und Folgejahre neu berechnen
+und mit den bisherigen Berichten vergleichen.
+
 Der folgende Betriebsablauf gilt nur für ein bereits importiertes
 **Spot-Finanzbuch ohne zugeordneten Zugang**, dessen frühere Ableitung
 USDT-Anzeigewerte als Transaktionsmengen verwendete. Er ordnet das Konto

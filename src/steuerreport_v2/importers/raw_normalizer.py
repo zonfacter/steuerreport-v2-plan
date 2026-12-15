@@ -25,7 +25,7 @@ from steuerreport_v2.domain.helium_fifo import helium_fifo_replay_anchors, solan
 from steuerreport_v2.domain.import_context import bitget_scoped_account, timezone_from_name
 from steuerreport_v2.importers.bitget_cross_margin import refresh_cross_margin_account
 from steuerreport_v2.importers.bitget_support import (
-    is_support_execution, is_support_spot, spot_execution, spot_posting,
+    SUPPORT_TIMEZONE, is_support_execution, is_support_spot, spot_execution, spot_posting,
 )
 from steuerreport_v2.importers.bitget_support_matching import reconcile_support_spot
 from steuerreport_v2.importers.bitget_trade_evidence import (
@@ -620,9 +620,7 @@ class RawNormalizer:
                 source=source, asset=self._canonical_asset(execution.spent), event_type="unknown", quantity=Decimal(0),
                 account=bound_account, raw_object_id=raw_object_id, source_ref=execution.reference,
                 tx_id=support_posting_id(bound_account, "fill:" + execution.reference),
-                event_time=self._parse_event_datetime_for_row(
-                    str(normalized["timestamp utc+8 (created)"]), profile, normalized, default_timezone=default_timezone,
-                ),
+                event_time=execution.created_at,
             )
         if bitget_trade_evidence_scope == "spot" and is_support_spot(normalized):
             posting = spot_posting(normalized)
@@ -631,9 +629,7 @@ class RawNormalizer:
                 source=source, asset=coin, account=bound_account, raw_object_id=raw_object_id,
                 event_type="unknown" if posting.trading else "transfer",
                 source_ref=posting.reference, tx_id=support_posting_id(bound_account, posting.reference),
-                event_time=self._parse_event_datetime_for_row(
-                    str(normalized["creation timestamp (+8 utc)"]), profile, normalized, default_timezone=default_timezone,
-                ),
+                event_time=posting.created_at,
                 quantity=posting.quantity, fee_asset=coin if posting.fee else None, fee_quantity=posting.fee or None,
             )
         base_asset = bitget_order_evidence_asset(normalized, bitget_trade_evidence_scope)
@@ -2507,6 +2503,9 @@ class RawNormalizer:
     @classmethod
     def _timezone_from_column_names(cls, row: dict[str, str | None]) -> timezone | None:
         for key in row:
+            # Das Bitget-Finanzbuch nennt den Offset in umgekehrter Reihenfolge.
+            if normalize_column_name(str(key)) == "creation timestamp (+8 utc)":
+                return SUPPORT_TIMEZONE
             parsed = cls._timezone_from_text(str(key))
             if parsed is not None:
                 return parsed

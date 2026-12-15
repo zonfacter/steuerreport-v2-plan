@@ -93,7 +93,9 @@ def _resolve(
     return matched
 
 
-def _group_changes(con, connection_id: str, account: str, canonical: Callable[[str], str]) -> list[tuple]:
+def _group_changes(
+    con, connection_id: str, account: str, canonical: Callable[[str], str],
+) -> tuple[list[tuple], list[tuple[datetime, str]]]:
     rows = con.execute(
         """select e.event_id, e.event_time, r.payload_json, o.original_json
            from raw_import_batches b join raw_objects r using (batch_id)
@@ -107,32 +109,40 @@ def _group_changes(con, connection_id: str, account: str, canonical: Callable[[s
         [connection_id],
     ).fetchall()
     groups = defaultdict(list)
+    transfers = []
     for event_id, stamp, payload, override in rows:
         row = normalized_bitget_row(json.loads(payload))
         if is_support_execution(row):
             doc = spot_execution(row)
         elif is_support_spot(row):
             doc = spot_posting(row)
-            if not doc.trading:
-                continue
         else:
             continue
+        # Eine früher falsch gewählte Zeitzone darf bei einem Teilimport weder
+        # die Beleggruppe aufspalten noch den alten Zeitstempel konservieren.
+        verified = doc.created_at.replace(tzinfo=None)
+        if isinstance(doc, SpotPosting) and not doc.trading:
+            if not override and stamp != verified:
+                transfers.append((verified, event_id))
+            continue
         if override:
-            stamp = datetime.fromisoformat(json.loads(override)["event_time"])
-            if stamp.tzinfo:
-                stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+            original = datetime.fromisoformat(json.loads(override)["event_time"])
+            if original.tzinfo:
+                original = original.astimezone(timezone.utc).replace(tzinfo=None)
+            if original != verified:
+                raise ValueError("Zeit der manuellen Bitget-Korrektur weicht vom Originalbeleg ab. Bitte prüfen.")
         uid, _ = support_identity(row)
         digest = hashlib.sha256(payload.encode()).hexdigest()
-        groups[uid, stamp].append(_Source(event_id, doc, digest, bool(override)))
+        groups[uid, verified].append(_Source(event_id, doc, digest, bool(override)))
     changes = []
-    for group in groups.values():
+    for (_, stamp), group in groups.items():
         for key, effect in _resolve(group, account, canonical).items():
             changes.append((
                 "trade" if effect.quote else "unknown", effect.asset, str(effect.quantity),
                 effect.quote, str(effect.volume) if effect.volume else None, effect.fee_asset,
-                str(effect.fee) if effect.fee else None, effect.tx_id, key,
+                str(effect.fee) if effect.fee else None, effect.tx_id, stamp, key,
             ))
-    return changes
+    return changes, transfers
 
 
 def reconcile_support_spot(
@@ -148,11 +158,13 @@ def reconcile_support_spot(
                    where r.batch_id=?""", [batch_id],
             ).fetchall()}
             store._insert_canonical_events(con, [p for p in payloads if p.raw_object_id not in existing])
-            changes = _group_changes(con, connection_id, account, canonical)
+            changes, transfers = _group_changes(con, connection_id, account, canonical)
+            if transfers:
+                con.executemany("update canonical_events set event_time=? where event_id=?", transfers)
             if changes:
                 con.executemany(
                     """update canonical_events set event_type=?, asset=?, quantity=?, quote_asset=?,
-                       quote_quantity=?, fee_asset=?, fee_quantity=?, tx_id=? where event_id=?""",
+                       quote_quantity=?, fee_asset=?, fee_quantity=?, tx_id=?, event_time=? where event_id=?""",
                     changes,
                 )
             con.execute("commit")
