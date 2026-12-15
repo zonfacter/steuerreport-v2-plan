@@ -73,7 +73,7 @@ from steuerreport_v2.domain.secrets import resolve_secret_value
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.solana_history_identity import SolanaHistoryConflict, exclusive_history_import, new_transaction_rows
-from steuerreport_v2.importers.solana_history_mapper import transaction_rows
+from steuerreport_v2.importers.solana_history_mapper import configured_mint_symbols, transaction_rows
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
 
@@ -2048,20 +2048,9 @@ class PortfolioService:
 
     def _solana_history_mint_symbols(self) -> dict[str, str]:
         if self._history_mint_symbols_cache is None:
-            symbols: dict[str, str] = {}
-            path = SOFTWARE_ROOT / "configs/crypto_price_sources.json"
-            try:
-                config = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                config = {}
-            for entry in config.get("assets", []):
-                mint_id = entry.get("defillama_id", "")
-                symbol = entry.get("symbol")
-                if isinstance(mint_id, str) and mint_id.startswith("solana:") and isinstance(symbol, str) and symbol:
-                    mint = mint_id.removeprefix("solana:")
-                    if mint:
-                        symbols[mint] = symbol
-            self._history_mint_symbols_cache = symbols
+            self._history_mint_symbols_cache = configured_mint_symbols(
+                SOFTWARE_ROOT / "configs/crypto_price_sources.json"
+            )
         return self._history_mint_symbols_cache
 
     def _v1_solana_wallet_balances(self, wallet_address: str) -> dict[str, Decimal]:

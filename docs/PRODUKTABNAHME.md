@@ -56,7 +56,9 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
    Bei [Helium und Jupiter](HELIUM_UND_JUPITER.md) auf eine ausstehende
    Neuberechnung achten. Nach dem Wiederaufbau betroffene Erträge, die
    interne Auftragsreserve und die Rückkehr der ursprünglichen Lose prüfen.
-   Die Wallet-Vorschau v52 unterscheidet Journalhinweise von bestätigten
+   Bei ausgeführten Aufträgen die Entnahmen je Reserve, Nettozugang,
+   Provision, Teilrückzahlung und Kontomiete einzeln nachweisen. Die
+   Wallet-Vorschau v53 unterscheidet Journalhinweise von bestätigten
    Überträgen. Gebühren, Erträge und zwei positive Onchain-Zugänge
    begründen keinen Gegenabgang. Steht ein Journalvorschlag im Bericht,
    Kontoinhaber und Gegenbuchung gesondert prüfen. Ein Börsenbeleg zu

@@ -1,10 +1,10 @@
-# Helium-Auszahlungen und Rückgaben aus Jupiter-Aufträgen
+# Helium-Auszahlungen und Jupiter-Limitaufträge
 
 Dieses Kapitel beschreibt, was der Import automatisch zuordnet und wie sich ein älterer Stand vor einer Neuberechnung prüfen lässt.
 
 ## Was ändert sich beim Update?
 
-Die Installation allein ändert keine bestehenden Jahresrechnungen. **Prüfen** weist auf erhaltene Delegationen und vollständig stornierte Aufträge hin, die im Altstand noch anders zugeordnet sind. Eine vollständige Neuberechnung im Dashboard verarbeitet alle gespeicherten Originale erneut. Die Hinweise sperren den Export nicht.
+Die Installation allein ändert keine bestehenden Jahresrechnungen. **Prüfen** weist auf erhaltene Delegationen sowie vollständig stornierte und abgeschlossene Handelsaufträge hin, die im Altstand noch anders zugeordnet sind. Eine vollständige Neuberechnung im Dashboard verarbeitet alle gespeicherten Originale erneut. Die Hinweise sperren den Export nicht.
 
 1. Vor dem Wechsel eine Sicherung mit Datenvolume, privater Konfiguration und Schlüssel erstellen und auf einer isolierten Maschine prüfen.
 2. Im Dashboard **Technische Prüfdetails und zentrale Neuberechnung** öffnen und **Bestehende Daten neu berechnen** wählen. Der Dialog nennt die betroffenen Auswertungen. Auch ein Teilimport prüft alle miteinander verbundenen Quelldateien erneut. Enthält eine davon weitere Token oder Jahre, bezieht der Import auch deren Vergleichsgruppen ein. Jede betroffene Datei wird dabei nur einmal normalisiert.
@@ -23,6 +23,8 @@ Quellen sind die [Helium-Programme](https://docs.helium.com/network-data/solana-
 
 ## Jupiter
 
+### Vollständige Rückgabe
+
 Die Originalbuchung der Sperre und die Rückgabe bleiben sichtbar. Ein vollständig zurückgezahlter SPL-Limitauftrag erzeugt kein neues Anschaffungslos. Die reservierten Teilmengen stehen während der Sperre nicht für Zwischenverkäufe zur Verfügung. Beim Storno kehren sie mit ihrem ursprünglichen Datum und ihrer Kostenbasis in die FIFO-Reihenfolge zurück. Das interne Reservekonto macht den Verlauf im Bestands- und Geldflussbericht nachvollziehbar. Netzwerkgebühren bleiben beim ursprünglichen Vorgang.
 
 Im globalen FIFO gehören auch auf anderen Konten erworbene und anschließend übertragene Lose zum gemeinsamen Bestand des jeweiligen Tokens. Bei der walletbezogenen Berechnung folgt die Reservierung dem Bestand der beteiligten Wallet. Ein interner Transfer ändert das Anschaffungsdatum nicht.
@@ -38,6 +40,32 @@ Der Nachweis setzt folgende Übereinstimmungen voraus.
 
 Die Prüfung nutzt archivierte Programmanweisungen und Kontenänderungen. Sie sendet keine privaten Daten an einen RPC-Dienst. Ein Importbeleg mit Transaktionsreferenz ersetzt keine eigenständige kryptografische Bestätigung des Netzwerkzustands. Die Programmformate sind unter [Jupiter Trigger](https://developers.jup.ag/docs/trigger/v1/execute-order) und [Limit Order V1](https://www.helius.dev/parsed-data/jupiter/limit-order-v1) dokumentiert.
 
+### Vollständig ausgeführte und teilweise zurückgezahlte Aufträge
+
+Die Anwendung bucht eine Ausführung als Tausch, wenn sich der geschlossene Auftrag in den Originalen vollständig nachvollziehen lässt. Die Regel unterstützt die belegten Versionen von `PreFlashFillOrder` und `FlashFillOrder`. Wiederkehrende Käufe, offene Aufträge und unbekannte Programme erfordern eine eigene Prüfung.
+
+1. Die Anwendung vergleicht den Einsatz mit der Reserve bei Eröffnung. Jede spätere Ausführung muss exakt an den vorherigen Kontostand anschließen. Für Ausführungen derselben Reserve innerhalb einer Sekunde bestimmt der abnehmende Bestand die Reihenfolge. Unabhängige Buchungen behalten ihren Platz.
+2. In jedem Original müssen die ausgeführte Entnahme, die Zahlung an die eigene Wallet, die separate Provision und die Konten des Programms zusammenpassen. Für das neuere Format prüft die Anwendung zusätzlich das [Handelsereignis](https://trawl.run/data/jupiter-limit-order-v2). Eine fehlgeschlagene Anweisung zählt nur bei nachweislich unveränderten Tokenbeständen als wirkungslos.
+3. Der Auftrag muss nach der letzten Ausführung aufgelöst oder der exakte Rest zurückgezahlt sein. Ein weiterer widersprüchlicher Beleg verhindert die automatische Zuordnung des ganzen Auftrags. Beim Teilimport werden frühere Ausführungen und Rückzahlungen erneut aus den Originalen erzeugt.
+4. Eine nachgewiesene Provision in der Empfangswährung bleibt als Gebühr sichtbar. Der Bestand wächst nur um den Nettozugang. Wenn bei der ganzzahligen Verteilung eine kleinste Einheit übrig bleibt, zählen ausschließlich die tatsächlich gezahlten Beträge. Die Regel erkennt das geprüfte Gebührenformat von einem Promille. Andere Modelle müssen gesondert belegt werden.
+5. Die Gegenleistung kommt aus der Auftragsreserve. Beim endgültigen Storno des Restbetrags gelangen nur die noch ungenutzten Lose an die ursprüngliche Wallet zurück. Bei Auszahlungen in SOL erscheint eine mitgezahlte Kontomiete als gesonderter Transfer mit demselben Originalbeleg.
+
+### SOL-Kontomiete und Netzwerkentgelte
+
+Die reservierte Miete für das Auftragskonto und das zugehörige Tokenkonto wird anhand der Kontoänderungen bei Einrichtung und Schließung geprüft. Nur bei vollständigem Nachweis kehren die Lose mit den ursprünglichen Anschaffungskosten zurück. Bereits in den SOL-Salden enthaltene Gebühren und deren technische Ausgleichsbuchungen sind keine neue Einnahme. Die ursprüngliche Netzwerkgebühr bleibt erhalten.
+
+Eine zusätzlich nachgewiesene Einrichtung eines eigenen leeren Tokenkontos erscheint im Zahlungsfluss separat unter **Solana-Tokenkonto**. Die Erstattung der Auftragsmiete schließt dieses weitere Konto nicht automatisch. Eine spätere Rückerstattung dieses zusätzlichen Betrags benötigt einen eigenen Beleg.
+
+### Steuerliche Kontrolle
+
+Bei der geteilten Tauschbewertung zeigt die Kursansicht den erhaltenen Token als Grundlage des Erlöses und den abgegebenen Token als Grundlage der Anschaffungskosten. Bei einem Ersatzkurs den ausgewiesenen Grund prüfen. Die technische Zuordnung einer Provision zur Zahlung entscheidet noch nicht über einen steuerlichen Abzug. Einen bereits im Nettozugang enthaltenen Betrag nicht zusätzlich abziehen.
+
+Für das Privatvermögen beschreibt das [BMF-Schreiben vom 6. März 2025, Rn. 58 bis 62](https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Steuerarten/Einkommensteuer/2025-03-06-einzelfragen-kryptowerte-bmf-schreiben.pdf?__blob=publicationFile&v=2) den Tausch, die Verwendungsreihenfolge und die walletbezogene Betrachtung. Die globale FIFO-Rechnung kann Lose anderer Konten auswählen. Sie dient beim Abgleich als Vergleichsrechnung. Vor einer fachlichen Freigabe die Herkunft der Lose, die gewählte Methode und ihre Fortführung je Wallet prüfen. Eine Vorschau stellt die laufende Berechnung nicht um.
+
+### Neue Solana-Importe
+
+Die Prüfung akzeptiert die archivierte Form `raw_row` oder das aktuelle Format `raw_transaction` des direkten Abrufs. Beim aktuellen Format prüft sie die Originalbewegungen mit derselben Tokenzuordnung wie der Import. Bei einem gespeicherten Historienabruf müssen zusätzlich Konto, Transaktionsreferenz, Quelle und Prüfsumme des Abrufs stimmen. Gemischte oder unvollständige Formate genügen nicht. Wenn sich der native SOL-Saldo bei einer Token-Ausführung nicht ändert, ist keine künstliche SOL-Nullzeile erforderlich. Bei Helium braucht eine direkte Delegationszahlung den vollständigen Beleg des Sub-DAO-Programms. Eine normale Hotspot-Auszahlung bleibt im direkten Import ein Transfer.
+
 ## Regressionsprüfung
 
-`tests/unit/test_helium_claim_separation.py` und `tests/unit/test_jupiter_order_returns.py` verwenden synthetische Belege. Sie prüfen insbesondere den Teilimport in veränderter Reihenfolge, Wiederholungen, Ablehnung widersprüchlicher Originale, bereits vorhandene Jahresstände und Zwischenverkäufe während der Reservierung. Reale Empfangsadressen, Transaktionsreferenzen und finanzielle Ergebnisse gehören in die private Abnahme.
+`tests/unit/test_helium_claim_separation.py` und `tests/unit/test_jupiter_order_returns.py` verwenden synthetische Belege. Sie prüfen insbesondere den Teilimport in veränderter Reihenfolge, Wiederholungen, Ablehnung widersprüchlicher Originale, bereits vorhandene Jahresstände und Zwischenverkäufe während der Reservierung. Weitere Tests decken Ausführungsketten, Rückerstattungen der Kontomiete, Ausgleichsbuchungen, Wiederholungen und die vollständige Rücknahme einer fehlgeschlagenen Zuordnung ab. Reale Empfangsadressen, Transaktionsreferenzen und finanzielle Ergebnisse gehören in die private Abnahme.

@@ -36,6 +36,7 @@ from steuerreport_v2.domain.derivative_cash import (
 from steuerreport_v2.domain.filing_binding import helium_fifo_tax_run_status, moonpay_fifo_tax_run_stale
 from steuerreport_v2.domain.moonpay_receipts import MOONPAY_FIFO_STALE_MESSAGE
 from steuerreport_v2.domain.helium_claims import mining_claim_overlaps, pending_delegations
+from steuerreport_v2.domain.jupiter_executions import pending_order_executions
 from steuerreport_v2.domain.jupiter_order_returns import pending_order_returns
 from steuerreport_v2.domain.jupiter import JupiterTokenService
 from steuerreport_v2.domain.pionex_reconciliation import (
@@ -115,6 +116,7 @@ class ReviewService:
             issues.extend(mining_claim_overlaps(con))
             issues.extend(pending_delegations(con))
             issues.extend(pending_order_returns(con))
+            issues.extend(pending_order_executions(con))
             for kind, target_id, code in conflicts(con):
                 issues.append(ReviewIssue(code=code, severity="high", scope=f"correction:{kind}:{target_id}",
                                           message="Freigegebene Datenkorrektur stimmt nicht mit dem aktuellen Datenstand ueberein.", blocks_export=True))
@@ -1240,6 +1242,7 @@ class ReviewService:
         if issue.code in {
             "helium_transfer_fee_conflict", "helium_mining_claim_overlap",
             "helium_delegation_rebuild_pending", "jupiter_order_return_rebuild_pending",
+            "jupiter_order_execution_rebuild_pending",
         }:
             return "reconciliation"
         if issue.code == "mexc_snapshot_reconciliation_required":
@@ -1281,6 +1284,7 @@ class ReviewService:
             "helium_mining_claim_overlap": "Helium-Mining und Auszahlungen abgleichen",
             "helium_delegation_rebuild_pending": "Delegationen neu berechnen",
             "jupiter_order_return_rebuild_pending": "Jupiter-Rückgaben neu berechnen",
+            "jupiter_order_execution_rebuild_pending": "Jupiter-Handel neu berechnen",
             "mexc_classification_required": "MEXC-Bewegung fachlich einordnen",
             "mexc_link_target_missing": "Fehlenden MEXC-Originalbeleg klaeren",
             "mexc_link_target_conflict": "MEXC-Beleg und korrigierte Buchung abgleichen",
@@ -1294,7 +1298,7 @@ class ReviewService:
     def _issue_action_label(issue: ReviewIssue) -> str:
         if issue.code in {"helium_mining_claim_overlap", "helium_delegation_rebuild_pending"}:
             return "Erträge abgleichen"
-        if issue.code == "jupiter_order_return_rebuild_pending":
+        if issue.code in {"jupiter_order_return_rebuild_pending", "jupiter_order_execution_rebuild_pending"}:
             return "Bestände abgleichen"
         if issue.code in {"missing_price", "missing_event_price", "derivative_missing_prices"}:
             return "Preise pruefen"
@@ -1308,7 +1312,7 @@ class ReviewService:
 
     @staticmethod
     def _issue_action_path(issue: ReviewIssue) -> str:
-        if issue.code == "jupiter_order_return_rebuild_pending":
+        if issue.code in {"jupiter_order_return_rebuild_pending", "jupiter_order_execution_rebuild_pending"}:
             return "/api/v1/portfolio/reconciliation"
         if issue.code in {"helium_mining_claim_overlap", "helium_delegation_rebuild_pending"} and issue.tax_year is not None:
             return f"/api/v1/tax-years/{issue.tax_year}/income-guide"

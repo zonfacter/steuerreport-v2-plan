@@ -7,11 +7,14 @@
 - Der Helium-Import trennt belegte Delegationen von Hotspot-Auszahlungen.
   Er prüft ältere Zuordnungen bei ergänzenden Importen erneut und meldet
   parallel erfasste Mining- und Wallet-Erträge je Jahr und Token.
-- Vollständig stornierte Jupiter-Limitaufträge werden anhand der
-  Programmanweisungen, Wallets und Reserven abgeglichen. In der globalen
-  FIFO-Rechnung und der Wallet-Vorschau v52 behalten die zurückgegebenen
-  Token ihre bisherigen Lose. Die interne Reserve erscheint im
-  Bestandsverlauf und im Geldfluss.
+- Der Solana-Import prüft ältere und aktuelle RPC-Belege. Vollständig
+  belegte Jupiter-Limitaufträge erhalten ihre Handelsgegenbeine, die
+  gezahlte Provision und die exakte Restzahlung. Bei widersprüchlichen
+  Originalen unterbleibt die automatische Zuordnung des gesamten Auftrags.
+- Die globale FIFO-Rechnung und die Wallet-Vorschau v53 reservieren die
+  ursprünglichen Lose bis zur Ausführung oder Rückgabe. Nachgewiesene
+  SOL-Kontomiete wird vom Handelserlös getrennt. Der Bestandsverlauf
+  und der Geldfluss zeigen interne Auftragsreserven.
 - Vorhandene Rechnungen bleiben beim Update erhalten. Die Prüfliste
   meldet betroffene Altbuchungen ohne Exportsperre. Hinweise zum
   [Vorgehen und zu den Grenzen](docs/HELIUM_UND_JUPITER.md).

@@ -7,6 +7,23 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 
 
+def configured_mint_symbols(path) -> dict[str, str]:
+    """Die Katalogzuordnung ist für Import und erneute Belegprüfung identisch."""
+    symbols: dict[str, str] = {}
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        config = {}
+    for entry in config.get("assets", []):
+        mint_id = entry.get("defillama_id", "")
+        symbol = entry.get("symbol")
+        if isinstance(mint_id, str) and mint_id.startswith("solana:") and isinstance(symbol, str) and symbol:
+            mint = mint_id.removeprefix("solana:")
+            if mint:
+                symbols[mint] = symbol
+    return symbols
+
+
 def _uint(value: object, label: str) -> int:
     if type(value) is not int or value < 0:
         raise ValueError(f"Invalid {label}")

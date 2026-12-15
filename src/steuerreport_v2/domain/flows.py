@@ -15,7 +15,7 @@ from steuerreport_v2.domain.account_aliases import (
 )
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
 from steuerreport_v2.domain.tax_time import reporting_tax_year, source_period_event_years
-from steuerreport_v2.domain.jupiter_order_returns import reserve_accounts
+from steuerreport_v2.domain.jupiter_rent import order_portfolio
 from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfers
 
 FLOW_EVENT_TYPES = {"transfer", "income", "reward", "staking", "mining"}
@@ -31,19 +31,25 @@ class FlowService:
         events = self.store.list_canonical_events()
         account_aliases = build_account_alias_map_for_store(self.store)
         verified_transfers = verified_cex_transfers(self.store, events)
-        reservations = reserve_accounts(self.store, events)
+        portfolio = order_portfolio(self.store, events)
+        reservations = portfolio.accounts
+        rents = portfolio.rent_by_id
+        mirrors = portfolio.mirrors
 
         for event in events:
             transfer = verified_transfers.get(event.event_id)
             if transfer and transfer.source.event_id == event.event_id:
                 continue
-            if event.event_type not in FLOW_EVENT_TYPES:
+            if event.event_type not in FLOW_EVENT_TYPES or event.event_id in mirrors:
                 continue
 
             account = canonical_account_label(event.account, account_aliases)
             quantity_abs = abs(event.quantity)
+            rent = rents.get(event.event_id)
             if event.event_id in reservations:
                 reserve = reservations[event.event_id]
+                if rent:
+                    quantity_abs = rent.quantity
                 source_node, target_node = (account, reserve) if event.quantity < 0 else (reserve, account)
             elif transfer:
                 source_node = canonical_account_label(transfer.source.account, account_aliases)
@@ -57,6 +63,7 @@ class FlowService:
 
             value_eur = None
             price_source = None
+            price = None
             if event.quote_asset == "EUR" and event.quote_quantity is not None:
                 value_eur = abs(event.quote_quantity)
                 price_source = "event_quote"
@@ -79,6 +86,16 @@ class FlowService:
                     price_source=price_source,
                 )
             )
+
+            if rent and rent.additional and event.event_id == rent.deposit_event_id:
+                # Die Miete des zusätzlichen eigenen Tokenkontos bleibt im
+                # Zahlungsfluss sichtbar. Der Auftrag zahlt sie nicht zurück.
+                entries.append(FlowEntry(
+                    flow_id=str(uuid4()), event_id=event.event_id, event_time=event.event_time,
+                    source_node=account, target_node="Solana-Tokenkonto",
+                    asset="SOL", quantity=rent.additional,
+                    value_eur=rent.additional * price.price_eur if price else None, price_source=price_source,
+                ))
 
         self._replace_entries(entries)
         return entries

@@ -13,7 +13,7 @@ from hashlib import sha256
 import json
 
 from steuerreport_v2.contracts.review import ReviewIssue
-from steuerreport_v2.domain.solana_receipts import archived_transaction, decode_base58
+from steuerreport_v2.domain.solana_receipts import decode_base58, receipt_transaction
 from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.importers.solana_history_mapper import transaction_rows
 
@@ -120,7 +120,7 @@ def _leg(eid, when, typ, sig, wallet, asset, qty, payload) -> _Leg | None:
             return None
         when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
         timestamp = datetime.fromisoformat(p["timestamp_utc"].replace("Z", "+00:00"))
-        tx = archived_transaction(p["raw_row"])
+        tx = receipt_transaction(p)
         status = tx["meta"]
         msg = tx["transaction"]["message"]
         if (
@@ -148,7 +148,8 @@ def _leg(eid, when, typ, sig, wallet, asset, qty, payload) -> _Leg | None:
             or owner != wallet or (action != _EXPIRED and owner not in signers)
             or mint == _WRAPPED_SOL or asset == "SOL"
             or p.get("asset") not in (mint, mint.upper(), asset)
-            or (p.get("asset") == asset and p.get("asset_address") != mint)
+            or (p.get("asset") == asset and p.get("asset_address") != mint
+                and not (p.get("history_mapper_version") == "2" and p.get("mint") == mint))
             or p.get("asset_address") not in (None, "", mint, mint.upper())
             or any(p.get(field) not in (None, "", mint) for field in ("mint", "mint_address"))
             or not _complete_trace(status["logMessages"], program, action)
@@ -204,7 +205,7 @@ def _failed_without_tokens(sig, asset, qty, payload) -> bool:
     """Ein protokollierter Fehlversuch ohne Tokenwirkung ist keine Füllung."""
     try:
         p = json.loads(payload)
-        tx = archived_transaction(p["raw_row"])
+        tx = receipt_transaction(p)
         status = tx["meta"]
         before = status["preTokenBalances"]
         return bool(
@@ -290,9 +291,12 @@ def affected_refund_batches(store, changed_batch: str) -> list[str]:
         return [r[0] for r in con.execute("""
             select distinct r.batch_id from raw_objects r
             join canonical_events e using (raw_object_id)
-            where e.source='solana_rpc' and e.event_type='transfer' and e.quantity>0
-              and e.asset <> 'SOL' and r.batch_id<>?
-              and (contains(r.payload_json, 'CancelOrder') or contains(r.payload_json, 'CancelExpiredOrder'))
+            where e.source='solana_rpc' and e.quantity>0 and r.batch_id<>?
+              and (
+                (e.event_type='transfer' and e.asset <> 'SOL'
+                 and (contains(r.payload_json, 'CancelOrder') or contains(r.payload_json, 'CancelExpiredOrder')))
+                or (e.event_type='trade' and contains(r.payload_json, 'FlashFillOrder'))
+              )
               and exists (
                 select 1 from raw_objects changed where changed.batch_id=?
                 and (contains(changed.payload_json, ?) or contains(changed.payload_json, ?))
@@ -324,12 +328,16 @@ def order_positions(store, events) -> tuple[OrderReturn, ...]:
     return tuple(positions)
 
 
-def reserve_accounts(store, events) -> dict[str, str]:
+def reserve_name(wallet: str) -> str:
+    return "Jupiter-Reserve " + sha256(wallet.encode()).hexdigest()[:16]
+
+
+def reserve_accounts(store, events, settled=()) -> dict[str, str]:
     """Ein internes Auftragskonto pro Wallet für den Zeitraum zwischen Sperre und Rückgabe."""
     return {
-        event_id: "Jupiter-Reserve " + sha256(pair.wallet.encode()).hexdigest()[:16]
-        for pair in order_positions(store, events)
-        for event_id in (pair.deposit_event_id, pair.withdrawal_event_id)
+        event_id: reserve_name(pair.wallet)
+        for pair in (*order_positions(store, events), *settled)
+        for event_id in (pair.deposit_event_id, pair.withdrawal_event_id) if event_id
     }
 
 

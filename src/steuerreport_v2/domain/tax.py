@@ -45,7 +45,8 @@ from steuerreport_v2.domain.fifo_methods import (
     WALLET_DEPOT_FIFO_SCOPE,
     active_fifo_scope,
 )
-from steuerreport_v2.domain.jupiter_order_returns import order_positions
+from steuerreport_v2.domain.jupiter_executions import order_by_reserve
+from steuerreport_v2.domain.jupiter_rent import order_portfolio
 from steuerreport_v2.domain.helium_fifo import (
     HELIUM_FIFO_RUN_BINDING_KEY,
     HeliumFifoPosition,
@@ -222,10 +223,24 @@ class TaxService:
             MoonpayReceiptService(self.store).ready_cost_basis_by_event()
         )
 
-        reservations = (*helium_positions, *order_positions(self.store, events))
+        portfolio = order_portfolio(self.store, events)
+        settled = portfolio.executed
+        events = order_by_reserve(events, settled)
+        fills = {eid: order for order in settled for eid in order.execution_ids}
+        reservations = (*helium_positions, *portfolio.positions)
         escrow_deposits = {position.deposit_event_id: position for position in reservations}
-        escrow_withdrawals = {position.withdrawal_event_id: position for position in reservations}
-        locked_escrow_lots: dict[str, list[TaxLot]] = {}
+        escrow_withdrawals = {
+            position.withdrawal_event_id: position for position in reservations if position.withdrawal_event_id
+        }
+        locked_escrow_lots: dict[str, deque[TaxLot]] = {}
+
+        def sale_pool(entry: CanonicalEvent, asset: str) -> deque[TaxLot]:
+            bound = fills.pop(entry.event_id, None)
+            if bound is None:
+                return lots_by_asset[asset]
+            if asset != bound.asset or bound.deposit_event_id not in locked_escrow_lots:
+                raise ValueError("FIFO: Reservierung der Auftragsausführung fehlt.")
+            return locked_escrow_lots[bound.deposit_event_id]
         from steuerreport_v2.domain.token_conversion import TokenConversionService, carry_conversion_lots
         conversions = {event_id: item for item in TokenConversionService(self.store).report(events)["ready"]
                        for event_id in (item.source.event_id, item.target.event_id)}
@@ -256,11 +271,11 @@ class TaxService:
                 bitget_sales[event.event_id] = BookedBitgetSpotSale(event, quantity, proceeds)
             return self._consume_fifo_asset(
                 asset=asset, quantity=quantity, disposed_at=event.event_time,
-                proceeds_total=proceeds, event=event, lots=lots_by_asset[asset],
+                proceeds_total=proceeds, event=event, lots=sale_pool(event, asset),
             )
 
         if reservations:
-            escrow_event_ids = escrow_deposits.keys() | escrow_withdrawals.keys()
+            escrow_event_ids = escrow_deposits.keys() | escrow_withdrawals.keys() | fills.keys()
             canonical_operation_ids = {
                 operation.event_id for operation in operations if isinstance(operation, CanonicalEvent)
             }
@@ -296,7 +311,7 @@ class TaxService:
                 reserved, missing = self._reserve_escrow_lots(
                     event, deposit.quantity, lots_by_asset[deposit.asset], all_lots, funding_lot_ids,
                 )
-                locked_escrow_lots[deposit.deposit_event_id] = reserved
+                locked_escrow_lots[deposit.deposit_event_id] = deque(reserved)
                 if missing is not None:
                     unmatched.append(missing)
                 continue
@@ -307,7 +322,7 @@ class TaxService:
                     raise ValueError("FIFO: Rueckgabe ohne zuvor verarbeitete Sperre.")
                 if reserved:
                     lots_by_asset[withdrawal.asset] = self._restore_escrow_lots(
-                        lots_by_asset[withdrawal.asset], reserved, all_lots,
+                        lots_by_asset[withdrawal.asset], list(reserved), all_lots,
                     )
                 continue
             if event.event_id in converted_events:
@@ -414,7 +429,7 @@ class TaxService:
                         disposed_at=event.event_time,
                         proceeds_total=event_value_eur,
                         event=event,
-                        lots=lots_by_asset[str(event.quote_asset)],
+                        lots=sale_pool(event, str(event.quote_asset)),
                     )
                     tax_lines.extend(created)
                     unmatched.extend(missing)
@@ -454,7 +469,12 @@ class TaxService:
                 lots_by_asset[event.asset].append(lot)
                 all_lots.append(lot)
 
-        if escrow_deposits or escrow_withdrawals or locked_escrow_lots:
+        for completed in settled:
+            if not completed.withdrawal_event_id:
+                used = locked_escrow_lots.pop(completed.deposit_event_id, None)
+                if used is None or any(lot.quantity_remaining for lot in used):
+                    raise ValueError("FIFO: Ausgeführter Auftrag mit unerklärtem Rest.")
+        if escrow_deposits or escrow_withdrawals or locked_escrow_lots or fills:
             raise ValueError("FIFO: Verifizierte Sperre oder Rueckgabe fehlt im Berechnungslauf.")
         tax_lines, unmatched = release_replaced_spot_allocations(
             bitget_acquisitions, bitget_sales, all_lots, tax_lines, unmatched,

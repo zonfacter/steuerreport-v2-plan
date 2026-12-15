@@ -16,7 +16,8 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.derived_prices import DerivedPriceService
 from steuerreport_v2.domain.derivatives import DerivativesManager
 from steuerreport_v2.domain.flows import FlowService
-from steuerreport_v2.domain.helium_claims import legacy_hotspot_candidate
+from steuerreport_v2.domain.helium_claims import apply_direct_delegations, legacy_hotspot_candidate
+from steuerreport_v2.domain.jupiter_executions import apply_settlements
 from steuerreport_v2.domain.jupiter_order_returns import affected_refund_batches, apply_order_returns
 from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.tax import TaxService
@@ -34,6 +35,8 @@ class PipelineService:
         for batch in self.store.list_import_batches():
             normalized_events += len(RawNormalizer(self.store).normalize_batch(batch.batch_id))
         apply_order_returns(self.store)
+        apply_settlements(self.store)
+        apply_direct_delegations(self.store)
         self._suppress_solana_rpc_duplicate_reward_income_events()
         self._carry_forward_solana_rpc_legacy_helium_claim_rewards()
         self._carry_forward_solana_defi_position_principal()
@@ -49,6 +52,8 @@ class PipelineService:
         if batch.source in {"helium", "solana_rpc"}:
             self._refresh_related_solana_batches(batch_id, batch.source)
         apply_order_returns(self.store)
+        apply_settlements(self.store)
+        apply_direct_delegations(self.store)
         self._suppress_solana_rpc_duplicate_reward_income_events()
         self._carry_forward_solana_rpc_legacy_helium_claim_rewards()
         self._carry_forward_solana_defi_position_principal()
