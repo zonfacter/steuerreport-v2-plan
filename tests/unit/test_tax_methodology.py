@@ -1096,7 +1096,219 @@ def test_tax_methodology_does_not_block_documented_fiat_purchase_provenance(tmp_
     )
 
 
-def test_tax_methodology_reduces_unresolved_provenance_by_documented_sources(tmp_path):
+@pytest.mark.parametrize(
+    ("source", "documented_asset", "quote", "expected_status"),
+    [
+        ("binance", "USDT", "EUR", "resolved_by_documented_fiat_purchase"),
+        ("binance", "JUP", "USD", "resolved_by_documented_fiat_purchase"),
+        ("opening-balance", "HNT", None, "resolved_by_documented_opening_balance"),
+    ],
+)
+def test_resolved_inflow_does_not_clear_another_provenance_gap(
+    tmp_path, source, documented_asset, quote, expected_status,
+):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    store.add_canonical_events(
+        [
+            CanonicalEventCreate(
+                source=source,
+                event_time=datetime(2024, 1, 1, tzinfo=timezone.utc),
+                event_type="transfer",
+                asset=documented_asset,
+                quantity=Decimal("10"),
+                quote_asset=quote,
+                quote_quantity=Decimal("12") if quote else None,
+                account="Spot",
+                tx_id="record-with-evidence",
+            ),
+            CanonicalEventCreate(
+                source="binance",
+                event_time=datetime(2024, 1, 2, tzinfo=timezone.utc),
+                event_type="transfer",
+                asset="JUP",
+                quantity=Decimal("10"),
+                account="Spot",
+                tx_id="still-unknown",
+            ),
+        ]
+    )
+    TaxService(store).rebuild_fifo()
+    preview = WalletFifoPreviewService(store).preview(year=2024)
+    assert preview.unresolved_inbound_provenance_count == 1
+    assert {t.status for t in preview.transfer_traces} == {
+        expected_status, "unresolved_inbound_provenance",
+    }
+    report = TaxMethodologyService(store).report(2024)
+    blocking = {
+        g.code: g.count for g in report.gaps if g.blocks_bmf_ready
+    }
+    assert blocking.get("wallet_fifo_unresolved_inbound_provenance") == 1
+    assert not report.bmf_ready
+    if quote:
+        assert any(
+            g.code == "wallet_fifo_fiat_purchase_documented" and g.count == 1
+            for g in report.gaps
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "asset", "proof_id", "expected_remaining"),
+    [
+        ("pionex", "USDT", "correct-id", 1),
+        ("pionex", "USDT", "unrelated-id", 2),
+        ("binance", "SOL", "correct-id", 1),
+        ("binance", "SOL", "unrelated-id", 2),
+    ],
+)
+def test_deposit_proof_only_covers_its_own_open_inflow(
+    tmp_path, source, asset, proof_id, expected_remaining,
+):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    filename = "Binance-Deposit-History.xlsx" if source == "binance" else "deposit-withdraw.csv"
+    batch = store.create_import_batch(
+        ImportBatchCreate(source=source, filename=filename, file_hash="proof")
+    )
+    receipt = (
+        {
+            "Address": "test-deposit", "Coin": asset, "Amount": "4",
+            "Network": "SOL", "TXID": proof_id, "Time": "24-01-02 00:00:00",
+            "Status": "Completed",
+        } if source == "binance" else {
+            "coin": asset, "amount": "4", "network": "TRC20",
+            "tx_type": "DEPOSIT", "txid": proof_id,
+            "date(UTC+0)": "2024-01-02 00:00:00",
+        }
+    )
+    raw = store.add_raw_object(
+        batch.batch_id, RawObjectCreate(row_number=1, payload_json=json.dumps(receipt))
+    )
+    store.add_canonical_events([
+        CanonicalEventCreate(
+            source=source, event_time=datetime(2024, 1, 2, tzinfo=timezone.utc),
+            event_type="transfer", asset=asset, quantity=Decimal("4"),
+            account=source, tx_id=tx, raw_object_id=raw.raw_object_id if i == 0 else None,
+        )
+        for i, tx in enumerate(("correct-id", "unknown-id"))
+    ])
+    TaxService(store).rebuild_fifo()
+    wallet = WalletFifoPreviewService(store)
+    preview = wallet.preview(year=2024)
+    assert preview.unresolved_inbound_provenance_count == 2
+    report, covered = wallet._provenance_closure(2024, preview=preview)
+    own_event = next(e for e in store.list_canonical_events() if e.tx_id == "correct-id")
+    assert covered == ({own_event.event_id} if expected_remaining == 1 else set())
+    assert "covered" not in report.model_dump()
+    methodology = TaxMethodologyService(store).report(2024)
+    gap = next(
+        g for g in methodology.gaps
+        if g.code == "wallet_fifo_unresolved_inbound_provenance"
+    )
+    assert gap.count == expected_remaining
+    assert gap.blocks_bmf_ready
+
+
+@pytest.mark.parametrize(
+    ("origin", "event_type", "destination", "tx_id"),
+    [
+        ("solana_rpc", "fee", "solana_rpc", "other"),
+        ("solana_rpc", "transfer", "solana_rpc", "other"),
+        ("binance", "income", "solana_rpc", None),
+        ("binance", "trade", "solana_rpc", None),
+        ("binance", "trade", "binance", "other"),
+        ("binance", "transfer", "binance", None),
+    ],
+)
+def test_inference_does_not_invent_a_wallet_debit(
+    tmp_path, origin, event_type, destination, tx_id,
+):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    store.add_canonical_events([
+        CanonicalEventCreate(
+            source=origin, event_time=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            event_type="trade", asset="SOL", quantity=Decimal("3"),
+            quote_asset="EUR", quote_quantity=Decimal("30"), account="Funding",
+        ),
+        CanonicalEventCreate(
+            source=origin, event_time=datetime(2024, 1, 2, tzinfo=timezone.utc),
+            event_type=event_type, asset="SOL", quantity=Decimal("1"),
+            quote_asset="EUR" if event_type == "trade" else None,
+            quote_quantity=Decimal("15") if event_type == "trade" else None,
+            account="Funding", tx_id="first",
+        ),
+        CanonicalEventCreate(
+            source=destination, event_time=datetime(2024, 1, 3, tzinfo=timezone.utc),
+            event_type="transfer", asset="SOL", quantity=Decimal("1"),
+            account="Spot", tx_id=tx_id,
+        ),
+    ])
+    report = WalletFifoPreviewService(store).preview(year=2024)
+    incoming = [t for t in report.transfer_traces if t.target_pool_id == f"{destination}:Spot"]
+    assert len(incoming) == 1
+    assert incoming[0].status == "unresolved_inbound_provenance"
+
+
+def test_duplicate_deposit_reference_across_accounts_is_not_credited(tmp_path):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    batch = store.create_import_batch(
+        ImportBatchCreate(source="pionex", filename="deposit-withdraw.csv", file_hash="dep")
+    )
+    raw = store.add_raw_object(
+        batch.batch_id, RawObjectCreate(
+            row_number=1,
+            payload_json=json.dumps({
+                "coin": "USDT", "amount": "5", "network": "TRC20", "txid": "shared",
+                "tx_type": "DEPOSIT", "date(UTC+0)": "2024-01-02 00:00:00",
+            }),
+        )
+    )
+    store.add_canonical_events([
+        CanonicalEventCreate(
+            source="pionex", event_type="transfer", asset="USDT",
+            event_time=datetime(2024, 1, 2, tzinfo=timezone.utc),
+            tx_id="shared", quantity=Decimal("5"), account=account,
+            raw_object_id=raw.raw_object_id if account == "primary" else None,
+        )
+        for account in ("primary", "secondary")
+    ])
+    wallet = WalletFifoPreviewService(store)
+    preview = wallet.preview(year=2024)
+    assert preview.unresolved_inbound_provenance_count == 2
+    _, covered = wallet._provenance_closure(2024, preview=preview)
+    assert not covered
+
+
+def test_provenance_includes_the_last_inflow_after_display_limit(tmp_path, monkeypatch):
+    store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    store.add_canonical_events([
+        CanonicalEventCreate(
+            source="binance", event_time=datetime(2024, 1, 2, tzinfo=timezone.utc),
+            event_type="transfer", asset="JUP", quantity=Decimal("4"),
+            account="Spot", tx_id="last-tx",
+        )
+    ])
+    wallet = WalletFifoPreviewService(store)
+    actual = wallet.preview(year=2024)
+    last, = actual.transfer_traces
+    earlier = [
+        last.model_copy(update={"tx_id": f"previous-{i}", "status": "matched"})
+        for i in range(1000)
+    ]
+    displayed = actual.model_copy(update={
+        "transfer_traces": earlier, "transfer_traces_count": 1001,
+    })
+    state = SimpleNamespace(transfer_traces=earlier + [last])
+    monkeypatch.setattr(wallet, "preview", lambda **kwargs: displayed)
+    monkeypatch.setattr(wallet, "replay", lambda **kwargs: state)
+    summary = wallet.provenance_priorities(year=2024)
+    assert summary.groups_count == 1
+    assert summary.groups[0].samples[0].event_id == last.target_event_id
+    assert len(displayed.transfer_traces) == 1000
+    state.transfer_traces[50] = last
+    with pytest.raises(ValueError, match="FIFO-Vorschau"):
+        wallet.provenance_priorities(year=2024)
+
+
+def test_documented_totals_do_not_clear_unrelated_open_provenance(tmp_path):
     service = TaxMethodologyService(DuckDbStore(tmp_path / "steuerreport_v2.duckdb"))
 
     gaps = service._gaps(
@@ -1150,9 +1362,8 @@ def test_tax_methodology_reduces_unresolved_provenance_by_documented_sources(tmp
     assert by_code["wallet_fifo_external_or_unknown_origin_documented"].count == 1
     assert by_code["wallet_fifo_unverified_cex_deposit_documented"].count == 1
     assert by_code["wallet_fifo_service_swap_tax_mapping_review"].count == 1
-    assert not any(
-        gap.code == "wallet_fifo_unresolved_inbound_provenance" for gap in gaps
-    )
+    assert by_code["wallet_fifo_unresolved_inbound_provenance"].count == 13
+    assert by_code["wallet_fifo_unresolved_inbound_provenance"].blocks_bmf_ready
 
 
 def test_tax_methodology_report_blocks_asset_fifo_recalculation_candidates(tmp_path):

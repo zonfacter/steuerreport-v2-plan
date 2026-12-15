@@ -20,6 +20,8 @@ from uuid import uuid4
 
 import httpx
 from steuerreport_v2.domain.external_http import managed_client
+from steuerreport_v2.domain.binance_journal import journal_candidates
+from steuerreport_v2.domain.solana_mint_evidence import is_direct_token_mint
 from steuerreport_v2.domain.helium_fifo import (
     HeliumFifoPosition,
     helium_fifo_input_binding,
@@ -258,7 +260,7 @@ def raw_backed_fifo_event_ids(store: DuckDbStore) -> set[str]:
 
 
 class WalletFifoPreviewService:
-    METHOD_VERSION = "wallet_asset_preview_v50_verified_cex_transfer"
+    METHOD_VERSION = "wallet_asset_preview_v51_bound_inflow_evidence"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
         {
             "binance_internal_earn_transfer",
@@ -1067,16 +1069,23 @@ class WalletFifoPreviewService:
         processed_transfer_event_ids: set[str] = set()
         reserved_cex_lots: dict[str, tuple[list[WalletFifoPreviewLot], bool]] = {}
         events_by_tx = self._events_by_tx(unpaired_events)
-        positive_events_by_asset: defaultdict[str, list[CanonicalEvent]] = defaultdict(
-            list
+        # Erst nach den belegten Transferpaaren. Keinen Abgang aus Gebühren,
+        # positiven Onchain-Zuflüssen oder gleich hohen Fremdbeständen ableiten.
+        journal_events = [
+            event for event in unpaired_events
+            if event.source == "binance" and event.quantity > 0
+            and event.event_type in {"transfer", "trade"}
+            and event.asset.upper() not in FIAT_TAX_EXCLUDED_ASSETS
+            and event.event_id not in mapped_service_swap_event_ids
+            and (event.account or "").lower() in {"binance", "spot", "funding"}
+        ]
+        journal_sources = journal_candidates(
+            journal_events,
+            self._raw_evidence_map([
+                event.raw_object_id for event in journal_events
+                if event.event_type == "transfer" and event.raw_object_id
+            ]),
         )
-        for candidate in unpaired_events:
-            if (
-                candidate.event_id not in mapped_service_swap_event_ids
-                and candidate.quantity > 0
-                and candidate.asset.upper() not in FIAT_TAX_EXCLUDED_ASSETS
-            ):
-                positive_events_by_asset[candidate.asset.upper()].append(candidate)
         for operation in replay_operations:
             if isinstance(operation, _WalletServiceSwapOperation):
                 created_lots, created_lines, missing, created_transfers = (
@@ -1442,7 +1451,7 @@ class WalletFifoPreviewService:
             if event.event_type == "transfer" and event.quantity > 0:
                 moved, missing = self._process_inferred_cross_pool_transfer_target(
                     target_event=event,
-                    candidate_events=positive_events_by_asset[event.asset.upper()],
+                    source_event=journal_sources.get(event.event_id),
                     lots_by_pool_asset=lots_by_pool_asset,
                 )
                 if moved or missing:
@@ -5388,8 +5397,43 @@ class WalletFifoPreviewService:
     def provenance_priorities(
         self, year: int, *, limit: int = 50
     ) -> WalletFifoProvenancePriorityReport:
-        preview = self.preview(year=year)
-        events = {event.event_id: event for event in self.store.list_canonical_events()}
+        preview = self._provenance_preview(year, self.preview(year=year))
+        return self._provenance_priorities(
+            year, preview, self.store.list_canonical_events(),
+            limit=max(1, min(limit, 500)),
+        )
+
+    def _provenance_preview(
+        self, year: int, preview: WalletFifoPreviewReport
+    ) -> WalletFifoPreviewReport:
+        # Für die UI ist die Liste begrenzt. Die Belegprüfung umfasst auch
+        # spätere Ereignisse desselben Jahres und prüft den vollständigen Stand.
+        if len(preview.transfer_traces) == preview.transfer_traces_count:
+            return preview
+        state = self.replay(as_of=preview.as_of, split_swap_values=True)
+        traces = [
+            trace for trace in state.transfer_traces
+            if reporting_tax_year(trace.event_time) == year
+        ]
+        if (
+            len(traces) != preview.transfer_traces_count
+            or traces[:len(preview.transfer_traces)] != preview.transfer_traces
+            or sum(t.status == "unresolved_inbound_provenance" for t in traces)
+            != preview.unresolved_inbound_provenance_count
+        ):
+            raise ValueError("FIFO-Vorschau hat sich während der Herkunftsprüfung geändert.")
+        return preview.model_copy(update={"transfer_traces": traces})
+
+    def _provenance_priorities(
+        self,
+        year: int,
+        preview: WalletFifoPreviewReport,
+        canonical_events: list[CanonicalEvent],
+        *,
+        limit: int | None,
+        matched_deposit_ids: set[str] | None = None,
+    ) -> WalletFifoProvenancePriorityReport:
+        events = {event.event_id: event for event in canonical_events}
         evidence_preview_traces = [
             trace
             for trace in preview.transfer_traces
@@ -5479,6 +5523,17 @@ class WalletFifoPreviewService:
                 candidate, deposit_history_rows
             )
             deposit_payload = deposit_evidence.payload if deposit_evidence else {}
+            # Ein nach Zeit und Menge gewählter Kandidat allein darf keine
+            # offene Herkunft entfernen. Dafür muss die Buchung selbst passen.
+            if (
+                matched_deposit_ids is not None
+                and deposit_evidence is not None
+                and deposit_evidence.source.lower() == event.source.lower()
+                and event.tx_id
+                and self._payload_str(deposit_payload, "TXID") == event.tx_id
+                and self._payload_decimal(deposit_payload, "Amount") == event.quantity
+            ):
+                matched_deposit_ids.add(event.event_id)
             onchain_tx_id = self._payload_str(deposit_payload, "TXID") or event.tx_id
             deposit_address = self._payload_str(deposit_payload, "Address")
             network = self._payload_str(deposit_payload, "Network")
@@ -5668,7 +5723,7 @@ class WalletFifoPreviewService:
             year=year,
             unresolved_inbound_provenance_count=preview.unresolved_inbound_provenance_count,
             groups_count=len(groups),
-            groups=groups[: max(1, min(limit, 500))],
+            groups=groups[:limit],
             status_breakdown=self._build_provenance_status_breakdown(
                 status_breakdown_items
             ),
@@ -5684,6 +5739,22 @@ class WalletFifoPreviewService:
     def provenance_closure_report(
         self, year: int, *, limit: int = 50
     ) -> WalletFifoYearProvenanceClosureReport:
+        report, _ = self._provenance_closure(year, limit=limit)
+        return report
+
+    def _provenance_closure(
+        self,
+        year: int,
+        *,
+        limit: int = 500,
+        preview: WalletFifoPreviewReport | None = None,
+    ) -> tuple[WalletFifoYearProvenanceClosureReport, frozenset[str]]:
+        """Fachliche Anrechnung nur für tatsächlich offene Zielereignisse.
+
+        Der öffentliche Bericht enthält auch bereits gelöste Nachweise. Für
+        den Methodenbericht werden deren Anzahlen nicht mit offenen Eingängen
+        verrechnet. Die internen Kennungen bleiben außerhalb des API-Vertrags.
+        """
         normalized_limit = max(1, min(limit, 500))
         solana_artifact = self.DEFAULT_SOLANA_PROVENANCE_BATCH_DIR / f"latest_{year}_SOL_provenance_classification.json"
         try:
@@ -5697,12 +5768,21 @@ class WalletFifoPreviewService:
         )
         solana_classifications = self._native_solana_provenance_rows(solana_artifact, year)
         # Recheck the separately stored RPC originals even when the manifest is unchanged.
-        cache_allowed = not any(row.rpc_original_sha256 for row in solana_classifications.values())
+        preview_is_bound = preview is not None
+        cache_allowed = not preview_is_bound and not any(
+            row.rpc_original_sha256 for row in solana_classifications.values()
+        )
         now = time.monotonic()
         cached = self._PROVENANCE_CLOSURE_CACHE.get(cache_key) if cache_allowed else None
         if cached is not None and now - cached[0] <= self._PREVIEW_CACHE_TTL_SECONDS:
-            return cached[1].model_copy(deep=True)
-        priority_report = self.provenance_priorities(year=year, limit=500)
+            return cached[1].model_copy(deep=True), frozenset()
+        preview = self._provenance_preview(year, preview or self.preview(year=year))
+        canonical_events = self.store.list_canonical_events()
+        matched_deposit_ids: set[str] = set()
+        priority_report = self._provenance_priorities(
+            year, preview, canonical_events, limit=None,
+            matched_deposit_ids=matched_deposit_ids,
+        )
         cex_sender = self.cex_sender_ownership_latest(
             year=year, cex="binance", network="SOL"
         )
@@ -5719,18 +5799,46 @@ class WalletFifoPreviewService:
             if decision.asset
         }
         items: list[WalletFifoYearProvenanceClosureItem] = []
-        canonical_events = self.store.list_canonical_events()
-        solana_group_events: dict[tuple[str, str, str | None], list[CanonicalEvent]] = defaultdict(list)
-        if solana_classifications:
-            solana_events_by_id = {
-                event.event_id: event for event in canonical_events
-                if event.source.lower() == "solana_rpc" and event.asset.upper() == "SOL"
-                and self._event_reporting_year(event) == year
-            }
-            for trace in self.preview(year=year).transfer_traces:
-                event = solana_events_by_id.get(trace.target_event_id)
-                if event is not None and trace.status in self.PROVENANCE_EVIDENCE_TRACE_STATUSES:
-                    solana_group_events[(trace.target_pool_id, event.source, event.account)].append(event)
+        # Der Gruppenschlüssel entspricht dem der Prioritätenliste. Ein
+        # Beleg darf höchstens sein eigenes eindeutiges Zielereignis abdecken.
+        events_by_id = {event.event_id: event for event in canonical_events}
+        targets: dict[tuple[str, str, str, str | None], list[CanonicalEvent]] = defaultdict(list)
+        unresolved_ids: set[str] = set()
+        documented_ids: set[str] = set()
+
+        def deposit_key(event: CanonicalEvent) -> tuple[str, str, str | None, Decimal]:
+            return (event.source.lower(), event.asset.upper(), event.tx_id, event.quantity)
+
+        # Derselbe gleich hohe Deposit-Beleg kann bei überlappenden Importen
+        # mehreren Konten zugeordnet sein. Keine automatische Mehrfachdeckung.
+        deposits = Counter(
+            deposit_key(event)
+            for event in canonical_events
+            if event.source.lower() in {"binance", "pionex"}
+            and event.event_type == "transfer" and event.quantity > 0 and event.tx_id
+        )
+        occurrences = Counter(
+            t.target_event_id for t in preview.transfer_traces
+            if t.status in self.PROVENANCE_EVIDENCE_TRACE_STATUSES
+        )
+        for trace in preview.transfer_traces:
+            if trace.status not in self.PROVENANCE_EVIDENCE_TRACE_STATUSES:
+                continue
+            event = events_by_id.get(trace.target_event_id)
+            if (
+                event is None
+                or occurrences[trace.target_event_id] != 1
+                or deposits[deposit_key(event)] > 1
+                or event.asset.upper() != trace.asset.upper()
+                or self._pool_id(event) != trace.target_pool_id
+                or event.quantity != trace.quantity
+                or self._event_reporting_year(event) != year
+            ):
+                continue
+            key = (trace.asset.upper(), trace.target_pool_id, event.source, event.account)
+            targets[key].append(event)
+            if trace.status == "unresolved_inbound_provenance":
+                unresolved_ids.add(event.event_id)
         raw_evidence_by_id = self._raw_evidence_map(
             [
                 event.raw_object_id
@@ -5749,6 +5857,8 @@ class WalletFifoPreviewService:
         manual_cex_deposit_count = 0
         exchange_deposit_history_count = 0
         for group in priority_report.groups:
+            members = targets[(group.asset.upper(), group.pool_id, group.source, group.account)]
+            member_ids = {event.event_id for event in members}
             category = "unresolved_provenance"
             closure_status = "review_required"
             requires_review = True
@@ -5757,9 +5867,9 @@ class WalletFifoPreviewService:
             action = group.recommended_action
             service_swap_record = next(
                 (
-                    service_swap_by_deposit_event_id[sample.event_id]
-                    for sample in group.samples
-                    if sample.event_id in service_swap_by_deposit_event_id
+                    service_swap_by_deposit_event_id[event.event_id]
+                    for event in members
+                    if event.event_id in service_swap_by_deposit_event_id
                 ),
                 None,
             )
@@ -5775,6 +5885,8 @@ class WalletFifoPreviewService:
                 action = "Als Anfangsbestand in der Steuerbeilage ausweisen; nicht als Live-Transfer eskalieren."
             elif service_swap_record is not None:
                 category = "service_mediated_jupiter_swap"
+                if not service_swap_evidence.tax_mapping_ready:
+                    documented_ids.update(member_ids.intersection(service_swap_by_deposit_event_id))
                 closure_status = (
                     "documented_service_mediated_jupiter_swap_tax_mapping_ready"
                     if service_swap_evidence.tax_mapping_ready
@@ -5829,7 +5941,7 @@ class WalletFifoPreviewService:
             elif self._provenance_group_documents_fiat_purchase(
                 year=year,
                 group=group,
-                canonical_events=canonical_events,
+                canonical_events=members,
                 raw_evidence_by_id=raw_evidence_by_id,
             ):
                 category = "fiat_purchase"
@@ -5838,16 +5950,18 @@ class WalletFifoPreviewService:
                 tax_hint = "Belegte Anschaffung gegen Fiat; kein Wallet-/Depot-Transfer und keine steuerneutrale Umbuchung."
                 action = "Als EUR-Anschaffung im Jahresbeleg ausweisen; nicht als offene Transfer-Herkunft eskalieren."
             else:
-                documented_legacy_count = (
-                    self._provenance_group_legacy_hnt_cex_deposit_count(
+                documented_legacy_ids = (
+                    self._provenance_group_legacy_hnt_cex_deposit_ids(
                         year=year,
                         group=group,
-                        canonical_events=canonical_events,
+                        target_events=members,
                         raw_evidence_by_id=raw_evidence_by_id,
                         deposit_history_rows=deposit_history_rows,
                         deposit_history_index=deposit_history_index,
                     )
                 )
+                documented_legacy_count = len(documented_legacy_ids)
+                documented_ids.update(documented_legacy_ids)
                 legacy_cex_deposit_count += documented_legacy_count
                 documented_mirror_count = 0
                 if (
@@ -5872,14 +5986,17 @@ class WalletFifoPreviewService:
                         "fehlende Deposit-History/TXIDs fuer Restereignisse nachziehen."
                     )
                 else:
-                    documented_mirror_count = (
-                        self._provenance_group_legacy_hnt_cex_deposit_mirror_count(
+                    documented_mirror_ids = (
+                        self._provenance_group_legacy_hnt_cex_deposit_mirror_ids(
                             year=year,
                             group=group,
+                            target_events=members,
                             canonical_events=canonical_events,
                             raw_evidence_by_id=raw_evidence_by_id,
                         )
                     )
+                    documented_mirror_count = len(documented_mirror_ids)
+                    documented_ids.update(documented_mirror_ids)
                     legacy_cex_deposit_mirror_count += documented_mirror_count
                     if (
                         documented_mirror_count
@@ -5903,23 +6020,27 @@ class WalletFifoPreviewService:
                             "fehlende Heliumtracker-Gegenbelege fuer Restereignisse nachziehen."
                         )
                     else:
-                        documented_fairspot_count = (
-                            self._provenance_group_fairspot_staking_return_count(
+                        documented_fairspot_ids = (
+                            self._provenance_group_fairspot_staking_return_ids(
                                 year=year,
                                 group=group,
-                                canonical_events=canonical_events,
+                                target_events=members,
                                 raw_evidence_by_id=raw_evidence_by_id,
                             )
                         )
+                        documented_fairspot_count = len(documented_fairspot_ids)
+                        documented_ids.update(documented_fairspot_ids)
                         fairspot_staking_return_count += documented_fairspot_count
-                        documented_external_payment_count = (
-                            self._provenance_group_legacy_hnt_external_payment_count(
+                        documented_external_payment_ids = (
+                            self._provenance_group_legacy_hnt_external_payment_ids(
                                 year=year,
                                 group=group,
-                                canonical_events=canonical_events,
+                                target_events=members,
                                 raw_evidence_by_id=raw_evidence_by_id,
                             )
                         )
+                        documented_external_payment_count = len(documented_external_payment_ids)
+                        documented_ids.update(documented_external_payment_ids)
                         legacy_hnt_external_payment_count += (
                             documented_external_payment_count
                         )
@@ -5980,14 +6101,17 @@ class WalletFifoPreviewService:
                                 "fehlende Sender-Ownership fuer Restereignisse nachziehen."
                             )
                         else:
-                            documented_counterparty_mirror_count = (
-                                self._provenance_group_legacy_counterparty_mirror_count(
+                            documented_counterparty_mirror_ids = (
+                                self._provenance_group_legacy_counterparty_mirror_ids(
                                     year=year,
                                     group=group,
+                                    target_events=members,
                                     canonical_events=canonical_events,
                                     raw_evidence_by_id=raw_evidence_by_id,
                                 )
                             )
+                            documented_counterparty_mirror_count = len(documented_counterparty_mirror_ids)
+                            documented_ids.update(documented_counterparty_mirror_ids)
                             legacy_counterparty_mirror_count += (
                                 documented_counterparty_mirror_count
                             )
@@ -6015,12 +6139,15 @@ class WalletFifoPreviewService:
                                     "dokumentieren; Restereignisse fachlich pruefen."
                                 )
                             else:
-                                documented_redenomination_count = self._provenance_group_binance_btt_bttc_redenomination_count(
+                                documented_redenomination_ids = self._provenance_group_binance_btt_bttc_redenomination_ids(
                                     year=year,
                                     group=group,
+                                    target_events=members,
                                     canonical_events=canonical_events,
                                     raw_evidence_by_id=raw_evidence_by_id,
                                 )
+                                documented_redenomination_count = len(documented_redenomination_ids)
+                                documented_ids.update(documented_redenomination_ids)
                                 token_redenomination_count += (
                                     documented_redenomination_count
                                 )
@@ -6054,14 +6181,16 @@ class WalletFifoPreviewService:
                                 if category != "unresolved_provenance":
                                     pass
                                 else:
-                                    documented_manual_cex_deposit_count = self._provenance_group_manual_cex_deposit_history_count(
+                                    documented_manual_cex_deposit_ids = self._provenance_group_manual_cex_deposit_history_ids(
                                         year=year,
                                         group=group,
-                                        canonical_events=canonical_events,
+                                        target_events=members,
                                         raw_evidence_by_id=raw_evidence_by_id,
                                         deposit_history_rows=deposit_history_rows,
                                         deposit_history_index=deposit_history_index,
                                     )
+                                    documented_manual_cex_deposit_count = len(documented_manual_cex_deposit_ids)
+                                    documented_ids.update(documented_manual_cex_deposit_ids)
                                     manual_cex_deposit_count += (
                                         documented_manual_cex_deposit_count
                                     )
@@ -6096,12 +6225,14 @@ class WalletFifoPreviewService:
                                 if category != "unresolved_provenance":
                                     pass
                                 else:
-                                    documented_exchange_deposit_count = self._provenance_group_exchange_deposit_history_count(
+                                    documented_exchange_deposit_ids = self._provenance_group_exchange_deposit_history_ids(
                                         year=year,
                                         group=group,
-                                        canonical_events=canonical_events,
+                                        target_events=members,
                                         raw_evidence_by_id=raw_evidence_by_id,
                                     )
+                                    documented_exchange_deposit_count = len(documented_exchange_deposit_ids)
+                                    documented_ids.update(documented_exchange_deposit_ids)
                                     exchange_deposit_history_count += (
                                         documented_exchange_deposit_count
                                     )
@@ -6143,9 +6274,13 @@ class WalletFifoPreviewService:
                 if cex_status == "TAX_NEUTRAL_TRANSFER_PENDING_REVIEW":
                     closure_status = "tax_neutral_candidate_review_required"
                     tax_hint = "Potentieller steuerneutraler CEX-Deposit; erst nach Review FIFO fortschreiben."
-                else:
+                elif member_ids and member_ids <= matched_deposit_ids and len(member_ids) == group.events_count:
+                    documented_ids.update(member_ids)
                     closure_status = "unverified_cex_deposit_sender"
                     tax_hint = "Deposit-/CEX-Beleg vorhanden, aber Onchain-Sender nicht als eigene Wallet belegt."
+                else:
+                    documented_ids.update(member_ids.intersection(matched_deposit_ids))
+                    tax_hint = "Einzelne Deposit-Belege fehlen oder sind der Buchung nicht eindeutig zugeordnet."
                 evidence_refs.append(
                     f"/api/v1/tax-years/{year}/cex-sender-ownership-latest?cex=binance&network=SOL"
                 )
@@ -6157,7 +6292,7 @@ class WalletFifoPreviewService:
             ):
                 category = "solana_external_or_unknown_origin"
                 group_rows = self._verified_native_solana_group(
-                    events=solana_group_events[(group.pool_id, group.source, group.account)],
+                    events=members,
                     expected_count=group.events_count,
                     classifications=solana_classifications,
                 )
@@ -6179,6 +6314,7 @@ class WalletFifoPreviewService:
                     )
                 elif group_rows:
                     closure_status = "external_or_unknown_origin_documented"
+                    documented_ids.update(member_ids)
                     tax_hint = "Einzelbelege decken die Gruppe ab. Herkunft und Sender-Ownership bleiben extern oder ungeklärt."
                     action = "Programm-/Service-/Exchange-Kontext belegen; nicht automatisch als Eigenwallet-Transfer behandeln."
                 else:
@@ -6195,10 +6331,38 @@ class WalletFifoPreviewService:
                 )
             elif (
                 category == "unresolved_provenance"
+                and group.source == "solana_rpc"
+                and len(member_ids) == group.events_count
+                and member_ids and member_ids <= unresolved_ids
+                and all(
+                    is_direct_token_mint(event, raw_evidence_by_id.get(event.raw_object_id or ""))
+                    for event in members
+                )
+            ):
+                # Die Ausgabe erklärt die technische Bewegung. Sie darf keine
+                # unbekannte Anschaffung und keinen fingierten Gegenabgang erzeugen.
+                category = "solana_direct_mint"
+                closure_status = "solana_direct_mint_economic_review"
+                requires_review = True
+                tax_hint = (
+                    "Die Solana-Originale belegen eine direkte Ausgabe (MintTo) an "
+                    "das Tokenkonto. Die Wallet hat die Transaktion nicht signiert. "
+                    "Anlass, wirtschaftlicher Wert und steuerliche Einordnung sind offen."
+                )
+                action = (
+                    "Ausgabegrund und Bewertungsbeleg je Token prüfen. Aus der Ausgabe "
+                    "allein folgt weder ein eigener Übertrag noch ein Wert von null."
+                )
+                evidence_refs.append(
+                    f"/api/v1/tax-years/{year}/wallet-fifo-provenance-events"
+                    f"?asset={group.asset}&pool_id={group.pool_id}"
+                )
+            elif (
+                category == "unresolved_provenance"
                 and self._provenance_group_solana_helium_reward_context_count(
                     year=year,
                     group=group,
-                    canonical_events=canonical_events,
+                    canonical_events=members,
                     raw_evidence_by_id=raw_evidence_by_id,
                 )
                 == group.events_count
@@ -6290,7 +6454,7 @@ class WalletFifoPreviewService:
                     ),
                 )
             )
-        shown = items[:normalized_limit]
+        shown = items if preview_is_bound else items[:normalized_limit]
         report = WalletFifoYearProvenanceClosureReport(
             generated_at=datetime.now(timezone.utc),
             year=year,
@@ -6341,7 +6505,7 @@ class WalletFifoPreviewService:
         )
         if cache_allowed:
             self._PROVENANCE_CLOSURE_CACHE[cache_key] = (now, report.model_copy(deep=True))
-        return report
+        return report, frozenset(unresolved_ids & documented_ids)
 
     def _provenance_group_documents_fiat_purchase(
         self,
@@ -6551,23 +6715,23 @@ class WalletFifoPreviewService:
         sender = self.MOONPAY_APPLE_PAY_SOLANA_SENDER
         return bool(sender and all(row.sender_owner == sender for row in rows))
 
-    def _provenance_group_legacy_hnt_cex_deposit_count(
+    def _provenance_group_legacy_hnt_cex_deposit_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
-        canonical_events: list[object],
+        target_events: list[CanonicalEvent],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
         deposit_history_rows: list[WalletFifoOriginRawEvidence],
         deposit_history_index: dict[
             tuple[str, Decimal], list[WalletFifoOriginRawEvidence]
         ],
-    ) -> int:
+    ) -> set[str]:
         if group.asset.upper() != "HNT" or group.source.lower() != "helium":
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == group.source.lower()
             and event.asset.upper() == "HNT"
@@ -6575,8 +6739,8 @@ class WalletFifoPreviewService:
             and event.quantity > 0
         ]
         if not group_events:
-            return 0
-        documented = 0
+            return set()
+        documented: set[str] = set()
         for event in group_events:
             raw_evidence = raw_evidence_by_id.get(event.raw_object_id or "")
             payload = raw_evidence.payload if raw_evidence is not None else {}
@@ -6618,29 +6782,29 @@ class WalletFifoPreviewService:
                 deposit_payload, "Address"
             ):
                 continue
-            documented += 1
-        return min(documented, group.events_count)
+            documented.add(event.event_id)
+        return documented
 
-    def _provenance_group_legacy_hnt_external_payment_count(
+    def _provenance_group_legacy_hnt_external_payment_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
-        canonical_events: list[object],
+        target_events: list[CanonicalEvent],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
-    ) -> int:
+    ) -> set[str]:
         if group.asset.upper() != "HNT" or group.source.lower() != "helium":
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == group.source.lower()
             and event.asset.upper() == "HNT"
             and self._pool_id(event) == group.pool_id
             and event.quantity > 0
         ]
-        documented = 0
+        documented: set[str] = set()
         for event in group_events:
             evidence = raw_evidence_by_id.get(event.raw_object_id or "")
             payload = evidence.payload if evidence is not None else {}
@@ -6683,22 +6847,22 @@ class WalletFifoPreviewService:
                 payload, "transaction_hash"
             ) and not self._payload_str(payload, "TXID"):
                 continue
-            documented += 1
-        return min(documented, group.events_count)
+            documented.add(event.event_id)
+        return documented
 
-    def _provenance_group_exchange_deposit_history_count(
+    def _provenance_group_exchange_deposit_history_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
-        canonical_events: list[object],
+        target_events: list[CanonicalEvent],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
-    ) -> int:
+    ) -> set[str]:
         if group.source.lower() not in {"pionex"}:
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == group.source.lower()
             and event.asset.upper() == group.asset.upper()
@@ -6706,8 +6870,8 @@ class WalletFifoPreviewService:
             and event.quantity > 0
         ]
         if not group_events:
-            return 0
-        documented = 0
+            return set()
+        documented: set[str] = set()
         for event in group_events:
             evidence = raw_evidence_by_id.get(event.raw_object_id or "")
             if evidence is None:
@@ -6722,42 +6886,50 @@ class WalletFifoPreviewService:
                 or self._payload_str(payload, "Asset")
                 or ""
             ).upper()
-            if payload_asset and payload_asset != group.asset.upper():
+            receipt_tx = (
+                self._payload_str(payload, "txid")
+                or self._payload_str(payload, "TXID")
+                or self._payload_str(payload, "TxID")
+            )
+            if (
+                evidence.source.lower() != event.source.lower()
+                or not event.tx_id
+                or receipt_tx != event.tx_id
+                or payload_asset != group.asset.upper()
+            ):
                 continue
             payload_amount = self._payload_decimal(payload, "amount")
             if payload_amount is None:
                 payload_amount = self._payload_decimal(payload, "Amount")
-            if payload_amount is not None and abs(
-                payload_amount - event.quantity
-            ) > Decimal("0.00000001"):
+            if payload_amount != event.quantity:
                 continue
-            documented += 1
-        return min(documented, group.events_count)
+            documented.add(event.event_id)
+        return documented
 
-    def _provenance_group_manual_cex_deposit_history_count(
+    def _provenance_group_manual_cex_deposit_history_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
-        canonical_events: list[object],
+        target_events: list[CanonicalEvent],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
         deposit_history_rows: list[WalletFifoOriginRawEvidence],
         deposit_history_index: dict[
             tuple[str, Decimal], list[WalletFifoOriginRawEvidence]
         ],
-    ) -> int:
+    ) -> set[str]:
         if group.source.lower() != "manual-csv":
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == group.source.lower()
             and event.asset.upper() == group.asset.upper()
             and self._pool_id(event) == group.pool_id
             and event.quantity > 0
         ]
-        documented = 0
+        documented: set[str] = set()
         for event in group_events:
             evidence = raw_evidence_by_id.get(event.raw_object_id or "")
             payload = evidence.payload if evidence is not None else {}
@@ -6795,8 +6967,8 @@ class WalletFifoPreviewService:
                 deposit_payload, "Address"
             ):
                 continue
-            documented += 1
-        return min(documented, group.events_count)
+            documented.add(event.event_id)
+        return documented
 
     def _payload_is_exchange_deposit_history(self, payload: dict[str, object]) -> bool:
         tx_type = (
@@ -6825,19 +6997,20 @@ class WalletFifoPreviewService:
         )
         return bool(txid and network and timestamp)
 
-    def _provenance_group_binance_btt_bttc_redenomination_count(
+    def _provenance_group_binance_btt_bttc_redenomination_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
+        target_events: list[CanonicalEvent],
         canonical_events: list[object],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
-    ) -> int:
+    ) -> set[str]:
         if group.source.lower() != "binance" or group.asset.upper() != "BTTC":
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == "binance"
             and event.asset.upper() == "BTTC"
@@ -6853,7 +7026,7 @@ class WalletFifoPreviewService:
             and self._pool_id(event) == group.pool_id
             and event.quantity < 0
         ]
-        documented = 0
+        documented: set[str] = set()
         for event in group_events:
             evidence = raw_evidence_by_id.get(event.raw_object_id or "")
             payload = evidence.payload if evidence is not None else {}
@@ -6866,8 +7039,8 @@ class WalletFifoPreviewService:
                 outflows=outflows,
                 raw_evidence_by_id=raw_evidence_by_id,
             ):
-                documented += 1
-        return min(documented, group.events_count)
+                documented.add(event.event_id)
+        return documented
 
     def _matching_btt_bttc_redenomination_outflow(
         self,
@@ -6897,19 +7070,20 @@ class WalletFifoPreviewService:
             return outflow
         return None
 
-    def _provenance_group_legacy_hnt_cex_deposit_mirror_count(
+    def _provenance_group_legacy_hnt_cex_deposit_mirror_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
+        target_events: list[CanonicalEvent],
         canonical_events: list[object],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
-    ) -> int:
+    ) -> set[str]:
         if group.asset.upper() != "HNT" or group.source.lower() != "binance":
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == group.source.lower()
             and event.asset.upper() == "HNT"
@@ -6917,7 +7091,7 @@ class WalletFifoPreviewService:
             and event.quantity > 0
         ]
         if not group_events:
-            return 0
+            return set()
         helium_events = [
             event
             for event in canonical_events
@@ -6926,7 +7100,7 @@ class WalletFifoPreviewService:
             and event.asset.upper() == "HNT"
             and event.quantity > 0
         ]
-        documented = 0
+        documented: set[str] = set()
         for event in group_events:
             deposit_evidence = raw_evidence_by_id.get(event.raw_object_id or "")
             deposit_payload = (
@@ -6941,8 +7115,8 @@ class WalletFifoPreviewService:
                 helium_events=helium_events,
                 raw_evidence_by_id=raw_evidence_by_id,
             ):
-                documented += 1
-        return min(documented, group.events_count)
+                documented.add(event.event_id)
+        return documented
 
     def _matching_legacy_hnt_binance_outflow(
         self,
@@ -6972,26 +7146,26 @@ class WalletFifoPreviewService:
             return helium_event
         return None
 
-    def _provenance_group_fairspot_staking_return_count(
+    def _provenance_group_fairspot_staking_return_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
-        canonical_events: list[object],
+        target_events: list[CanonicalEvent],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
-    ) -> int:
+    ) -> set[str]:
         if group.asset.upper() != "HNT" or group.source.lower() != "helium":
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == group.source.lower()
             and event.asset.upper() == "HNT"
             and self._pool_id(event) == group.pool_id
             and event.quantity > 0
         ]
-        documented = 0
+        documented: set[str] = set()
         for event in group_events:
             evidence = raw_evidence_by_id.get(event.raw_object_id or "")
             payload = evidence.payload if evidence is not None else {}
@@ -7024,24 +7198,25 @@ class WalletFifoPreviewService:
                 payload, "transaction_hash"
             ) and not self._payload_str(payload, "TXID"):
                 continue
-            documented += 1
-        return min(documented, group.events_count)
+            documented.add(event.event_id)
+        return documented
 
-    def _provenance_group_legacy_counterparty_mirror_count(
+    def _provenance_group_legacy_counterparty_mirror_ids(
         self,
         *,
         year: int,
         group: WalletFifoProvenancePriorityGroup,
+        target_events: list[CanonicalEvent],
         canonical_events: list[object],
         raw_evidence_by_id: dict[str, WalletFifoOriginRawEvidence | None],
-    ) -> int:
+    ) -> set[str]:
         if group.asset.upper() != "HNT" or group.source.lower() != "helium":
-            return 0
+            return set()
         if group.pool_id == f"helium:{self.MAIN_HELIUM_LEGACY_WALLET}":
-            return 0
+            return set()
         group_events = [
             event
-            for event in canonical_events
+            for event in target_events
             if self._event_reporting_year(event) == year
             and event.source.lower() == group.source.lower()
             and event.asset.upper() == "HNT"
@@ -7057,15 +7232,15 @@ class WalletFifoPreviewService:
             and event.account == self.MAIN_HELIUM_LEGACY_WALLET
             and event.quantity < 0
         ]
-        documented = 0
+        documented: set[str] = set()
         for event in group_events:
             if self._matching_legacy_main_outflow(
                 target_event=event,
                 main_outflows=main_outflows,
                 raw_evidence_by_id=raw_evidence_by_id,
             ):
-                documented += 1
-        return min(documented, group.events_count)
+                documented.add(event.event_id)
+        return documented
 
     def _matching_legacy_main_outflow(
         self,
@@ -12992,7 +13167,7 @@ class WalletFifoPreviewService:
         self,
         *,
         target_event: CanonicalEvent,
-        candidate_events: list[CanonicalEvent],
+        source_event: CanonicalEvent | None,
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
     ) -> tuple[list[WalletFifoTransferTrace], list[WalletFifoPreviewUnmatched]]:
         asset = target_event.asset.upper()
@@ -13000,14 +13175,14 @@ class WalletFifoPreviewService:
         if target_quantity <= 0 or asset in FIAT_TAX_EXCLUDED_ASSETS:
             return [], []
         target_pool = self._pool_id(target_event)
-        source_event = self._inferred_cross_pool_source_event(
-            target_event=target_event,
-            candidate_events=candidate_events,
-            lots_by_pool_asset=lots_by_pool_asset,
-        )
         if source_event is None:
             return [], []
         source_pool = self._pool_id(source_event)
+        source_lots = lots_by_pool_asset[(source_pool, asset)]
+        if source_pool == target_pool or sum(
+            (lot.quantity_remaining for lot in source_lots), Decimal("0")
+        ) < target_quantity:
+            return [], []
         moved_lots, missing = self._move_lots(
             source_event=CanonicalEvent(
                 event_id=f"inferred:{source_event.event_id}:source",
@@ -13026,7 +13201,7 @@ class WalletFifoPreviewService:
             target_event=target_event,
             asset=asset,
             quantity=target_quantity,
-            source_lots=lots_by_pool_asset[(source_pool, asset)],
+            source_lots=source_lots,
             target_lots=lots_by_pool_asset[(target_pool, asset)],
         )
         return [
@@ -13048,60 +13223,11 @@ class WalletFifoPreviewService:
                 status="inferred_cross_pool"
                 if not missing
                 else "inferred_cross_pool_partial",
+                evidence_status="journal_candidate_review",
                 source_event_id=source_event.event_id,
                 target_event_id=target_event.event_id,
             )
         ], missing
-
-    def _inferred_cross_pool_source_event(
-        self,
-        *,
-        target_event: CanonicalEvent,
-        candidate_events: list[CanonicalEvent],
-        lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
-    ) -> CanonicalEvent | None:
-        asset = target_event.asset.upper()
-        target_pool = self._pool_id(target_event)
-        target_time = self._as_utc(target_event.event_time)
-        window_start = target_time - timedelta(days=180)
-        candidates: list[tuple[int, int, CanonicalEvent]] = []
-        for event in candidate_events:
-            if event.event_id == target_event.event_id:
-                continue
-            if event.asset.upper() != asset or event.quantity <= 0:
-                continue
-            event_time = self._as_utc(event.event_time)
-            if not (window_start <= event_time <= target_time):
-                continue
-            source_pool = self._pool_id(event)
-            if source_pool == target_pool:
-                continue
-            amount_delta = abs(event.quantity - target_event.quantity)
-            if amount_delta > self._transfer_match_tolerance(asset):
-                continue
-            available = sum(
-                (
-                    lot.quantity_remaining
-                    for lot in lots_by_pool_asset[(source_pool, asset)]
-                ),
-                Decimal("0"),
-            )
-            if available < target_event.quantity:
-                continue
-            same_source_penalty = 0 if event.source == target_event.source else 50
-            tx_penalty = (
-                0
-                if event.tx_id
-                and target_event.tx_id
-                and event.tx_id == target_event.tx_id
-                else 10
-            )
-            seconds = int((target_time - event_time).total_seconds())
-            candidates.append((same_source_penalty + tx_penalty, seconds, event))
-        if not candidates:
-            return None
-        candidates.sort(key=lambda item: (item[0], item[1], item[2].event_id))
-        return candidates[0][2]
 
     @staticmethod
     def _transfer_match_tolerance(asset: str) -> Decimal:

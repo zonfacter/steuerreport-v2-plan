@@ -2533,93 +2533,31 @@ class TaxMethodologyService:
             year=year,
             unmatched_count=wallet_fifo.unmatched_count,
         )
-        wallet_fifo_documented_non_live_count = self._documented_non_live_count(
-            wallet_fifo_service,
-            year=year,
-            unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-        )
-        wallet_fifo_documented_fiat_purchase_count = (
-            self._documented_fiat_purchase_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
+        # Dokumentierte Vorgänge können im FIFO bereits geklärt sein. Der
+        # Informationsumfang ist deshalb vom belegten Teil der offenen Menge
+        # zu trennen. Nur die Schnittmenge der Ereignis-IDs mindert die Lücke.
+        unresolved_count = wallet_fifo.unresolved_inbound_provenance_count
+        closure = None
+        if unresolved_count:
+            closure, covered = wallet_fifo_service._provenance_closure(
+                year, preview=wallet_fifo,
             )
+            unresolved_count -= len(covered)
+        wallet_fifo_documented_fiat_purchase_count = sum(
+            1
+            for event in self.store.list_canonical_events()
+            if reporting_tax_year(event.event_time) == year
+            and wallet_fifo_service._is_documented_fiat_purchase(event)
         )
-        wallet_fifo_documented_legacy_cex_deposit_count = (
-            self._documented_legacy_cex_deposit_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
+
+        def count_documented(status: str) -> int:
+            if closure is None:
+                return 0
+            return sum(
+                item.events_count for item in closure.items
+                if item.closure_status == status
             )
-        )
-        wallet_fifo_documented_legacy_cex_deposit_mirror_count = (
-            self._documented_legacy_cex_deposit_mirror_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_fairspot_staking_return_count = (
-            self._documented_fairspot_staking_return_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_legacy_counterparty_mirror_count = (
-            self._documented_legacy_counterparty_mirror_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_exchange_deposit_history_count = (
-            self._documented_exchange_deposit_history_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_legacy_hnt_external_payment_count = (
-            self._documented_legacy_hnt_external_payment_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_token_redenomination_count = (
-            self._documented_token_redenomination_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_manual_cex_deposit_count = (
-            self._documented_manual_cex_deposit_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_external_or_unknown_count = (
-            self._documented_external_or_unknown_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_unverified_cex_count = (
-            self._documented_unverified_cex_count(
-                wallet_fifo_service,
-                year=year,
-                unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-            )
-        )
-        wallet_fifo_documented_service_swap_count = self._documented_service_swap_count(
-            wallet_fifo_service,
-            year=year,
-            unresolved_count=wallet_fifo.unresolved_inbound_provenance_count,
-        )
+
         asset_fifo_review = self.tax_years.asset_fifo_correction_review(
             year,
             limit=200,
@@ -2646,32 +2584,45 @@ class TaxMethodologyService:
             wallet_fifo_provider_basis_gap_count=wallet_fifo_provider_basis_gap_count,
             wallet_fifo_unexplained_unmatched_count=wallet_fifo_unexplained_unmatched_count,
             wallet_fifo_delta_eur=wallet_fifo.delta_gain_loss_eur,
-            wallet_fifo_unresolved_provenance_count=wallet_fifo.unresolved_inbound_provenance_count,
-            wallet_fifo_documented_non_live_count=wallet_fifo_documented_non_live_count,
+            wallet_fifo_unresolved_provenance_count=unresolved_count,
+            wallet_fifo_direct_mint_count=count_documented("solana_direct_mint_economic_review"),
+            wallet_fifo_documented_non_live_count=count_documented(
+                "documented_non_live_opening_balance"
+            ),
             wallet_fifo_documented_fiat_purchase_count=wallet_fifo_documented_fiat_purchase_count,
-            wallet_fifo_documented_legacy_cex_deposit_count=wallet_fifo_documented_legacy_cex_deposit_count,
+            wallet_fifo_documented_legacy_cex_deposit_count=(
+                closure.documented_legacy_cex_deposit_count if closure else 0
+            ),
             wallet_fifo_documented_legacy_cex_deposit_mirror_count=(
-                wallet_fifo_documented_legacy_cex_deposit_mirror_count
+                closure.documented_legacy_cex_deposit_mirror_count if closure else 0
             ),
             wallet_fifo_documented_fairspot_staking_return_count=(
-                wallet_fifo_documented_fairspot_staking_return_count
+                closure.documented_fairspot_staking_return_count if closure else 0
             ),
             wallet_fifo_documented_legacy_counterparty_mirror_count=(
-                wallet_fifo_documented_legacy_counterparty_mirror_count
+                closure.documented_legacy_counterparty_mirror_count if closure else 0
             ),
             wallet_fifo_documented_exchange_deposit_history_count=(
-                wallet_fifo_documented_exchange_deposit_history_count
+                closure.documented_exchange_deposit_history_count if closure else 0
             ),
             wallet_fifo_documented_legacy_hnt_external_payment_count=(
-                wallet_fifo_documented_legacy_hnt_external_payment_count
+                closure.documented_legacy_hnt_external_payment_count if closure else 0
             ),
             wallet_fifo_documented_token_redenomination_count=(
-                wallet_fifo_documented_token_redenomination_count
+                closure.documented_token_redenomination_count if closure else 0
             ),
-            wallet_fifo_documented_manual_cex_deposit_count=wallet_fifo_documented_manual_cex_deposit_count,
-            wallet_fifo_documented_external_or_unknown_count=wallet_fifo_documented_external_or_unknown_count,
-            wallet_fifo_documented_unverified_cex_count=wallet_fifo_documented_unverified_cex_count,
-            wallet_fifo_documented_service_swap_count=wallet_fifo_documented_service_swap_count,
+            wallet_fifo_documented_manual_cex_deposit_count=(
+                closure.documented_manual_cex_deposit_count if closure else 0
+            ),
+            wallet_fifo_documented_external_or_unknown_count=count_documented(
+                "external_or_unknown_origin_documented"
+            ),
+            wallet_fifo_documented_unverified_cex_count=count_documented(
+                "unverified_cex_deposit_sender"
+            ),
+            wallet_fifo_documented_service_swap_count=count_documented(
+                "documented_service_mediated_jupiter_swap_tax_mapping_review"
+            ),
             asset_fifo_possible_recalculation_count=asset_fifo_review.possible_recalculation_assets_count,
             asset_fifo_attribution_review_count=asset_fifo_review.attribution_review_assets_count,
             gain_evidence_price_delta_lines_count=(
@@ -2820,182 +2771,6 @@ class TaxMethodologyService:
         classified_count = len(current_provider_ids) + len(sequencing_ids)
         unexplained_count = max(0, unmatched_count - classified_count)
         return len(sequencing_ids), len(current_provider_ids), unexplained_count
-
-    def _documented_fiat_purchase_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        _ = unresolved_count
-        return sum(
-            1
-            for event in self.store.list_canonical_events()
-            if reporting_tax_year(event.event_time) == year
-            and wallet_fifo_service._is_documented_fiat_purchase(event)
-        )
-
-    def _documented_non_live_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return sum(
-            item.events_count
-            for item in closure.items
-            if item.closure_status == "documented_non_live_opening_balance"
-        )
-
-    def _documented_legacy_cex_deposit_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_legacy_cex_deposit_count
-
-    def _documented_legacy_cex_deposit_mirror_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_legacy_cex_deposit_mirror_count
-
-    def _documented_fairspot_staking_return_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_fairspot_staking_return_count
-
-    def _documented_legacy_counterparty_mirror_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_legacy_counterparty_mirror_count
-
-    def _documented_exchange_deposit_history_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_exchange_deposit_history_count
-
-    def _documented_legacy_hnt_external_payment_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_legacy_hnt_external_payment_count
-
-    def _documented_token_redenomination_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_token_redenomination_count
-
-    def _documented_manual_cex_deposit_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return closure.documented_manual_cex_deposit_count
-
-    def _documented_external_or_unknown_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return sum(
-            item.events_count
-            for item in closure.items
-            if item.closure_status == "external_or_unknown_origin_documented"
-        )
-
-    def _documented_unverified_cex_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return sum(
-            item.events_count
-            for item in closure.items
-            if item.closure_status == "unverified_cex_deposit_sender"
-        )
-
-    def _documented_service_swap_count(
-        self,
-        wallet_fifo_service: WalletFifoPreviewService,
-        *,
-        year: int,
-        unresolved_count: int,
-    ) -> int:
-        if unresolved_count <= 0:
-            return 0
-        closure = wallet_fifo_service.provenance_closure_report(year=year, limit=500)
-        return sum(
-            item.events_count
-            for item in closure.items
-            if item.closure_status
-            == "documented_service_mediated_jupiter_swap_tax_mapping_review"
-        )
 
     def _is_documented_exchange_sequencing_gap(
         self,
@@ -3217,6 +2992,7 @@ class TaxMethodologyService:
         wallet_fifo_documented_service_swap_count: int,
         asset_fifo_possible_recalculation_count: int,
         asset_fifo_attribution_review_count: int,
+        wallet_fifo_direct_mint_count: int = 0,
         gain_evidence_price_delta_lines_count: int = 0,
         gain_evidence_material_price_delta_eur: Decimal = Decimal("0"),
         gain_evidence_open_price_delta_eur: Decimal = Decimal("0"),
@@ -3340,23 +3116,6 @@ class TaxMethodologyService:
                     blocks_bmf_ready=False,
                 )
             )
-        unresolved_after_documented_fiat = max(
-            0,
-            wallet_fifo_unresolved_provenance_count
-            - wallet_fifo_documented_non_live_count
-            - wallet_fifo_documented_fiat_purchase_count
-            - wallet_fifo_documented_legacy_cex_deposit_count
-            - wallet_fifo_documented_legacy_cex_deposit_mirror_count
-            - wallet_fifo_documented_fairspot_staking_return_count
-            - wallet_fifo_documented_legacy_counterparty_mirror_count
-            - wallet_fifo_documented_exchange_deposit_history_count
-            - wallet_fifo_documented_legacy_hnt_external_payment_count
-            - wallet_fifo_documented_token_redenomination_count
-            - wallet_fifo_documented_manual_cex_deposit_count
-            - wallet_fifo_documented_external_or_unknown_count
-            - wallet_fifo_documented_unverified_cex_count
-            - wallet_fifo_documented_service_swap_count,
-        )
         if wallet_fifo_documented_non_live_count:
             gaps.append(
                 TaxMethodologyGap(
@@ -3606,23 +3365,32 @@ class TaxMethodologyService:
                     blocks_bmf_ready=False,
                 )
             )
-        if unresolved_after_documented_fiat:
+        if wallet_fifo_unresolved_provenance_count:
+            message = (
+                f"Bei {wallet_fifo_unresolved_provenance_count} Wallet- oder Depotzugängen "
+                "ist die FIFO-Zuordnung noch vorläufig."
+            )
+            action = "Herkunft mit Ein- oder Auszahlungsbeleg, Onchain-Nachweis oder belegtem Anfangsbestand klären."
+            endpoint = "wallet-fifo-origin-trace"
+            if wallet_fifo_direct_mint_count:
+                message += (
+                    f" Davon sind {wallet_fifo_direct_mint_count} direkte Token-Ausgaben "
+                    "(MintTo) auf Solana. Anlass und wirtschaftlicher Wert bleiben offen."
+                )
+                mint_action = "Bei direkten Ausgaben den Ausgabegrund und den Wert je Token prüfen."
+                action = (
+                    mint_action if wallet_fifo_direct_mint_count == wallet_fifo_unresolved_provenance_count
+                    else f"{mint_action} {action}"
+                )
+                endpoint = "wallet-fifo-provenance-closure"
             gaps.append(
                 TaxMethodologyGap(
                     code="wallet_fifo_unresolved_inbound_provenance",
                     severity="blocker",
-                    message=(
-                        f"{unresolved_after_documented_fiat} Wallet-/Depot-FIFO-"
-                        "Zufluss/Zufluesse wurden nur provisorisch fortgeschrieben; "
-                        "die Herkunft ist noch nicht als eigener Transfer, Bridge "
-                        "oder Anfangsbestand belegt."
-                    ),
-                    count=unresolved_after_documented_fiat,
-                    action=(
-                        "Herkunft mit Withdrawal-/Deposit-/Onchain-Beleg verknuepfen "
-                        "oder als belegten Anfangsbestand fachlich entscheiden."
-                    ),
-                    evidence_ref=f"/api/v1/tax-years/{year}/wallet-fifo-origin-trace",
+                    message=message,
+                    count=wallet_fifo_unresolved_provenance_count,
+                    action=action,
+                    evidence_ref=f"/api/v1/tax-years/{year}/{endpoint}",
                     blocks_bmf_ready=True,
                 )
             )

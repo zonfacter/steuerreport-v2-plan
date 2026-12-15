@@ -53,6 +53,33 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
 5. **Hinweise und Steuerjahr.** Herkunft, Anschaffung und Gebühren
    ungeklärter Buchungen prüfen. Bei Transfers Ausgang, Eingang und
    übernommene FIFO-Lose einschließlich der Vorjahre vergleichen.
+   Die Wallet-Vorschau v51 unterscheidet Journalhinweise von bestätigten
+   Überträgen. Gebühren, Erträge und zwei positive Onchain-Zugänge
+   begründen keinen Gegenabgang. Steht ein Journalvorschlag im Bericht,
+   Kontoinhaber und Gegenbuchung gesondert prüfen. Ein Börsenbeleg zu
+   einer anderen Transaktion schließt eine offene Herkunft nicht.
+
+   Für Binance werden die Spot-Einträge mit Einzahlungs- oder Kaufhistorie
+   je Token und Menge verglichen. Als Vorschlag kommt nur ein eindeutiges
+   Paar innerhalb einer Minute mit passenden Belegfeldern infrage.
+   Beim Kauf muss die Transaktionskennung im Journal stehen. Mehrere
+   Benutzerkennungen oder konkurrierende Buchungen verhindern diesen
+   Vorschlag. Bei Funding und Spot ist ein Fiatkauf desselben Kontokontexts
+   höchstens einen Tag lang als möglicher Ursprung sichtbar. Diese Fenster
+   dienen der Suche und begründen keine steuerliche Entscheidung.
+
+   Für eine direkte [Token-Ausgabe auf Solana](https://solana.com/developers/docs/tokens/basics/mint-tokens)
+   zeigt der Methodenbericht bei passendem Original den Hinweis „MintTo“.
+   Die gruppierte Belegprüfung unter
+   `GET /api/v1/tax-years/{year}/wallet-fifo-provenance-closure` nennt den
+   Token und die Anzahl. Der Nachweis umfasst Signatur, Zeitpunkt, Mint,
+   Empfängerkonto, Betragsänderung und die gespeicherte Prüfkennung.
+   Ausgabegrund und wirtschaftlichen Wert je Token klären. Die Anwendung
+   leitet daraus keinen eigenen Übertrag und keine Wertlosigkeit ab.
+   Die Prüfung umfasst die vollständige Herkunftsliste,
+   auch wenn die Vorschau höchstens 1.000 Transferdetails zeigt.
+
+
    Nach einer sachlichen Änderung das Jahr neu berechnen und den
    Methodenstand an die aktuellen Eingaben binden. Ein kleiner Rest
    bleibt nachvollziehbar. Fehlende Anschaffungskosten werden durch
@@ -69,6 +96,7 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
 
 | Bereich | Reproduzierbarer Nachweis |
 | --- | --- |
+| Herkunft und Wallet-FIFO | [Teilbelege, Kontentrennung und Listengrenze](../tests/unit/test_tax_methodology.py) sowie [MintTo und Binance-Journal](../tests/unit/test_wallet_fifo_coverage.py) |
 | Bitget USDT-M | [Long und Short, Rohbeleg, Vorzeichen und Reimport](../tests/unit/test_bitget_product_routes.py) |
 | Bitget Spot | [Finanzbuch, Ausführungen, Mehrfachausführung, Gebühren und Reimport](../tests/unit/test_bitget_support_postings.py) |
 | Importarchiv | [Kontozuordnung, Dateihash und Trennung der Belegkopien](../tests/unit/test_archived_import_roles.py) |

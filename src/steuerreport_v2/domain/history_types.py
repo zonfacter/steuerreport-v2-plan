@@ -1,7 +1,9 @@
 """Interne, geheimnisfreie Seitenvertraege fuer automatische Historienabrufe."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+import hashlib
+import json
 from datetime import datetime
 from typing import Callable
 
@@ -37,6 +39,18 @@ class HistoryRecord:
     source: str
     rows: list[dict[str, object]]
     raw: dict[str, object]
+
+
+def canonical_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def record_digest(record: HistoryRecord) -> str:
+    # Der Hash bindet die Transaktion. Abrufseiten und Zeitfenster können sich
+    # bei einem unveränderten Reimport unterscheiden.
+    raw = record.raw.get("transaction") if record.source == "solana_rpc" else record.raw.get("payload", record.raw)
+    value = {**asdict(record), "raw": raw}
+    return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
