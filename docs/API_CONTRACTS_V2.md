@@ -1047,6 +1047,26 @@ bleibt er sichtbar und wird nicht durch den alten Snapshotstatus verdeckt.
 Bekannte Authentifizierungsfehler wie `APIKEY_EXPIRED` liefern direkt die
 Aktion, den Key im V2 Secret Store zu erneuern.
 
+Für Pionex übernehmen Kontotest, Abruf und Handelsimport den sicheren Code
+`pionex_apikey_expired` ausschließlich aus einer expliziten Negativantwort mit
+`APIKEY_EXPIRED` oder `API_KEY_EXPIRED`. Der Freitext des Anbieters wird verworfen.
+Der Import bietet dafür keine automatische Fortsetzung an. Nach dem Wechsel des
+Lesezugangs die Verbindung testen und den Abruf neu anstoßen. Ein Zugriff auf
+[Handelsbestände](https://pionex-doc.gitbook.io/apidocs/restful/account/get-balance)
+umfasst weder Bots noch Earn. Fehlerhafte Einträge oder eine fehlende Liste
+liefern `pionex_balance_rows_invalid` bzw. `pionex_balance_rows_missing`.
+Eine Antwort ohne bestätigten Erfolg liefert `pionex_balance_api_error`.
+
+Für die Saldenanzeige und den zuletzt gespeicherten Abgleich bestimmt der
+letzte erfolgreiche Lauf den Zeitpunkt. Eine bestätigte Leermeldung
+(`empty_response`) hat keine Positionszeilen. Sie ersetzt einen älteren Saldo
+im Dashboard und im Vergleich. Weder ein Fehler noch ein unvollständiges
+Ergebnis bedeutet einen bestätigten Leerbestand. Vorhandene Rohdaten,
+Historie und FIFO-Lose bleiben unverändert. Bei einem veralteten Bezug
+gelten die bisherigen Fristregeln des Portfolios. Ein leerer aktueller
+Börsenbestand verdrängt nur die Buchungswerte dieser Quelle, wenn das
+Dashboard sonst auf die Buchungen zurückgreift.
+
 `GET /api/v1/sources/registry/config`
 
 Liefert die versionierte Registry aus `configs/source_registry.json`. Jeder

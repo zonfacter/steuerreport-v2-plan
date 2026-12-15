@@ -31,7 +31,7 @@ from steuerreport_v2.domain.account_aliases import (
     build_account_alias_map,
     canonical_account_label,
 )
-from steuerreport_v2.domain.portfolio import PortfolioService
+from steuerreport_v2.domain.portfolio import LiveBalanceReference, PortfolioService
 from steuerreport_v2.domain.pionex_reconciliation import (
     PionexHntReconciliationService,
 )
@@ -42,30 +42,22 @@ from steuerreport_v2.domain.valuation import PriceCoverageService
 
 
 class CockpitService:
-    EXPECTED_ZERO_SOURCES = {"Bitget", "Pionex"}
-    CEX_LIVE_CONNECTORS = {"binance", "bitget", "pionex"}
-    LIVE_STALE_AFTER_DAYS = 3
-    CONNECTOR_BY_SOURCE = {
-        "Binance": "binance",
-        "Bitget": "bitget",
-        "Pionex": "pionex",
-        ('Jup Wallet ' + private_alias('secondary_solana_wallet', 4, 3, '...')): "jup_wallet",
-        ('Solana Wallet ' + private_alias('primary_solana_wallet', 6, 4, '...')): "solana_wallet",
-    }
+    CONNECTOR_BY_SOURCE = PortfolioService.LIVE_CONNECTOR_BY_SOURCE_GROUP
 
     def __init__(self, store: DuckDbStore) -> None:
         self.store = store
-        self._latest_live_snapshot_cache: dict[str, datetime | None] = {}
 
     def summary(self) -> CockpitSummary:
         generated_at = datetime.now(timezone.utc)
+        # Positionen, Gesamtwert und Quellen beziehen sich auf dieselbe Antwort.
+        references = self._live_references()
         with ThreadPoolExecutor(max_workers=7) as executor:
             sources_future = executor.submit(self._source_overview_light)
             price_future = executor.submit(lambda: PriceCoverageService(self.store).report())
             evidence_future = executor.submit(lambda: self._evidence_health(ReviewService(self.store)))
-            source_live_future = executor.submit(self._source_live_values)
+            source_live_future = executor.submit(self._source_live_values, references)
             pipeline_future = executor.submit(self._pipeline_status)
-            top_assets_future = executor.submit(self._top_current_assets)
+            top_assets_future = executor.submit(self._top_current_assets, references)
             current_missing_future = executor.submit(self._current_missing_price_assets)
 
             sources = sources_future.result()
@@ -77,13 +69,14 @@ class CockpitService:
             current_missing_assets = current_missing_future.result()
 
         review = self._review_gate_light(price_report)
-        live = self._live_reconciliation_status(sources.groups, source_live)
+        live = self._live_reconciliation_status(sources.groups, source_live, references)
         cockpit_value_eur = sum((asset.value_eur for asset in top_assets), Decimal("0"))
         if not top_assets:
             fallback_groups = [
                 group
                 for group in sources.groups
                 if group.source_group not in PortfolioService.EXPECTED_ZERO_SOURCES
+                and source_live.get(group.source_group, {}).get("live_value_eur") is None
             ]
             cockpit_value_eur = sum(
                 (group.value_eur for group in fallback_groups),
@@ -108,6 +101,7 @@ class CockpitService:
             display_value_basis=(
                 "live_api"
                 if any(asset.value_basis == "live_api" for asset in top_assets)
+                or (not top_assets and any(r.current and r.confirmed_empty for r in references.values()))
                 else "calculated_ledger"
             ),
             calculated_value_eur=sources.total_value_eur,
@@ -612,62 +606,56 @@ class CockpitService:
             ),
         )
 
-    def _top_current_assets(self) -> list[CockpitTopAsset]:
+    def _live_references(self) -> dict[str, LiveBalanceReference]:
+        portfolio = PortfolioService(self.store)
+        return {
+            connector: portfolio._stored_live_reference(connector)
+            for connector in self.CONNECTOR_BY_SOURCE.values()
+        }
+
+    def _top_current_assets(
+        self, references: dict[str, LiveBalanceReference] | None = None,
+    ) -> list[CockpitTopAsset]:
+        if references is None:
+            references = self._live_references()
         prices = PortfolioService(self.store)._latest_prices()
         cost_basis_by_asset = self._open_cost_basis_by_asset()
         asset_totals: dict[str, dict[str, object]] = {}
-        with self.store.connect() as con:
-            for connector_id in self.CONNECTOR_BY_SOURCE.values():
-                if not self._connector_live_snapshot_is_current(connector_id):
+        for connector_id, reference in references.items():
+            if not reference.current:
+                continue
+            for asset, quantity in reference.balances.items():
+                symbol = str(asset).upper()
+                if symbol in PortfolioService.NON_VALUED_LIVE_RECEIPT_ASSETS:
                     continue
-                rows = con.execute(
-                    """
-                    select asset, quantity, fetched_at
-                    from portfolio_live_balance_snapshots
-                    where connector_id = ?
-                      and fetched_at = (
-                        select max(fetched_at)
-                        from portfolio_live_balance_snapshots
-                        where connector_id = ?
-                      )
-                    order by asset
-                    """,
-                    [connector_id, connector_id],
-                ).fetchall()
-                if not rows:
+                amount = quantity or Decimal("0")
+                if amount == 0:
                     continue
-                for asset, quantity, fetched_at in rows:
-                    symbol = str(asset).upper()
-                    if symbol in PortfolioService.NON_VALUED_LIVE_RECEIPT_ASSETS:
-                        continue
-                    amount = quantity or Decimal("0")
-                    if amount == 0:
-                        continue
-                    price = fiat_price_point(symbol) or prices.get(symbol)
-                    if price is None and self._is_unpriced_live_token_identifier(symbol):
-                        continue
-                    value = amount * price.price_eur if price is not None else Decimal("0")
-                    item = asset_totals.setdefault(
-                        symbol,
-                        {
-                            "quantity": Decimal("0"),
-                            "value_eur": Decimal("0"),
-                            "connectors": set(),
-                            "price_sources": set(),
-                            "priced_at_latest": None,
-                            "missing_price": False,
-                        },
-                    )
-                    item["quantity"] = item["quantity"] + amount  # type: ignore[operator]
-                    item["value_eur"] = item["value_eur"] + value  # type: ignore[operator]
-                    item["connectors"].add(connector_id)  # type: ignore[union-attr]
-                    if price is None:
-                        item["missing_price"] = True
-                    else:
-                        item["price_sources"].add(price.source)  # type: ignore[union-attr]
-                        priced_at = item["priced_at_latest"]
-                        if priced_at is None or price.priced_at > priced_at:
-                            item["priced_at_latest"] = price.priced_at
+                price = fiat_price_point(symbol) or prices.get(symbol)
+                if price is None and self._is_unpriced_live_token_identifier(symbol):
+                    continue
+                value = amount * price.price_eur if price is not None else Decimal("0")
+                item = asset_totals.setdefault(
+                    symbol,
+                    {
+                        "quantity": Decimal("0"),
+                        "value_eur": Decimal("0"),
+                        "connectors": set(),
+                        "price_sources": set(),
+                        "priced_at_latest": None,
+                        "missing_price": False,
+                    },
+                )
+                item["quantity"] = item["quantity"] + amount  # type: ignore[operator]
+                item["value_eur"] = item["value_eur"] + value  # type: ignore[operator]
+                item["connectors"].add(connector_id)  # type: ignore[union-attr]
+                if price is None:
+                    item["missing_price"] = True
+                else:
+                    item["price_sources"].add(price.source)  # type: ignore[union-attr]
+                    priced_at = item["priced_at_latest"]
+                    if priced_at is None or price.priced_at > priced_at:
+                        item["priced_at_latest"] = price.priced_at
 
         total = sum((item["value_eur"] for item in asset_totals.values()), Decimal("0"))  # type: ignore[arg-type]
         return [
@@ -752,67 +740,27 @@ class CockpitService:
             return "stale"
         return "old"
 
-    def _source_live_values(self) -> dict[str, dict[str, object]]:
-        portfolio_service = PortfolioService(self.store)
-        prices = portfolio_service._latest_prices()
+    def _source_live_values(
+        self, references: dict[str, LiveBalanceReference],
+    ) -> dict[str, dict[str, object]]:
+        prices = PortfolioService(self.store)._latest_prices()
         result: dict[str, dict[str, object]] = {}
         for source_group, connector_id in self.CONNECTOR_BY_SOURCE.items():
-            if not portfolio_service._connector_live_snapshot_is_current(
-                connector_id
-            ):
-                result[source_group] = {
-                    "live_value_eur": None,
-                    "last_live_at": portfolio_service._latest_live_snapshot_at(
-                        connector_id
-                    ),
-                    "live_anchor_source": ", ".join(
-                        portfolio_service._stored_live_snapshot_sources(
-                            connector_id
-                        )
-                    )
-                    or None,
-                }
-                continue
-            balances = portfolio_service._stored_live_balance_snapshots(connector_id)
+            ref = references[connector_id]
             total = Decimal("0")
-            for asset, quantity in balances.items():
-                symbol = str(asset).upper()
-                if symbol in PortfolioService.NON_VALUED_LIVE_RECEIPT_ASSETS:
-                    continue
-                price = fiat_price_point(symbol) or prices.get(symbol)
-                if price is None:
-                    continue
-                total += (quantity or Decimal("0")) * price.price_eur
+            if ref.current:
+                for symbol, quantity in ref.balances.items():
+                    if symbol in PortfolioService.NON_VALUED_LIVE_RECEIPT_ASSETS:
+                        continue
+                    price = fiat_price_point(symbol) or prices.get(symbol)
+                    if price is not None:
+                        total += quantity * price.price_eur
             result[source_group] = {
-                "live_value_eur": total,
-                "last_live_at": portfolio_service._latest_live_snapshot_at(
-                    connector_id
-                ),
-                "live_anchor_source": ", ".join(
-                    portfolio_service._stored_live_snapshot_sources(connector_id)
-                )
-                or None,
+                "live_value_eur": total if ref.current else None,
+                "last_live_at": ref.fetched_at,
+                "live_anchor_source": ", ".join(ref.sources) or None,
             }
         return result
-
-    def _stored_live_source(self, connector_id: str) -> str | None:
-        with self.store.connect() as con:
-            row = con.execute(
-                """
-                select string_agg(distinct source, ', ' order by source)
-                from portfolio_live_balance_snapshots
-                where connector_id = ?
-                  and fetched_at = (
-                    select max(fetched_at)
-                    from portfolio_live_balance_snapshots
-                    where connector_id = ?
-                  )
-                """,
-                [connector_id, connector_id],
-            ).fetchone()
-        if row is None or row[0] is None:
-            return None
-        return str(row[0])
 
     def _price_coverage_from_top_assets(
         self,
@@ -1009,8 +957,9 @@ class CockpitService:
         self,
         groups: list[object],
         source_live: dict[str, dict[str, object]],
+        references: dict[str, LiveBalanceReference],
     ) -> CockpitLiveReconciliation:
-        stored = self._stored_live_anchor_summary()
+        stored = self._stored_live_anchor_summary(references)
         blocker_count = 0
         warning_count = 0
         missing_wallets: list[str] = []
@@ -1070,50 +1019,19 @@ class CockpitService:
             ),
         )
 
-    def _stored_live_anchor_summary(self) -> dict[str, object]:
-        portfolio_service = PortfolioService(self.store)
-        current_rows: list[tuple[str, int, datetime]] = []
-        for connector_id in set(self.CONNECTOR_BY_SOURCE.values()):
-            latest_at = portfolio_service._latest_live_snapshot_at(connector_id)
-            if not portfolio_service._connector_live_snapshot_is_current(
-                connector_id
-            ) or latest_at is None:
-                continue
-            balances = portfolio_service._stored_live_balance_snapshots(connector_id)
-            asset_count = sum(
-                str(asset).upper()
-                not in PortfolioService.NON_VALUED_LIVE_RECEIPT_ASSETS
-                for asset in balances
-            )
-            current_rows.append((connector_id, asset_count, latest_at))
+    @staticmethod
+    def _stored_live_anchor_summary(
+        references: dict[str, LiveBalanceReference],
+    ) -> dict[str, object]:
+        current = [ref for ref in references.values() if ref.current]
         return {
-            "connectors": len({str(row[0]) for row in current_rows}),
-            "assets": sum(int(row[1] or 0) for row in current_rows),
-            "latest_at": max((row[2] for row in current_rows), default=None),
+            "connectors": len(current),
+            "assets": sum(
+                asset not in PortfolioService.NON_VALUED_LIVE_RECEIPT_ASSETS
+                for ref in current for asset in ref.balances
+            ),
+            "latest_at": max((r.fetched_at for r in current if r.fetched_at is not None), default=None),
         }
-
-    def _connector_live_snapshot_is_current(self, connector_id: str) -> bool:
-        latest_at = self._latest_live_snapshot_at(connector_id)
-        return self._live_snapshot_at_is_current(connector_id, latest_at)
-
-    def _live_snapshot_at_is_current(self, connector_id: str, latest_at: datetime | None) -> bool:
-        if latest_at is None:
-            return False
-        if connector_id not in self.CEX_LIVE_CONNECTORS:
-            return True
-        comparable = latest_at
-        if comparable.tzinfo is None:
-            comparable = comparable.replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - comparable).days <= self.LIVE_STALE_AFTER_DAYS
-
-    def _latest_live_snapshot_at(self, connector_id: str) -> datetime | None:
-        if connector_id in self._latest_live_snapshot_cache:
-            return self._latest_live_snapshot_cache[connector_id]
-        latest_at = PortfolioService(self.store)._latest_live_snapshot_at(
-            connector_id
-        )
-        self._latest_live_snapshot_cache[connector_id] = latest_at
-        return latest_at
 
     def _source_display_value(
         self,

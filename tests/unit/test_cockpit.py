@@ -1,5 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+
+import pytest
 
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.prices import PricePointCreate
@@ -7,6 +9,7 @@ from steuerreport_v2.contracts.portfolio import PortfolioLiveBalanceSnapshot
 from steuerreport_v2.contracts.review import ReviewDecisionCreate
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.cockpit import CockpitService
+from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.portfolio import PortfolioService
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
@@ -439,3 +442,136 @@ def test_cockpit_summary_api_contract(tmp_path):
     assert response.data.portfolio_value_eur == Decimal("5090.000000000000000000000000000000000000")
     assert response.data.price_coverage.coverage_pct == Decimal("100.00")
     assert response.data.top_sources[0].source_group == "Binance"
+
+
+def _example_balance(provider, at, amount="123", *, name="sample"):
+    return PortfolioLiveBalanceSnapshot(
+        snapshot_id=name, connector_id=provider, asset="EUR",
+        quantity=Decimal(amount), source="synthetic", fetched_at=at,
+    )
+
+
+def _attempt(store, provider, at, status):
+    with store.connect() as con:
+        con.execute(
+            "insert into portfolio_live_connector_runs values (?,?,?,?,?,?,?)",
+            [f"stub-{status}-{at}", provider, at, status, 0, "synthetic", "Test"],
+        )
+
+
+@pytest.mark.parametrize("provider", [
+    "binance", "bitget", "pionex", "jup_wallet", "solana_wallet", "coinbase",
+])
+def test_cockpit_and_review_respect_empty_response_and_later_recovery(tmp_path, provider):
+    store = DuckDbStore(tmp_path / "empty.duckdb")
+    portfolio = PortfolioService(store)
+    cockpit = CockpitService(store)
+    review = ReviewService(store)
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=120)
+    portfolio._replace_live_balance_snapshots([_example_balance(provider, old)])
+    _attempt(store, provider, now - timedelta(minutes=3), "empty_response")
+    _attempt(store, provider, now - timedelta(minutes=2), "connector_error")
+    assert portfolio._stored_live_balance_snapshots(provider) == {}
+    assert cockpit._top_current_assets() == []
+    assert review._stored_live_value(provider, {}) == (
+        Decimal("0"), f"{provider}_api_v2:empty_response",
+    )
+    with store.connect() as con:
+        assert con.execute("select quantity from portfolio_live_balance_snapshots").fetchall() == [
+            (Decimal("123"),)
+        ]
+
+    # Eine neuere echte Position ersetzt die Leermeldung. Ein Fehler löscht sie nicht.
+    portfolio._replace_live_balance_snapshots([
+        _example_balance(provider, now - timedelta(seconds=2), "42", name="new")
+    ])
+    _attempt(store, provider, now - timedelta(seconds=1), "connector_error")
+    item, = cockpit._top_current_assets()
+    assert (item.quantity, item.value_eur) == (Decimal("42"), Decimal("42"))
+    assert review._stored_live_value(provider, {}) == (Decimal("42"), "synthetic")
+
+
+@pytest.mark.parametrize("historical", [True, False])
+def test_empty_exchange_cannot_be_filled_from_a_snapshot_or_ledger(tmp_path, historical):
+    store = DuckDbStore(tmp_path / "confirmed.duckdb")
+    _build_portfolio(store)
+    now = datetime.now(timezone.utc)
+    if historical:
+        PortfolioService(store)._replace_live_balance_snapshots([
+            _example_balance("binance", now - timedelta(days=200))
+        ])
+    _attempt(store, "binance", now, "empty_response")
+    summary = CockpitService(store).summary()
+    source = next(s for s in summary.top_sources if s.source_group == "Binance")
+    assert source.ledger_value_eur > 0
+    assert source.live_value_eur == 0
+    assert summary.portfolio_value_eur == 0
+    assert summary.portfolio_performance.live_value_eur == 0
+    assert summary.top_assets == []
+    assert summary.live_reconciliation.stored_live_assets == 0
+    assert store.list_canonical_events()
+
+
+def test_empty_anchor_only_replaces_its_source_and_cannot_hide_manual_positions(tmp_path):
+    store = DuckDbStore(tmp_path / "separate.duckdb")
+    batch = CsvRawImporter(store).import_text(
+        source="manual-csv", filename="separate.csv",
+        content=(
+            "time,asset,amount,type,account\n"
+            "2026-01-01T00:00:00Z,EUR,120,deposit,binance\n"
+            "2026-01-02T00:00:00Z,EUR,24,deposit,Manual\n"
+        ),
+    )
+    RawNormalizer(store).normalize_batch(batch.batch_id)
+    BalanceLedgerBuilder(store).rebuild()
+    _attempt(store, "binance", datetime.now(timezone.utc), "empty_response")
+    summary = CockpitService(store).summary()
+    assert summary.portfolio_value_eur == 24
+    assert [(a.asset, a.quantity) for a in summary.top_assets] == [("EUR", Decimal("24"))]
+    assert summary.portfolio_performance.live_value_eur is None
+
+
+def test_cockpit_ignores_future_values_and_stale_exchange_in_a_mixed_portfolio(tmp_path):
+    store = DuckDbStore(tmp_path / "mixed.duckdb")
+    now = datetime.now(timezone.utc)
+    PortfolioService(store)._replace_live_balance_snapshots([
+        _example_balance("binance", now + timedelta(hours=4), name="future"),
+        _example_balance("coinbase", now - timedelta(days=8), name="stale"),
+        _example_balance("solana_wallet", now + timedelta(hours=4), name="later"),
+        _example_balance("bitget", now, "10", name="one"),
+        _example_balance("bitget", now, "5", name="two"),
+        _example_balance("pionex", now - timedelta(minutes=5), name="old"),
+    ])
+    _attempt(store, "pionex", now, "empty_response")
+    asset, = CockpitService(store)._top_current_assets()
+    assert (asset.value_eur, asset.accounts) == (Decimal("15"), 1)
+    assert ReviewService(store)._stored_live_value("binance", {}) == (None, None)
+
+
+def test_incomplete_refresh_cannot_zero_existing_positions(tmp_path):
+    store = DuckDbStore(tmp_path / "incomplete.duckdb")
+    _build_portfolio(store)
+    now = datetime.now(timezone.utc)
+    service = PortfolioService(store)
+    service._replace_live_balance_snapshots([
+        _example_balance("binance", now - timedelta(minutes=10))
+    ])
+    _attempt(store, "binance", now, "refreshed")
+    assert not service._connector_live_snapshot_is_current("binance")
+    assert ReviewService(store)._stored_live_value("binance", {}) == (None, None)
+    summary = CockpitService(store).summary()
+    assert summary.portfolio_value_eur == Decimal("5090")
+    assert all(a.value_basis == "current_ledger" for a in summary.top_assets)
+
+
+def test_historical_review_after_failure_is_not_described_as_live(tmp_path):
+    store = DuckDbStore(tmp_path / "historical.duckdb")
+    _build_portfolio(store)
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=30)
+    PortfolioService(store)._replace_live_balance_snapshots([_example_balance("binance", old)])
+    _attempt(store, "binance", now, "connector_error")
+    task, = ReviewService(store)._source_reconciliation_tasks()
+    assert old.date().isoformat() in task.detail
+    assert "veraltet" in task.detail and "API-Live" not in task.detail

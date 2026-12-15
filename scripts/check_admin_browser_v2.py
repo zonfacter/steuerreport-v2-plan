@@ -34,6 +34,7 @@ def run(browser, base_url: str, out: Path, demo=False, vault=True):
     failures=[]
     page.on('pageerror', lambda error: (failures.append(str(error)), print('PAGEERROR',error.stack,flush=True)))
     state = dict(config=copy.deepcopy(CONFIG),connections=[connection(1),connection(2)],jobs=[],writes=[],calls=[])
+    state["connections"][1].update(provider="pionex", last_error_code="pionex_apikey_expired")
     def route(request):
         r=request.request
         path=urlparse(r.url).path.split('/api/v1/')[-1]
@@ -124,6 +125,7 @@ def run(browser, base_url: str, out: Path, demo=False, vault=True):
     expect(sources.get_by_role('heading',name='Demo-Konto 1')).to_be_visible()
     expect(sources.get_by_role('heading',name='Demo-Konto 2')).to_be_visible()
     expect(limits.get_by_role('cell',name='Unbekannt / nicht bestätigt').first).to_be_visible()
+    expect(sources.get_by_text("Der Pionex-Schlüssel ist abgelaufen.", exact=False)).to_be_visible()
     assert not state['writes'],state['writes']
     assert all(not path.endswith(('/test','/sync')) for method,path in state['calls'])
     if demo:
@@ -148,6 +150,8 @@ def run(browser, base_url: str, out: Path, demo=False, vault=True):
             assert not any(k in body for k in ('api_key','api_secret','passphrase')),body
             sources.get_by_role('button',name='Verbindung hinzufügen').click()
             expect(sources.get_by_role('heading',name='Neue Verbindung',exact=True)).to_be_visible()
+            sources.get_by_label('Anbieter',exact=True).select_option('pionex')
+            expect(sources.get_by_text("Bot- und Earn-Bestände", exact=False)).to_be_visible()
             sources.get_by_label('Anbieter',exact=True).select_option('coinbase')
             secret=sources.get_by_label('API-Secret',exact=True)
             secret.evaluate("element => { const transfer=new DataTransfer(); transfer.setData('text/plain','mock-line-1\\nmock-line-2'); element.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true})); }")

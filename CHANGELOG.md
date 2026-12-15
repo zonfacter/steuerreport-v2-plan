@@ -4,6 +4,12 @@
 
 ## 0.2.0rc52 - 2026-12-15 (Releasekandidat)
 
+- Dashboard und Prüfhinweise respektieren bestätigte leere Kontostände.
+  Ältere Positionen bleiben als Beleg erhalten. Fehler beim Abruf löschen
+  keinen bestätigten Bestand. Auch Coinbase nutzt die gemeinsame Zuordnung.
+- Pionex meldet einen abgelaufenen API-Schlüssel beim Verbindungstest,
+  im Saldenabruf und beim Import der Handelshistorie getrennt. Unvollständige
+  oder widersprüchliche Salden ersetzen den vorherigen Kontostand nicht.
 - Der Helium-Import trennt belegte Delegationen von Hotspot-Auszahlungen.
   Er prüft ältere Zuordnungen bei ergänzenden Importen erneut und meldet
   parallel erfasste Mining- und Wallet-Erträge je Jahr und Token.

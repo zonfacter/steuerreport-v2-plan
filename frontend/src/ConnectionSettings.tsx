@@ -48,6 +48,10 @@ function errorLabel(code?: string | null) {
     connection_job_deadline_exceeded: "Die Auftragsfrist wurde erreicht. Abrufumfang und lokale Budgetwartezeiten prüfen.",
     connection_job_interrupted: "Der Auftrag wurde unterbrochen. Lokalen Auftragsstatus und Koordinator prüfen, bevor ein neuer Abruf gestartet wird.",
     connection_worker_unavailable: "Die lokale Auftragsverarbeitung ist nicht verfügbar. Administration prüfen lassen.",
+    pionex_apikey_expired: "Der Pionex-Schlüssel ist abgelaufen. Einen neuen Lesezugang bei Pionex einrichten, bei dieser Verbindung ersetzen und erneut testen.",
+    pionex_balance_rows_missing: "In der Pionex-Antwort fehlt die Saldenliste. Der bisherige Stand bleibt erhalten.",
+    pionex_balance_rows_invalid: "Die Saldenliste von Pionex ist fehlerhaft oder enthält doppelte Werte. Der bisherige Stand bleibt erhalten.",
+    pionex_balance_api_error: "Pionex konnte den Kontostand nicht bestätigen. Lesezugang und Anbieterstatus prüfen.",
     cex_authentication_failed: "Der Anbieter hat den Zugang abgewiesen. Key, Berechtigungen, IP-Freigabe und gegebenenfalls Passphrase im Anbieterportal prüfen.",
     cex_request_timeout: "Der Anbieteraufruf hat sein Zeitlimit erreicht. Lokale Wartezeiten und Auftragsfrist prüfen.",
     connection_provider_request_failed: "Der Anbieterabruf ist fehlgeschlagen. Anbieterstatus, Lesezugang und lokale Budgetsteuerung prüfen.",
@@ -202,6 +206,7 @@ export function ConnectionSettings() {
           }} /></label>
           <label>Passphrase{provider === "bitget" ? " (für Bitget erforderlich)" : " (falls vom Anbieter benötigt)"}<input type="password" value={passphrase} maxLength={4096} autoComplete="new-password" spellCheck={false} aria-describedby={`${id}-secret-help`} onChange={(event) => setPassphrase(event.target.value)} /></label></div>
       </fieldset>
+      {provider === "pionex" && <p className="adminInlineHelp">Der Pionex-Abruf umfasst das Handelskonto. Bot- und Earn-Bestände sind separat abzugleichen.</p>}
       {provider === "coinbase" && <p className="adminInlineHelp" id={`${id}-coinbase-help`}>Coinbase erwartet das ECDSA-API-Secret des CDP-Lesezugangs, nicht den Private Key einer Wallet. Beim Einfügen bleiben PEM-Zeilenumbrüche als maskiertes \\n erhalten; gespeicherte Secrets werden nicht angezeigt.</p>}
       <div className="adminFormActions"><button type="submit" className="primaryButton" disabled={locked || !changed}><Save size={16} /> Verbindung speichern</button>
         <button type="button" className="ghostButton" disabled={busy} onClick={() => close()}><X size={16} /> Abbrechen</button>

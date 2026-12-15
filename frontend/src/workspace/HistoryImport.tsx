@@ -139,6 +139,7 @@ const errors: Record<string, string> = {
   cex_history_symbols_required: "Für diesen Anbieter sind Handelspaare erforderlich.",
   cex_history_symbols_invalid: "Die angegebenen Handelspaare werden vom Anbieter nicht unterstützt.",
   cex_history_provider_unsupported: "Dieser Anbieter unterstützt hier noch keinen automatischen Historienabruf.",
+  pionex_apikey_expired: "Der Pionex-Schlüssel ist abgelaufen. Unter Einrichtung den Lesezugang dieser Verbindung erneuern und testen. Danach den Abruf neu starten.",
   cex_history_provider_error: "Der Anbieter hat die Anfrage nicht erfolgreich beantwortet. Später erneut versuchen.",
   cex_history_market_metadata_missing: "Die Marktdaten zur eindeutigen Zuordnung der Handelspaare fehlen.",
   cex_history_quantity_inexact: "Eine Menge ist nicht exakt belegbar. Der Abruf wurde zur Prüfung angehalten.",

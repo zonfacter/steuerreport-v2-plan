@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -72,8 +73,8 @@ class CexBalanceService:
             body = self._bitget_get("/api/v2/spot/account/assets", key, secret, passphrase, {"assetType": "hold_only"})
             valid = isinstance(body, dict) and body.get("code") == "00000" and isinstance(body.get("data"), list)
         elif connector_id == "pionex":
-            body = self._pionex_get("/api/v1/account/balances", key, secret)
-            valid = isinstance(body, dict) and body.get("result") is True and isinstance(body.get("data"), dict)
+            self._pionex_balances(self._pionex_get("/api/v1/account/balances", key, secret))
+            return
         elif connector_id == "coinbase":
             body = self._coinbase_get("/api/v3/brokerage/accounts", key, secret, {"limit": "1"})
             valid = isinstance(body, dict) and isinstance(body.get("accounts"), list)
@@ -203,6 +204,49 @@ class CexBalanceService:
                 )
         return self._snapshots("bitget", "bitget_api_v2", fetched_at, rows)
 
+    @staticmethod
+    def pionex_key_expired(payload: object) -> bool:
+        # Ausschließlich bekannte Codes aus einer expliziten Fehlerantwort.
+        # Anbieterfreitext kann private Angaben enthalten.
+        return (
+            isinstance(payload, dict) and payload.get("result") is False
+            and payload.get("code") in ("APIKEY_EXPIRED", "API_KEY_EXPIRED")
+        )
+
+    @staticmethod
+    def _pionex_amount(value: object) -> Decimal:
+        # Die API liefert Dezimalstrings. Beschädigte Werte sind niemals eine Null.
+        if not isinstance(value, (str, int)) or not re.fullmatch(
+            r"[0-9]{1,20}(?:[.][0-9]{1,18})?", str(value)
+        ):
+            raise RuntimeError("pionex_balance_rows_invalid")
+        return Decimal(value)
+
+    @classmethod
+    def _pionex_balances(cls, payload: object) -> dict[str, Decimal]:
+        if cls.pionex_key_expired(payload):
+            raise RuntimeError("pionex_apikey_expired")
+        if not isinstance(payload, dict) or payload.get("result") is not True:
+            raise RuntimeError("pionex_balance_api_error")
+        data = payload.get("data")
+        items = data.get("balances") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise RuntimeError("pionex_balance_rows_missing")
+        balances: dict[str, Decimal] = {}
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("coin"), str):
+                raise RuntimeError("pionex_balance_rows_invalid")
+            asset = item["coin"].strip().upper()
+            if not asset or asset in balances:
+                raise RuntimeError("pionex_balance_rows_invalid")
+            with localcontext() as context:
+                context.prec = 40
+                amount = cls._pionex_amount(item.get("free")) + cls._pionex_amount(item.get("frozen"))
+            if amount >= Decimal("1e20"):
+                raise RuntimeError("pionex_balance_rows_invalid")
+            balances[asset] = amount
+        return balances
+
     def _pionex_snapshots(
         self,
         fetched_at: datetime,
@@ -213,29 +257,11 @@ class CexBalanceService:
             api_key,
             api_secret,
         )
-        if not isinstance(payload, dict) or payload.get("result") is not True:
-            raise RuntimeError("pionex_balance_api_error")
-        data = payload.get("data")
-        items = data.get("balances") if isinstance(data, dict) else None
-        if not isinstance(items, list):
-            raise RuntimeError("pionex_balance_rows_missing")
-        rows: list[dict[str, object]] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            asset = str(item.get("coin") or "").strip().upper()
-            quantity = self._decimal(item.get("free")) + self._decimal(item.get("frozen"))
-            if asset and quantity > 0:
-                rows.append(
-                    {
-                        "asset": asset,
-                        "quantity": quantity,
-                        "account_type": "spot",
-                        "product_id": None,
-                        "position_id": None,
-                        "event_type": "balance_snapshot",
-                    }
-                )
+        rows = [
+            {"asset": asset, "quantity": amount, "account_type": "spot",
+             "event_type": "balance_snapshot"}
+            for asset, amount in self._pionex_balances(payload).items() if amount > 0
+        ]
         return self._snapshots("pionex", "pionex_api_v2", fetched_at, rows)
 
     def _coinbase_snapshots(
@@ -451,6 +477,16 @@ class CexBalanceService:
                 response.raise_for_status()
                 return response.json()
         except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {400, 401, 403} and url in {
+                f"{self.PIONEX_BASE_URL}/api/v1/account/balances",
+                f"{self.PIONEX_BASE_URL}/api/v1/trade/fills",
+            }:
+                try:
+                    error = exc.response.json()
+                except ValueError:
+                    error = None
+                if self.pionex_key_expired(error):
+                    return {"result": False, "code": "APIKEY_EXPIRED"}
             code = "cex_authentication_failed" if exc.response.status_code in {401, 403} else "cex_provider_request_failed"
             raise RuntimeError(code) from None
         except httpx.TimeoutException:

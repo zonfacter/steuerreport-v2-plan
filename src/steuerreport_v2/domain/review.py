@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from collections import defaultdict
-
-from steuerreport_v2.private_settings import private_alias
-
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha1
 import json
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from steuerreport_v2.domain.portfolio import LiveBalanceReference
 
 from steuerreport_v2.contracts.review import (
     ReviewDecisionSuggestion,
@@ -1127,19 +1128,14 @@ class ReviewService:
         portfolio_service = PortfolioService(self.store)
         overview = portfolio_service.source_overview()
         prices = portfolio_service._latest_prices()
-        connector_by_source = {
-            "Binance": "binance",
-            "Bitget": "bitget",
-            "Pionex": "pionex",
-            ('Jup Wallet ' + private_alias('secondary_solana_wallet', 4, 3, '...')): "jup_wallet",
-            ('Solana Wallet ' + private_alias('primary_solana_wallet', 6, 4, '...')): "solana_wallet",
-        }
+        connector_by_source = portfolio_service.LIVE_CONNECTOR_BY_SOURCE_GROUP
         tasks: list[ReviewTask] = []
         for group in overview.groups:
             connector_id = connector_by_source.get(group.source_group)
             if connector_id is None:
                 continue
-            live_value, live_anchor_source = self._stored_live_value(connector_id, prices)
+            ref = portfolio_service._stored_live_reference(connector_id)
+            live_value, live_anchor_source = self._stored_live_value(connector_id, prices, reference=ref)
             if live_value is None:
                 continue
             delta_value = live_value - group.value_eur
@@ -1149,6 +1145,11 @@ class ReviewService:
             if not display_warning:
                 continue
             source_id = SourceService.source_id(group.source_group)
+            comparison = "API-Live"
+            if not ref.current and ref.fetched_at is not None:
+                day = portfolio_service._comparable_utc(ref.fetched_at).date().isoformat()
+                comparison = f"Gespeicherter API-Stand vom {day} UTC (veraltet)"
+                display_warning = "Aktuellen Kontostand vor dem Abgleich abrufen."
             abs_delta = abs(delta_value)
             priority = "high" if abs_delta >= Decimal("100") else "medium"
             tasks.append(
@@ -1156,10 +1157,10 @@ class ReviewService:
                     task_id=self._task_id("source-reconciliation", source_id, group.current_status),
                     priority=priority,
                     category="reconciliation",
-                    title=f"{group.source_group} Live-vs-Ledger klaeren",
+                    title=f"{group.source_group} Saldenabgleich prüfen",
                     detail=(
                         f"{display_warning} Ledger {group.value_eur} EUR, "
-                        f"API-Live {live_value} EUR, Delta {delta_value} EUR."
+                        f"{comparison} {live_value} EUR, Delta {delta_value} EUR."
                     ),
                     source="source_reconciliation",
                     scope=f"source_reconciliation:{source_id}",
@@ -1179,40 +1180,24 @@ class ReviewService:
         self,
         connector_id: str,
         prices: dict[str, object],
+        *,
+        reference: LiveBalanceReference | None = None,
     ) -> tuple[Decimal | None, str | None]:
         from steuerreport_v2.domain.portfolio import PortfolioService
 
-        with self.store.connect() as con:
-            rows = con.execute(
-                """
-                select asset, sum(quantity), string_agg(distinct source, ', ' order by source)
-                from portfolio_live_balance_snapshots
-                where connector_id = ?
-                  and fetched_at = (
-                    select max(fetched_at)
-                    from portfolio_live_balance_snapshots
-                    where connector_id = ?
-                  )
-                group by asset
-                order by asset
-                """,
-                [connector_id, connector_id],
-            ).fetchall()
-        if not rows:
+        # Der historische Vergleich darf einen älteren Bezug anzeigen,
+        # aber keine Position eines inzwischen leeren Kontos wiederbeleben.
+        ref = reference or PortfolioService(self.store)._stored_live_reference(connector_id)
+        if not ref.balances and not ref.confirmed_empty:
             return None, None
         total = Decimal("0")
-        sources: set[str] = set()
-        for asset, quantity, source in rows:
-            symbol = str(asset).upper()
+        for symbol, quantity in ref.balances.items():
             if symbol in PortfolioService.NON_VALUED_LIVE_RECEIPT_ASSETS:
                 continue
-            if source:
-                sources.update(part.strip() for part in str(source).split(",") if part.strip())
             price = fiat_price_point(symbol) or prices.get(symbol)
-            if price is None:
-                continue
-            total += (quantity or Decimal("0")) * price.price_eur
-        return total, ", ".join(sorted(sources)) or None
+            if price is not None:
+                total += quantity * price.price_eur
+        return total, ", ".join(ref.sources) or None
 
     @staticmethod
     def _source_display_warning(

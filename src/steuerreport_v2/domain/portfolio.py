@@ -4,6 +4,7 @@ from steuerreport_v2.paths import PROJECT_ROOT as SOFTWARE_ROOT
 
 from steuerreport_v2.private_settings import private_alias, private_config_path, private_template, private_value
 
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -75,6 +76,17 @@ from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.solana_history_identity import SolanaHistoryConflict, exclusive_history_import, new_transaction_rows
 from steuerreport_v2.importers.solana_history_mapper import configured_mint_symbols, transaction_rows
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
+
+
+@dataclass(frozen=True)
+class LiveBalanceReference:
+    """Ein erfolgreicher Kontostand mit gemeinsamem Bezugszeitpunkt für alle Anzeigen."""
+
+    fetched_at: datetime | None
+    current: bool
+    confirmed_empty: bool
+    balances: dict[str, Decimal]
+    sources: tuple[str, ...]
 
 
 class PortfolioService:
@@ -1349,42 +1361,40 @@ class PortfolioService:
             return self._v1_solana_wallet_balances(self.KNOWN_JUP_WALLET)
         return self._v1_cex_live_balances(connector_id)
 
-    def _stored_live_balance_snapshots(self, connector_id: str) -> dict[str, Decimal]:
-        anchor_status, anchor_at = self._latest_live_connector_anchor(connector_id)
-        if anchor_status == "empty_response" or anchor_at is None:
-            return {}
+    def _stored_live_reference(self, connector_id: str) -> LiveBalanceReference:
+        status, at = self._latest_live_connector_anchor(connector_id)
+        current = self._live_snapshot_at_is_current(connector_id, at)
+        if at is None or self._comparable_utc(at) > datetime.now(timezone.utc):
+            return LiveBalanceReference(at, False, False, {}, ())
+        if status == "empty_response":
+            return LiveBalanceReference(
+                at, current, True, {}, (f"{connector_id}_api_v2:empty_response",),
+            )
+        # Niemals den maximalen Zeitpunkt der verbleibenden Positionszeilen
+        # nachschlagen. Eine spätere bestätigte Leermeldung hat keine Zeilen.
         with self.store.connect() as con:
             rows = con.execute(
                 """
-                select asset, sum(quantity)
+                select upper(asset), sum(quantity), list(distinct source)
                 from portfolio_live_balance_snapshots
-                where connector_id = ?
-                  and fetched_at = ?
-                group by asset
-                order by asset
+                where connector_id = ? and fetched_at = ?
+                group by upper(asset)
+                order by upper(asset)
                 """,
-                [connector_id, anchor_at],
+                [connector_id, at],
             ).fetchall()
-        return {str(row[0]).upper(): row[1] or Decimal("0") for row in rows}
+        sources = {str(s) for _, _, refs in rows for s in refs if str(s or "").strip()}
+        return LiveBalanceReference(
+            at, current and bool(rows), False,
+            {asset: amount or Decimal("0") for asset, amount, _ in rows},
+            tuple(sorted(sources)),
+        )
+
+    def _stored_live_balance_snapshots(self, connector_id: str) -> dict[str, Decimal]:
+        return self._stored_live_reference(connector_id).balances
 
     def _stored_live_snapshot_sources(self, connector_id: str) -> list[str]:
-        anchor_status, anchor_at = self._latest_live_connector_anchor(connector_id)
-        if anchor_status == "empty_response":
-            return [f"{connector_id}_api_v2:empty_response"]
-        if anchor_at is None:
-            return []
-        with self.store.connect() as con:
-            rows = con.execute(
-                """
-                select distinct source
-                from portfolio_live_balance_snapshots
-                where connector_id = ?
-                  and fetched_at = ?
-                order by source
-                """,
-                [connector_id, anchor_at],
-            ).fetchall()
-        return [str(row[0]) for row in rows if str(row[0] or "").strip()]
+        return list(self._stored_live_reference(connector_id).sources)
 
     def _has_product_live_snapshots(self, connector_id: str) -> bool:
         anchor_status, anchor_at = self._latest_live_connector_anchor(connector_id)
@@ -1482,7 +1492,13 @@ class PortfolioService:
                 sources[key] = "binance"
 
     def _connector_live_snapshot_is_current(self, connector_id: str) -> bool:
-        latest_at = self._latest_live_snapshot_at(connector_id)
+        return self._live_snapshot_at_is_current(
+            connector_id, self._latest_live_snapshot_at(connector_id)
+        )
+
+    def _live_snapshot_at_is_current(
+        self, connector_id: str, latest_at: datetime | None,
+    ) -> bool:
         if latest_at is None:
             return False
         elapsed = datetime.now(timezone.utc) - self._comparable_utc(latest_at)
@@ -1739,6 +1755,13 @@ class PortfolioService:
             snapshot_at is None
             or self._comparable_utc(run_at) >= self._comparable_utc(snapshot_at)
         ):
+            # Ein Erfolg mit Positionsdaten braucht Zeilen genau zu diesem Zeitpunkt.
+            # Bei einer unvollständigen Übernahme ist der Bestand unbekannt.
+            if run_status == "refreshed" and (
+                snapshot_at is None
+                or self._comparable_utc(run_at) != self._comparable_utc(snapshot_at)
+            ):
+                return None, None
             return run_status, run_at
         if snapshot_at is not None:
             return "refreshed", snapshot_at
