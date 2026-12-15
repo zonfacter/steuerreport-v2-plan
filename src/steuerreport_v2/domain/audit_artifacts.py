@@ -17,8 +17,27 @@ import time
 from uuid import uuid4
 
 
+MAX_AUDIT_JSON_DEPTH = 512
+
+
 class ArtifactIntegrityError(ValueError):
     """Artifact I/O or format validation failed; messages contain no source data."""
+
+
+def _confirm_bytes(descriptor: int, chunks: list[bytes]) -> None:
+    # Metadata alone cannot distinguish two writes within one filesystem tick.
+    # Compare in bounded blocks on the original descriptor without reopening a path.
+    offset = 0
+    for chunk in chunks:
+        remaining = memoryview(chunk)
+        while remaining:
+            block = os.pread(descriptor, len(remaining), offset)
+            if not block or block != remaining[:len(block)]:
+                raise ArtifactIntegrityError("artifact_changed_during_read")
+            offset += len(block)
+            remaining = remaining[len(block):]
+    if os.pread(descriptor, 1, offset):
+        raise ArtifactIntegrityError("artifact_changed_during_read")
 
 
 def _read_regular(path, max_bytes, *, dir_fd=None, expected_mode=None, retry_link_cleanup=False):
@@ -46,6 +65,7 @@ def _read_regular(path, max_bytes, *, dir_fd=None, expected_mode=None, retry_lin
                     if size > max_bytes:
                         raise ArtifactIntegrityError("artifact_too_large")
                     chunks.append(chunk)
+                _confirm_bytes(descriptor, chunks)
                 after = os.fstat(descriptor)
                 fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_mode")
                 if size != before.st_size or any(getattr(before, key) != getattr(after, key) for key in fields):
@@ -66,19 +86,35 @@ def _read_regular(path, max_bytes, *, dir_fd=None, expected_mode=None, retry_lin
 
 
 def read_regular_bytes(path: str | Path, max_bytes: int) -> bytes:
-    """Read at most max_bytes from one regular-file descriptor, without repairs.
+    """Return at most max_bytes from one regular-file descriptor, without repairs.
 
-Linux O_NOFOLLOW/O_NONBLOCK are required. A same-size in-place modification is
-checked via descriptor metadata, not guaranteed atomic against hostile writers.
-Path replacement does not redirect the already-open descriptor.
+Linux O_NOFOLLOW/O_NONBLOCK are required. The bytes are checked twice on
+the same descriptor alongside the metadata. Path replacement cannot redirect
+the read. This does not guarantee an atomic snapshot against hostile writers.
 """
     return _read_regular(path, max_bytes)
+
+
+def _check_json_depth(value: dict) -> None:
+    # Count the root object and nested containers. Do not rely on the varying
+    # recursion limits of CPython's JSON decoder or recurse over report data.
+    stack = [iter(value.values())]
+    while stack:
+        for child in stack[-1]:
+            if isinstance(child, (dict, list)):
+                if len(stack) >= MAX_AUDIT_JSON_DEPTH:
+                    raise ValueError("nesting_limit")
+                stack.append(iter(child.values() if isinstance(child, dict) else child))
+                break
+        else:
+            stack.pop()
 
 
 def read_json_object(content: bytes) -> dict:
     """Parse bounded-by-caller UTF-8 JSON, preserving fractional numbers as Decimal.
 
-Reject duplicate keys at every depth, NaN/Infinity, invalid UTF-8 and non-objects.
+Reject duplicate keys, NaN/Infinity, invalid UTF-8, non-objects and nesting
+beyond 512 containers on a path, including the root object.
 No model validation, string/boolean coercion or semantic report checking occurs.
 """
     if type(content) is not bytes:
@@ -102,6 +138,7 @@ No model validation, string/boolean coercion or semantic report checking occurs.
         )
         if not isinstance(value, dict):
             raise ValueError("not_object")
+        _check_json_depth(value)
         return value
     except (ValueError, UnicodeError, ArithmeticError, RecursionError):
         raise ArtifactIntegrityError("artifact_invalid_json_object") from None
