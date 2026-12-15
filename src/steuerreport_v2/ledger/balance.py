@@ -14,7 +14,8 @@ from steuerreport_v2.domain.account_aliases import (
     canonical_account_label,
 )
 from steuerreport_v2.domain.derivative_cash import derivative_cash, derivative_raw_rows
-from steuerreport_v2.domain.jupiter_order_returns import reserve_accounts
+from steuerreport_v2.domain.jupiter_executions import order_by_reserve
+from steuerreport_v2.domain.jupiter_rent import order_portfolio
 from steuerreport_v2.domain.verified_cex_transfers import verified_cex_transfers
 
 MIN_DECIMAL_DUST = Decimal("0.000000000001")
@@ -29,7 +30,13 @@ class BalanceLedgerBuilder:
     def rebuild(self) -> list[BalanceLedgerEntry]:
         events = self.store.list_canonical_events()
         verified_transfers = verified_cex_transfers(self.store, events)
-        reservations = reserve_accounts(self.store, events)
+        portfolio = order_portfolio(self.store, events)
+        settled = portfolio.executed
+        reservations = portfolio.accounts
+        rents = portfolio.rent_by_id
+        token_accounts = portfolio.token_by_event
+        spending = {eid: reservations[s.deposit_event_id] for s in settled for eid in s.execution_ids}
+        events = order_by_reserve(events, settled)
         derivative_rows = derivative_raw_rows(self.store)
         account_aliases = build_account_alias_map_for_store(self.store)
         bitget_quote_mirrors = {
@@ -88,11 +95,22 @@ class BalanceLedgerBuilder:
             ):
                 movements.append((event.fee_asset, -abs(event.fee_quantity)))
 
-            effects = [(account, asset, qty) for asset, qty in movements]
+            # Nur die Gegenleistung kommt aus der Auftragsreserve.
+            # Gutschrift und Gebühr bleiben im empfangenden Wallet.
+            effects = [
+                (spending.get(event.event_id, account) if asset == event.quote_asset else account, asset, qty)
+                for asset, qty in movements
+            ]
             # Das Programm hält ausschließlich den reservierten Token.
             # Eine mögliche Netzwerkgebühr verbleibt im ursprünglichen Wallet.
             if event.event_id in reservations:
-                effects.append((reservations[event.event_id], event.asset, -event.quantity))
+                rent = rents.get(event.event_id)
+                principal = -event.quantity
+                if rent:
+                    principal = rent.quantity if rent.deposit_event_id == event.event_id else -rent.quantity
+                effects.append((reservations[event.event_id], event.asset, principal))
+            if token := token_accounts.get(event.event_id):
+                effects.append((token.account, token.asset, token.adjustment(event.event_id)))
             for balance_account, asset, delta_quantity in effects:
                 key = (balance_account, asset)
                 with localcontext() as context:

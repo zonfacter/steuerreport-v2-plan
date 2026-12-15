@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
 from typing import Literal
 
 from steuerreport_v2.contracts.review import ReviewIssue
-from steuerreport_v2.domain.solana_receipts import archived_transaction
+from steuerreport_v2.domain.solana_receipts import receipt_transaction
 from steuerreport_v2.domain.tax_time import event_reporting_year_sql, reporting_tax_year
 from steuerreport_v2.importers.solana_history_mapper import transaction_rows
 
@@ -118,12 +118,12 @@ def claim_source(
             or "reward_instruction_logs" in p or "reward_instruction_detected" in p
         ):
             return "unknown"
-        if "raw_row" in p:
+        if "raw_row" in p or "raw_transaction" in p or "history_mapper_version" in p:
             if p.get("asset") not in (asset, mint, mint.upper()):
                 return "unknown"
             if any(k in p for k in ("program_ids", "instruction_labels", "logMessages")):
                 return "unknown"
-            tx = archived_transaction(p["raw_row"])
+            tx = receipt_transaction(p)
             if (
                 not isinstance(tx["transaction"]["signatures"], list)
                 or tx["transaction"]["signatures"][0] != signature
@@ -234,16 +234,48 @@ def mining_claim_overlaps(con) -> list[ReviewIssue]:
     return result
 
 
+def apply_direct_delegations(store) -> None:
+    """Nur direkt nachgewiesene Sub-DAO-Erträge aus dem aktuellen Mapper übernehmen."""
+    with store.connect() as con:
+        rows = con.execute("""
+            select e.event_id,e.event_time,e.asset,e.quantity,e.tx_id,
+                   coalesce(nullif(e.account,''),e.wallet),r.payload_json
+            from canonical_events e join raw_objects r using (raw_object_id)
+            where e.source='solana_rpc' and e.event_type='transfer' and e.quantity>0
+              and e.asset in ('HNT','MOBILE','IOT') and e.quote_asset is null and e.quote_quantity is null
+              and e.fee_quantity is null and contains(r.payload_json,'ClaimRewards')
+              and contains(r.payload_json,'raw_transaction')
+              and not exists (select 1 from ai_correction_overrides o where o.kind='event' and o.target_id=e.event_id)
+        """).fetchall()
+        counts = Counter((row[4], row[5]) for row in rows)
+        eligible = [
+            eid for eid, when, asset, qty, signature, wallet, raw in rows
+            if counts[signature, wallet] == 1
+            and claim_source(when, asset, qty, signature, wallet, raw) == "delegation"
+        ]
+        if eligible:
+            con.execute("""
+                update canonical_events set event_type='reward'
+                where source='solana_rpc' and event_type='transfer'
+                  and event_id in (select unnest(?::varchar[]))
+            """, [eligible])
+
+
 def pending_delegations(con) -> list[ReviewIssue]:
     """Alte Übernahmen erkennbar halten, bis der Anwender die Rohbelege neu verarbeitet."""
     counts: dict[tuple[int, str], int] = defaultdict(int)
     for when, asset, qty, signature, wallet, payload in con.execute("""
         select e.event_time,e.asset,e.quantity,e.tx_id,coalesce(nullif(e.account,''),e.wallet),r.payload_json
         from canonical_events e join raw_objects r using (raw_object_id)
-        where e.source='solana_rpc' and e.confidence=0.85
-          and e.quote_asset is null and e.quote_quantity is null
-          and ((year(e.event_time)=2024 and e.asset in ('IOT','MOBILE') and e.event_type='transfer' and e.quantity>0)
-            or (year(e.event_time)=2025 and e.asset='HNT' and e.event_type='unknown' and e.quantity=0))
+        where e.source='solana_rpc' and e.quote_asset is null and e.quote_quantity is null
+          and (
+            (e.confidence=0.85 and year(e.event_time)=2024 and e.asset in ('IOT','MOBILE')
+              and e.event_type='transfer' and e.quantity>0)
+            or (e.confidence=0.85 and year(e.event_time)=2025 and e.asset='HNT'
+              and e.event_type='unknown' and e.quantity=0)
+            or (e.event_type='transfer' and e.quantity>0 and e.fee_quantity is null
+              and e.asset in ('IOT','MOBILE','HNT') and contains(r.payload_json,'raw_transaction'))
+          )
           and contains(r.payload_json, 'ClaimRewards')
           and not exists (select 1 from ai_correction_overrides o where o.kind='event' and o.target_id=e.event_id)
     """).fetchall():

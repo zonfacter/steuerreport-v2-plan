@@ -397,3 +397,34 @@ def test_partial_reimport_rechecks_secondary_year_and_asset_of_mixed_source(tmp_
     pipeline.rebuild_all()
     assert [row[2] for row in _summary(store)[0] if row[0] in (first["tx_id"], second["tx_id"])] == [0, 0]
     assert actual == _summary(store)
+
+
+@pytest.mark.parametrize("kind", ["delegation", "distribution", "unrelated", "contradiction"])
+def test_direct_solana_history_recognizes_only_proved_subdao_delegations(tmp_path, kind):
+    import ast
+
+    from steuerreport_v2.importers.solana_history_mapper import transaction_rows
+
+    store = DuckDbStore(tmp_path / "direct.duckdb")
+    original = _reward("IOT", "distribution" if kind == "distribution" else "delegation", 5, nested=True)
+    tx = ast.literal_eval(original["raw_row"])
+    sig, wallet = "1" * 64, "1" * 32
+    tx["transaction"]["signatures"] = [sig]
+    tx["transaction"]["message"]["accountKeys"][0]["pubkey"] = wallet
+    tx["meta"]["postTokenBalances"][0]["owner"] = wallet
+    if kind == "unrelated":
+        tx["transaction"]["message"]["instructions"][0]["programId"] = LAZY
+    row, = transaction_rows(wallet, sig, tx, {MINT["IOT"]: "IOT"})
+    if kind == "contradiction":
+        row["raw_history_record"] = "{}"
+    batch = CsvRawImporter(store).import_rows(
+        source="solana_rpc", filename="direct.json", file_hash="direct", rows=[row],
+    )
+    svc = PipelineService(store)
+    for rebuild in (lambda: svc.rebuild_after_import(batch.batch_id), svc.rebuild_all):
+        rebuild()
+        with store.connect() as con:
+            expected = "reward" if kind == "delegation" else "transfer"
+            assert con.execute("select event_type,quantity from canonical_events").fetchall() == [(expected, 5)]
+            assert con.execute("select sum(delta_quantity) from balance_ledger").fetchone() == (5,)
+            assert pending_delegations(con) == []
