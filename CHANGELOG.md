@@ -4,6 +4,18 @@
 
 ## 0.2.0rc52 - 2026-12-15 (Releasekandidat)
 
+- Der Methodenbericht gleicht Herkunftsnachweise mit den einzelnen offenen
+  Wallet-Zugängen ab. Bereits geklärte Käufe und Anfangsbestände können
+  andere Lücken nicht mehr verdecken. Die Prüfung umfasst auch Transfers
+  jenseits der ersten 1.000 angezeigten Zeilen. Vorhandene Berichte bleiben
+  erhalten. Bitte den Methodenbericht vor der weiteren Prüfung erneuern.
+- Die Wallet-Vorschau v51 schließt Gebühren und eingehende Onchain-
+  Buchungen als Quelle eines vermuteten Gegenabgangs aus. Für Binance
+  gelten engere Kriterien für Journalvorschläge. Ein widersprechender
+  Pionex-Beleg kann eine andere Einzahlung nicht mehr erklären.
+- Direkte Solana-Ausgaben können über die gespeicherten MintTo-Belege
+  gruppiert geprüft werden. Der wirtschaftliche Anlass und Wert bleiben
+  bis zur fachlichen Klärung offen.
 - Die Quellenansicht ordnet Prüfhinweise in Sammelabfragen zu. Auch bei
   mehr als 20 Belegverweisen pro Hinweis zählen alle Treffer. Die
   Detailansicht zeigt wie bisher bis zu 20 verknüpfte Ereignisse.

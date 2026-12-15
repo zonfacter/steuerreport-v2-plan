@@ -2,25 +2,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
-from dataclasses import asdict
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
-from steuerreport_v2.domain.history_types import HistoryRecord, HistoryTarget
+from steuerreport_v2.domain.history_types import HistoryRecord, HistoryTarget, canonical_json, record_digest
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
 from steuerreport_v2.importers.solana_history_identity import SolanaHistoryConflict, new_transaction_rows
-
-
-def canonical_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def record_digest(record: HistoryRecord) -> str:
-    # Discovery/budget/window metadata is evidence, not a new financial event.
-    # The full record is archived separately; the transaction payload stays bound.
-    raw = record.raw.get("transaction") if record.source == "solana_rpc" else record.raw.get("payload", record.raw)
-    value = {**asdict(record), "raw": raw}
-    return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
 def scope_identity(target: HistoryTarget, record: HistoryRecord) -> str:
