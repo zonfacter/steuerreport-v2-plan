@@ -45,6 +45,7 @@ from steuerreport_v2.domain.fifo_methods import (
     WALLET_DEPOT_FIFO_SCOPE,
     active_fifo_scope,
 )
+from steuerreport_v2.domain.jupiter_order_returns import order_positions
 from steuerreport_v2.domain.helium_fifo import (
     HELIUM_FIFO_RUN_BINDING_KEY,
     HeliumFifoPosition,
@@ -221,9 +222,10 @@ class TaxService:
             MoonpayReceiptService(self.store).ready_cost_basis_by_event()
         )
 
-        helium_deposits = {position.deposit_event_id: position for position in helium_positions}
-        helium_withdrawals = {position.withdrawal_event_id: position for position in helium_positions}
-        locked_helium_lots: dict[str, list[TaxLot]] = {}
+        reservations = (*helium_positions, *order_positions(self.store, events))
+        escrow_deposits = {position.deposit_event_id: position for position in reservations}
+        escrow_withdrawals = {position.withdrawal_event_id: position for position in reservations}
+        locked_escrow_lots: dict[str, list[TaxLot]] = {}
         from steuerreport_v2.domain.token_conversion import TokenConversionService, carry_conversion_lots
         conversions = {event_id: item for item in TokenConversionService(self.store).report(events)["ready"]
                        for event_id in (item.source.event_id, item.target.event_id)}
@@ -257,13 +259,13 @@ class TaxService:
                 proceeds_total=proceeds, event=event, lots=lots_by_asset[asset],
             )
 
-        if helium_positions:
-            helium_event_ids = helium_deposits.keys() | helium_withdrawals.keys()
+        if reservations:
+            escrow_event_ids = escrow_deposits.keys() | escrow_withdrawals.keys()
             canonical_operation_ids = {
                 operation.event_id for operation in operations if isinstance(operation, CanonicalEvent)
             }
-            if helium_event_ids & conversions.keys() or not helium_event_ids <= canonical_operation_ids:
-                raise ValueError("Helium-FIFO: Sperre oder Rueckgabe hat eine andere aktive Zuordnung.")
+            if escrow_event_ids & conversions.keys() or not escrow_event_ids <= canonical_operation_ids:
+                raise ValueError("FIFO: Sperre oder Rueckgabe hat eine andere aktive Zuordnung.")
         for operation in operations:
             if isinstance(operation, _ServiceSwapOperation):
                 created_lots, created_lines, missing = (
@@ -277,7 +279,7 @@ class TaxService:
                 unmatched.extend(missing)
                 continue
             event = operation
-            deposit = helium_deposits.pop(event.event_id, None)
+            deposit = escrow_deposits.pop(event.event_id, None)
             if deposit is not None:
                 wallet = deposit.wallet or event.account or event.wallet
                 funding_events = {
@@ -287,20 +289,20 @@ class TaxService:
                 funding_lot_ids = {
                     lot.lot_id for lot in all_lots if lot.source_event_id in funding_events
                 }
-                reserved, missing = self._reserve_helium_lots(
+                reserved, missing = self._reserve_escrow_lots(
                     event, deposit.quantity, lots_by_asset[deposit.asset], all_lots, funding_lot_ids,
                 )
-                locked_helium_lots[deposit.deposit_event_id] = reserved
+                locked_escrow_lots[deposit.deposit_event_id] = reserved
                 if missing is not None:
                     unmatched.append(missing)
                 continue
-            withdrawal = helium_withdrawals.pop(event.event_id, None)
+            withdrawal = escrow_withdrawals.pop(event.event_id, None)
             if withdrawal is not None:
-                reserved = locked_helium_lots.pop(withdrawal.deposit_event_id, None)
+                reserved = locked_escrow_lots.pop(withdrawal.deposit_event_id, None)
                 if reserved is None:
-                    raise ValueError("Helium-FIFO: Rueckgabe ohne zuvor verarbeitete Sperre.")
+                    raise ValueError("FIFO: Rueckgabe ohne zuvor verarbeitete Sperre.")
                 if reserved:
-                    lots_by_asset[withdrawal.asset] = self._restore_helium_lots(
+                    lots_by_asset[withdrawal.asset] = self._restore_escrow_lots(
                         lots_by_asset[withdrawal.asset], reserved, all_lots,
                     )
                 continue
@@ -448,8 +450,8 @@ class TaxService:
                 lots_by_asset[event.asset].append(lot)
                 all_lots.append(lot)
 
-        if helium_deposits or helium_withdrawals or locked_helium_lots:
-            raise ValueError("Helium-FIFO: Verifizierte Sperre oder Rueckgabe fehlt im Berechnungslauf.")
+        if escrow_deposits or escrow_withdrawals or locked_escrow_lots:
+            raise ValueError("FIFO: Verifizierte Sperre oder Rueckgabe fehlt im Berechnungslauf.")
         tax_lines, unmatched = release_replaced_spot_allocations(
             bitget_acquisitions, bitget_sales, all_lots, tax_lines, unmatched,
         )
@@ -1126,7 +1128,7 @@ class TaxService:
             )
         )
 
-    def _reserve_helium_lots(
+    def _reserve_escrow_lots(
         self,
         event: CanonicalEvent,
         quantity: Decimal,
@@ -1185,7 +1187,7 @@ class TaxService:
             proceeds_total_eur=Decimal("0"),
         )
 
-    def _restore_helium_lots(
+    def _restore_escrow_lots(
         self,
         active: deque[TaxLot],
         reserved: list[TaxLot],
