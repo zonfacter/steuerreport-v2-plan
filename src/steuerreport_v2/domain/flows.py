@@ -34,6 +34,7 @@ class FlowService:
         portfolio = order_portfolio(self.store, events)
         reservations = portfolio.accounts
         rents = portfolio.rent_by_id
+        token_accounts = portfolio.token_by_event
         mirrors = portfolio.mirrors
 
         for event in events:
@@ -46,11 +47,17 @@ class FlowService:
             account = canonical_account_label(event.account, account_aliases)
             quantity_abs = abs(event.quantity)
             rent = rents.get(event.event_id)
+            token = token_accounts.get(event.event_id)
             if event.event_id in reservations:
                 reserve = reservations[event.event_id]
                 if rent:
                     quantity_abs = rent.quantity
                 source_node, target_node = (account, reserve) if event.quantity < 0 else (reserve, account)
+            elif token:
+                # Der Beleg kann gleichzeitig neue Konten finanzieren. Nur
+                # der übrige Bruttoabgang verläuft außerhalb dieses Kontos.
+                source_node, target_node = account, "external"
+                quantity_abs = token.other_debit if event.event_id == token.deposit_event_id else token.other_at_close
             elif transfer:
                 source_node = canonical_account_label(transfer.source.account, account_aliases)
                 target_node = account
@@ -73,28 +80,29 @@ class FlowService:
                     value_eur = quantity_abs * price.price_eur
                     price_source = price.source
 
-            entries.append(
-                FlowEntry(
-                    flow_id=str(uuid4()),
-                    event_id=event.event_id,
-                    event_time=event.event_time,
-                    source_node=source_node,
-                    target_node=target_node,
-                    asset=event.asset,
-                    quantity=quantity_abs,
-                    value_eur=value_eur,
-                    price_source=price_source,
+            if quantity_abs or not token:
+                entries.append(
+                    FlowEntry(
+                        flow_id=str(uuid4()),
+                        event_id=event.event_id,
+                        event_time=event.event_time,
+                        source_node=source_node,
+                        target_node=target_node,
+                        asset=event.asset,
+                        quantity=quantity_abs,
+                        value_eur=value_eur,
+                        price_source=price_source,
+                    )
                 )
-            )
 
-            if rent and rent.additional and event.event_id == rent.deposit_event_id:
-                # Die Miete des zusätzlichen eigenen Tokenkontos bleibt im
-                # Zahlungsfluss sichtbar. Der Auftrag zahlt sie nicht zurück.
+            if token:
+                opening = event.event_id == token.deposit_event_id
                 entries.append(FlowEntry(
                     flow_id=str(uuid4()), event_id=event.event_id, event_time=event.event_time,
-                    source_node=account, target_node="Solana-Tokenkonto",
-                    asset="SOL", quantity=rent.additional,
-                    value_eur=rent.additional * price.price_eur if price else None, price_source=price_source,
+                    source_node=account if opening else token.account,
+                    target_node=token.account if opening else account,
+                    asset=token.asset, quantity=token.quantity,
+                    value_eur=token.quantity * price.price_eur if price else None, price_source=price_source,
                 ))
 
         self._replace_entries(entries)

@@ -34,6 +34,7 @@ class BalanceLedgerBuilder:
         settled = portfolio.executed
         reservations = portfolio.accounts
         rents = portfolio.rent_by_id
+        token_accounts = portfolio.token_by_event
         spending = {eid: reservations[s.deposit_event_id] for s in settled for eid in s.execution_ids}
         events = order_by_reserve(events, settled)
         derivative_rows = derivative_raw_rows(self.store)
@@ -108,6 +109,8 @@ class BalanceLedgerBuilder:
                 if rent:
                     principal = rent.quantity if rent.deposit_event_id == event.event_id else -rent.quantity
                 effects.append((reservations[event.event_id], event.asset, principal))
+            if token := token_accounts.get(event.event_id):
+                effects.append((token.account, token.asset, token.adjustment(event.event_id)))
             for balance_account, asset, delta_quantity in effects:
                 key = (balance_account, asset)
                 with localcontext() as context:

@@ -11,10 +11,13 @@
   belegte Jupiter-Limitaufträge erhalten ihre Handelsgegenbeine, die
   gezahlte Provision und die exakte Restzahlung. Bei widersprüchlichen
   Originalen unterbleibt die automatische Zuordnung des gesamten Auftrags.
-- Die globale FIFO-Rechnung und die Wallet-Vorschau v53 reservieren die
+- Die globale FIFO-Rechnung und die Wallet-Vorschau v54 reservieren die
   ursprünglichen Lose bis zur Ausführung oder Rückgabe. Nachgewiesene
   SOL-Kontomiete wird vom Handelserlös getrennt. Der Bestandsverlauf
   und der Geldfluss zeigen interne Auftragsreserven.
+- Zusätzlich eingerichtete eigene Tokenkonten binden ihre SOL-Lose bis
+  zum gesondert nachgewiesenen Rückfluss. Eine Wiedereröffnung beginnt
+  eine neue Bindung. Weitergeleitete Beträge bleiben getrennt.
 - Vorhandene Rechnungen bleiben beim Update erhalten. Die Prüfliste
   meldet betroffene Altbuchungen ohne Exportsperre. Hinweise zum
   [Vorgehen und zu den Grenzen](docs/HELIUM_UND_JUPITER.md).

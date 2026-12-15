@@ -56,6 +56,10 @@ Die reservierte Miete für das Auftragskonto und das zugehörige Tokenkonto wird
 
 Eine zusätzlich nachgewiesene Einrichtung eines eigenen leeren Tokenkontos erscheint im Zahlungsfluss separat unter **Solana-Tokenkonto**. Die Erstattung der Auftragsmiete schließt dieses weitere Konto nicht automatisch. Eine spätere Rückerstattung dieses zusätzlichen Betrags benötigt einen eigenen Beleg.
 
+Die globale FIFO-Rechnung und die Wallet-Vorschau v54 halten die zugehörigen SOL-Lose gesondert. Sie bleiben bis zum nachgewiesenen Rückfluss für andere Verkäufe gesperrt. Die Prüfung umfasst Konto, Eigentümer, Token, Empfänger, Betrag und zeitliche Reihenfolge. Eine spätere Wiedereröffnung desselben Kontos beginnt eine eigene Bindung. Ein innerhalb einer einzigen Transaktion eröffnetes und wieder geleertes Konto verändert den über den Tag hinaus gebundenen Bestand nicht.
+
+Bei mehreren Zahlungen im selben Beleg kann der Nettoabgang trotz Erstattung positiv ausfallen. Ein nachgewiesener Weitertransfer von Wrapped SOL bleibt dabei ein eigener Abgang. Aus der Schließung allein folgen weder Kaufpreis noch Verkaufserlös. Widersprüchliche Belege lösen keine automatische Erstattung aus.
+
 ### Steuerliche Kontrolle
 
 Bei der geteilten Tauschbewertung zeigt die Kursansicht den erhaltenen Token als Grundlage des Erlöses und den abgegebenen Token als Grundlage der Anschaffungskosten. Bei einem Ersatzkurs den ausgewiesenen Grund prüfen. Die technische Zuordnung einer Provision zur Zahlung entscheidet noch nicht über einen steuerlichen Abzug. Einen bereits im Nettozugang enthaltenen Betrag nicht zusätzlich abziehen.

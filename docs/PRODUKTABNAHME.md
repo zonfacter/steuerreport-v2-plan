@@ -58,7 +58,7 @@ fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
    interne Auftragsreserve und die Rückkehr der ursprünglichen Lose prüfen.
    Bei ausgeführten Aufträgen die Entnahmen je Reserve, Nettozugang,
    Provision, Teilrückzahlung und Kontomiete einzeln nachweisen. Die
-   Wallet-Vorschau v53 unterscheidet Journalhinweise von bestätigten
+   Wallet-Vorschau v54 unterscheidet Journalhinweise von bestätigten
    Überträgen. Gebühren, Erträge und zwei positive Onchain-Zugänge
    begründen keinen Gegenabgang. Steht ein Journalvorschlag im Bericht,
    Kontoinhaber und Gegenbuchung gesondert prüfen. Ein Börsenbeleg zu

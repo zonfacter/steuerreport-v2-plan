@@ -233,6 +233,8 @@ class TaxService:
             position.withdrawal_event_id: position for position in reservations if position.withdrawal_event_id
         }
         locked_escrow_lots: dict[str, deque[TaxLot]] = {}
+        token_movements = portfolio.token_by_event
+        token_lots: dict[str, list[TaxLot]] = {}
 
         def sale_pool(entry: CanonicalEvent, asset: str) -> deque[TaxLot]:
             bound = fills.pop(entry.event_id, None)
@@ -275,7 +277,9 @@ class TaxService:
             )
 
         if reservations:
-            escrow_event_ids = escrow_deposits.keys() | escrow_withdrawals.keys() | fills.keys()
+            escrow_event_ids = (
+                escrow_deposits.keys() | escrow_withdrawals.keys() | fills.keys() | token_movements.keys()
+            )
             canonical_operation_ids = {
                 operation.event_id for operation in operations if isinstance(operation, CanonicalEvent)
             }
@@ -314,6 +318,27 @@ class TaxService:
                 locked_escrow_lots[deposit.deposit_event_id] = deque(reserved)
                 if missing is not None:
                     unmatched.append(missing)
+            token = token_movements.get(event.event_id)
+            if token is not None:
+                # Die Kontosicherheit gehört weiter zum Vermögen. Bis zum
+                # belegten Kontoschluss kann ein Verkauf diese Lose nicht nutzen.
+                if token.deposit_event_id == event.event_id:
+                    kept, missing = self._reserve_escrow_lots(
+                        event, token.quantity, lots_by_asset[token.asset], all_lots, None,
+                    )
+                    for lot in kept:
+                        lot.pool_id = token.pool_id
+                    token_lots[token.deposit_event_id] = kept
+                    if missing is not None:
+                        unmatched.append(missing)
+                else:
+                    released = token_lots.pop(token.deposit_event_id)
+                    for lot in released:
+                        lot.pool_id = None
+                    lots_by_asset[token.asset] = self._restore_escrow_lots(
+                        lots_by_asset[token.asset], released, all_lots,
+                    )
+            if deposit is not None or token is not None:
                 continue
             withdrawal = escrow_withdrawals.pop(event.event_id, None)
             if withdrawal is not None:
@@ -474,6 +499,8 @@ class TaxService:
                 used = locked_escrow_lots.pop(completed.deposit_event_id, None)
                 if used is None or any(lot.quantity_remaining for lot in used):
                     raise ValueError("FIFO: Ausgeführter Auftrag mit unerklärtem Rest.")
+        if set(token_lots) != {t.deposit_event_id for t in portfolio.token_accounts if not t.withdrawal_event_id}:
+            raise ValueError("FIFO: Nicht alle Tokenkonto-Sicherheiten wurden verarbeitet.")
         if escrow_deposits or escrow_withdrawals or locked_escrow_lots or fills:
             raise ValueError("FIFO: Verifizierte Sperre oder Rueckgabe fehlt im Berechnungslauf.")
         tax_lines, unmatched = release_replaced_spot_allocations(

@@ -24,7 +24,7 @@ from steuerreport_v2.domain.binance_journal import journal_candidates
 from steuerreport_v2.domain.solana_mint_evidence import is_direct_token_mint
 from steuerreport_v2.domain.jupiter_executions import Settlement, order_by_reserve
 from steuerreport_v2.domain.jupiter_order_returns import OrderReturn
-from steuerreport_v2.domain.jupiter_rent import AccountRent, order_portfolio
+from steuerreport_v2.domain.jupiter_rent import AccountRent, TokenAccount, order_portfolio
 from steuerreport_v2.domain.helium_fifo import (
     HeliumFifoPosition,
     helium_fifo_input_binding,
@@ -263,7 +263,7 @@ def raw_backed_fifo_event_ids(store: DuckDbStore) -> set[str]:
 
 
 class WalletFifoPreviewService:
-    METHOD_VERSION = "wallet_asset_preview_v53_executed_program_orders"
+    METHOD_VERSION = "wallet_asset_preview_v54_bound_token_accounts"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
         {
             "binance_internal_earn_transfer",
@@ -1011,6 +1011,10 @@ class WalletFifoPreviewService:
             event_id for anchor in confirmed_escrow_anchors.values()
             for event_id in (anchor.source_event_id, anchor.target_event_id)
         }
+        token_anchors = self._position_escrow_anchors(events, portfolio.token_accounts)
+        confirmed_escrow_event_ids.update(
+            key for anchor in token_anchors.values() for key in (anchor.source_event_id, anchor.target_event_id)
+        )
         confirmed_escrow_event_ids.update(spending)
         if confirmed_escrow_event_ids.intersection(mapped_service_swap_event_ids):
             raise ValueError("fifo_escrow_conflicting_service_swap")
@@ -1040,9 +1044,13 @@ class WalletFifoPreviewService:
                 program_escrow_anchors,
             )
         )
+        escrow_movements = {k: [v] for k, v in program_escrow_by_event_id.items()}
+        for entry in token_anchors.values():
+            for event_id in {entry.source_event_id, entry.target_event_id}:
+                escrow_movements.setdefault(event_id, []).append(entry)
         program_escrow_fee_mirror_event_ids.update(portfolio.mirrors)
         program_escrow_protected_event_ids = (
-            set(program_escrow_by_event_id)
+            set(escrow_movements)
             | program_escrow_fee_mirror_event_ids
             | set(defi_position_by_event_id)
         )
@@ -1227,36 +1235,39 @@ class WalletFifoPreviewService:
                     )
                 processed_transfer_event_ids.add(event.event_id)
                 continue
-            program_escrow_anchor = program_escrow_by_event_id.get(event.event_id)
-            if program_escrow_anchor is not None:
-                if event.event_id == program_escrow_anchor.source_event_id:
-                    moved, missing = self._process_solana_program_escrow_outbound(
-                        anchor=program_escrow_anchor,
-                        source_event=event,
-                        lots_by_pool_asset=lots_by_pool_asset,
-                    )
-                    transfers.append(moved)
-                    unmatched.extend(missing)
-                else:
-                    moved, fee_lines, missing = (
-                        self._process_solana_program_escrow_return(
+            # Eine Einrichtung kann neben der Auftragsreserve die getrennte
+            # Sicherheit eines eigenen Tokenkontos finanzieren.
+            anchors = escrow_movements.get(event.event_id)
+            if anchors:
+                for program_escrow_anchor in anchors:
+                    if event.event_id == program_escrow_anchor.source_event_id:
+                        moved, missing = self._process_solana_program_escrow_outbound(
                             anchor=program_escrow_anchor,
-                            target_event=event,
+                            source_event=event,
                             lots_by_pool_asset=lots_by_pool_asset,
                         )
-                    )
-                    transfers.append(moved)
-                    tax_lines.extend(fee_lines)
-                    unmatched.extend(missing)
-                    if event.event_id in confirmed_escrow_event_ids:
-                        target = (program_escrow_anchor.target_pool_id, program_escrow_anchor.asset)
-                        lots_by_pool_asset[target] = deque(sorted(
-                            lots_by_pool_asset[target],
-                            key=lambda lot: (
-                                self._as_utc(lot.acquired_at), lot.source_event_id,
-                                lot.origin_lot_id or lot.lot_id,
-                            ),
-                        ))
+                        transfers.append(moved)
+                        unmatched.extend(missing)
+                    else:
+                        moved, fee_lines, missing = (
+                            self._process_solana_program_escrow_return(
+                                anchor=program_escrow_anchor,
+                                target_event=event,
+                                lots_by_pool_asset=lots_by_pool_asset,
+                            )
+                        )
+                        transfers.append(moved)
+                        tax_lines.extend(fee_lines)
+                        unmatched.extend(missing)
+                        if event.event_id in confirmed_escrow_event_ids:
+                            target = (program_escrow_anchor.target_pool_id, program_escrow_anchor.asset)
+                            lots_by_pool_asset[target] = deque(sorted(
+                                lots_by_pool_asset[target],
+                                key=lambda lot: (
+                                    self._as_utc(lot.acquired_at), lot.source_event_id,
+                                    lot.origin_lot_id or lot.lot_id,
+                                ),
+                            ))
                 processed_transfer_event_ids.add(event.event_id)
                 continue
             cross_cex_anchor = cross_cex_by_event_id.get(event.event_id)
@@ -2617,7 +2628,7 @@ class WalletFifoPreviewService:
     def _position_escrow_anchors(
         self,
         events: list[CanonicalEvent],
-        positions: tuple[HeliumFifoPosition | OrderReturn | Settlement | AccountRent, ...],
+        positions: tuple[HeliumFifoPosition | OrderReturn | Settlement | AccountRent | TokenAccount, ...],
     ) -> dict[str, _SolanaProgramEscrowAnchor]:
         if not positions:
             return {}
@@ -2635,7 +2646,10 @@ class WalletFifoPreviewService:
                 source_event_id=position.deposit_event_id,
                 target_event_id=target,
                 source_pool_id=pool,
-                escrow_pool_id=f"solana_program_escrow:{position.deposit_event_id}",
+                escrow_pool_id=(
+                    position.pool_id if isinstance(position, TokenAccount)
+                    else f"solana_program_escrow:{position.deposit_event_id}"
+                ),
                 target_pool_id=pool,
                 asset=position.asset,
                 gross_quantity=position.quantity,
@@ -2938,10 +2952,12 @@ class WalletFifoPreviewService:
         source_event: CanonicalEvent,
         lots_by_pool_asset: defaultdict[tuple[str, str], deque[WalletFifoPreviewLot]],
     ) -> tuple[WalletFifoTransferTrace, list[WalletFifoPreviewUnmatched]]:
+        program = anchor.escrow_pool_id.split(":", 1)[0]
+        prefix = "solana-escrow" if program == "solana_program_escrow" else program
         escrow_event = source_event.model_copy(
             update={
-                "event_id": f"solana-escrow:{source_event.event_id}:locked",
-                "source": "solana_program_escrow",
+                "event_id": f"{prefix}:{source_event.event_id}:locked",
+                "source": program,
                 "account": anchor.source_event_id,
                 "quantity": anchor.gross_quantity,
             }
@@ -2983,10 +2999,12 @@ class WalletFifoPreviewService:
         list[WalletFifoPreviewLine],
         list[WalletFifoPreviewUnmatched],
     ]:
+        program = anchor.escrow_pool_id.split(":", 1)[0]
+        prefix = "solana-escrow" if program == "solana_program_escrow" else program
         source_event = target_event.model_copy(
             update={
-                "event_id": f"solana-escrow:{anchor.source_event_id}:return",
-                "source": "solana_program_escrow",
+                "event_id": f"{prefix}:{anchor.source_event_id}:return",
+                "source": program,
                 "account": anchor.source_event_id,
                 "quantity": -anchor.return_quantity,
             }

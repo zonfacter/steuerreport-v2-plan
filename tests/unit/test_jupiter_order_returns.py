@@ -811,12 +811,7 @@ def test_invalid_order_fill_keeps_whole_order_unclassified(case):
     assert len(settlements(Source())) == int(case == "positive")
 
 
-def test_executed_order_distinguishes_an_extra_wallet_account_from_refundable_rent(tmp_path):
-    from steuerreport_v2.domain.jupiter_rent import order_portfolio
-
-    store = DuckDbStore(tmp_path / "separate.duckdb")
-    _priced_orders(store)
-    _load(store, "previous", [dict(_purchase(1, 1, 30), asset="SOL", tx_id="buy-sol")])
+def _funded_extra():
     setup = _funded_setup(TWO)
     tx = setup[0]["raw_row"]
     meta = tx["meta"]
@@ -836,6 +831,225 @@ def test_executed_order_distinguishes_an_extra_wallet_account_from_refundable_re
         }},
     }]}]
     setup[1]["quantity"] = "0.005"
+    return setup
+
+
+def _token_operation(day, *, create=False, debit=0, fee=0):
+    timestamp = f"2024-02-{day:02d}T12:00:00+00:00"
+    signature = _encode(sha256(("account" + str(day)).encode()).digest() * 2)
+    extra = _address("new")
+    other = _address(f"additional-{day}")
+    value = 2_000_000
+    amount = (-value if create else value) - debit - fee
+    keys = [WALLET, extra, other, SYSTEM, TOKEN_PROGRAM]
+    creation = {
+        "programId": SYSTEM, "parsed": {"type": "createAccount", "info": {
+            "owner": TOKEN_PROGRAM, "newAccount": extra, "source": WALLET, "lamports": value,
+        }},
+    }
+    closing = {
+        "programId": TOKEN_PROGRAM, "parsed": {"type": "closeAccount", "info": {
+            "owner": WALLET, "account": extra, "destination": WALLET,
+        }},
+    }
+    operations = [creation if create else closing]
+    if debit:
+        operations.append({
+            "programId": SYSTEM, "parsed": {"type": "createAccount", "info": {
+                "owner": TOKEN_PROGRAM, "newAccount": other, "source": WALLET, "lamports": debit,
+            }},
+        })
+    leg = [{"accountIndex": 1, "mint": OUTPUT, "owner": WALLET, "uiTokenAmount": {"amount": "0", "decimals": 6}}]
+    tx = {
+        "blockTime": int(datetime.fromisoformat(timestamp).timestamp()),
+        "transaction": {
+            "signatures": [signature],
+            "message": {
+                "accountKeys": [{"pubkey": k, "signer": k == WALLET} for k in keys],
+                "instructions": operations,
+            },
+        },
+        "meta": {"err": None, "fee": fee, "logMessages": [], "innerInstructions": [],
+                 "preBalances": [1_000_000_000, 0 if create else value, 0, 1, 1],
+                 "postBalances": [1_000_000_000 + amount, value if create else 0, debit, 1, 1],
+                 "preTokenBalances": [] if create else leg, "postTokenBalances": leg if create else []},
+    }
+    return {
+        "asset": "SOL", "event_type": "sol_transfer", "quantity": str(Decimal(abs(amount)).scaleb(-9)),
+        "side": "out" if amount < 0 else "in", "timestamp_utc": timestamp, "wallet_address": WALLET,
+        "tx_id": signature, "raw_row": tx,
+    }
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_token_account_is_only_released_by_separate_receipt_and_may_reopen(tmp_path, direct):
+    from steuerreport_v2.domain.jupiter_rent import order_portfolio
+
+    store = DuckDbStore(tmp_path / "follow.duckdb")
+    _priced_orders(store)
+    store.add_price_point(PricePointCreate(
+        asset="SOL", price_eur=Decimal("30"), source="fixture",
+        priced_at=datetime.fromisoformat("2024-02-01T12:00:00+00:00"),
+    ))
+    _load(store, "previous", [dict(_purchase(1, 1, 30), asset="SOL", tx_id="buy-sol")])
+    setup, settle = _funded_extra(), _fill(TWO)
+    _load(store, "open", _direct(setup[0]) if direct else setup)
+    _load(store, "settle", _direct(settle[0]) if direct else settle)
+    if not direct:
+        # Zwischen zwei dauerhaften Bindungen werden dieselben Kontoschlüssel
+        # einmal nur innerhalb einer einzelnen Transaktion genutzt.
+        short = _token_operation(7, create=True, fee=5_000, debit=2_000_000)
+        tx = short["raw_row"]
+        short["quantity"] = "0.002005"
+        short["timestamp_utc"] = short["timestamp_utc"].replace("T12", "T11")
+        tx["blockTime"] -= 3600
+        short["tx_id"] = _encode(sha256(b"temporary").digest() * 2)
+        tx["transaction"]["signatures"] = [short["tx_id"]]
+        closing = _token_operation(7)["raw_row"]["transaction"]["message"]["instructions"][0]
+        tx["transaction"]["message"]["instructions"].append(closing)
+        tx["meta"]["postBalances"][0] += 2_000_000
+        tx["meta"]["postBalances"][1] = 0
+        tx["meta"]["postTokenBalances"] = []
+        _load(store, "temporary", [short])
+    operations = [
+        _token_operation(6, debit=5_000_000, fee=5_000),
+        _token_operation(7, create=True, debit=2_000_000, fee=5_000),
+        _token_operation(8),
+    ]
+    for n in (2, 0, 1):
+        row = operations[n]
+        last = _load(store, f"next-{n}", _direct(row) if direct else [row])
+    service = PipelineService(store)
+    service.rebuild_all()
+    book = order_portfolio(store, store.list_canonical_events())
+    first, second = book.token_accounts
+    assert first.withdrawal_event_id != second.withdrawal_event_id
+    assert first.withdrawal_event_id and second.withdrawal_event_id
+    assert first.other_at_close == Decimal("0.005") and second.other_debit == Decimal("0.002")
+    assert first.pool_id != second.pool_id
+    for day, expected in ((5, [first.pool_id]), (6, []), (7, [second.pool_id]), (8, [])):
+        end = datetime.fromisoformat(f"2024-02-{day:02d}T23:00:00+00:00")
+        view = WalletFifoPreviewService(store).replay(as_of=end, split_swap_values=True)
+        assert not view.unmatched
+        held = [v for v in view.open_lots if v.pool_id.startswith("solana_token_account:")]
+        assert [v.pool_id for v in held] == expected
+        assert all(v.quantity_remaining == first.quantity and v.acquired_at.day == 1 for v in held)
+    def values():
+        with store.connect() as con:
+            assert con.execute(
+                "select count(*),sum(delta_quantity) from balance_ledger where account like 'Solana-Tokenkonto %'"
+            ).fetchone() == (4, 0)
+            assert con.execute(
+                "select source_node, target_node, quantity from flow_ledger where event_id=? order by quantity",
+                [first.withdrawal_event_id],
+            ).fetchall() == [(first.account, WALLET, first.quantity), (WALLET, "external", first.other_at_close)]
+            assert con.execute(
+                "select sum(quantity_remaining) from tax_lots where asset='SOL' and pool_id like 'solana_token_account:%'"
+            ).fetchone() == (None,)
+            return con.execute("select event_id,source_node,target_node,quantity from flow_ledger order by all").fetchall()
+    result = values()
+    service.rebuild_after_import(last)
+    assert values() == result
+    assert order_portfolio(store, store.list_canonical_events()).token_accounts == book.token_accounts
+
+
+@pytest.mark.parametrize("mismatch", [None, "destination", "amount", "sync", "order", "mint"])
+def test_wrapped_forward_does_not_inflate_refundable_security(tmp_path, mismatch):
+    from steuerreport_v2.domain.jupiter_order_returns import _WRAPPED_SOL
+    from steuerreport_v2.domain.jupiter_rent import order_portfolio
+
+    store = DuckDbStore(tmp_path / "wrapped.duckdb")
+    _priced_orders(store)
+    setup = _funded_extra()
+    setup[0]["raw_row"]["meta"]["postTokenBalances"][-1]["mint"] = _WRAPPED_SOL
+    _load(store, "create", setup)
+    _load(store, "fill", _fill(TWO))
+    row = _token_operation(6, debit=3_000_000, fee=5_000)
+    tx = row["raw_row"]
+    meta = tx["meta"]
+    meta["preTokenBalances"][0]["mint"] = _WRAPPED_SOL
+    meta["postTokenBalances"] = [{
+        "accountIndex": 2, "mint": OUTPUT if mismatch == "mint" else _WRAPPED_SOL, "owner": _address("vault"),
+        "uiTokenAmount": {"amount": "500000000", "decimals": 9},
+    }]
+    meta["postBalances"][0] -= 500_000_000
+    meta["postBalances"][2] += 500_000_000
+    row["quantity"] = "0.501005"
+    message = tx["transaction"]["message"]
+    closed, opened = message["instructions"]
+    account = _address("new")
+    funded = {"programId": SYSTEM, "parsed": {"type": "transfer", "info": {
+        "source": WALLET, "destination": account, "lamports": 500_000_000,
+    }}}
+    sync = {"programId": TOKEN_PROGRAM, "parsed": {"type": "syncNative", "info": {
+        "account": _address("different") if mismatch == "sync" else account,
+    }}}
+    forwarded = {"programId": TOKEN_PROGRAM, "parsed": {"type": "transfer", "info": {
+        "authority": WALLET, "source": account,
+        "amount": "100000000" if mismatch == "amount" else "500000000",
+        "destination": account if mismatch == "destination" else _address("additional-6"),
+    }}}
+    message["instructions"] = [opened, funded, sync, forwarded, closed]
+    if mismatch == "order":
+        message["instructions"][2:4] = [forwarded, sync]
+    _load(store, "close", [row])
+    PipelineService(store).rebuild_all()
+    book = order_portfolio(store, store.list_canonical_events())
+    token, = book.token_accounts
+    if mismatch:
+        assert not token.withdrawal_event_id
+        return
+    assert token.withdrawal_event_id and token.quantity == Decimal("0.002")
+    assert token.other_at_close == Decimal("0.503")
+    with store.connect() as con:
+        assert con.execute(
+            "select source_node, target_node, quantity from flow_ledger where event_id=? order by quantity",
+            [token.withdrawal_event_id],
+        ).fetchall() == [(token.account, WALLET, token.quantity), (WALLET, "external", token.other_at_close)]
+
+
+@pytest.mark.parametrize("fault", ["owner", "mint", "value", "fee", "conflict", "earlier"])
+def test_account_release_rejects_contradictory_later_originals(tmp_path, fault):
+    from steuerreport_v2.domain.jupiter_rent import order_portfolio
+
+    store = DuckDbStore(tmp_path / "blocked.duckdb")
+    _priced_orders(store)
+    _load(store, "setup", _funded_extra())
+    _load(store, "done", _fill(TWO))
+    row = _token_operation(6)
+    tx = row["raw_row"]
+    if fault == "owner":
+        tx["transaction"]["message"]["instructions"][0]["parsed"]["info"]["destination"] = _address("alien")
+    elif fault == "mint":
+        tx["meta"]["preTokenBalances"][0]["mint"] = MINT
+    elif fault == "value":
+        tx["meta"]["preBalances"][1] -= 1
+    elif fault == "fee":
+        tx["meta"]["fee"] = 1
+    elif fault == "conflict":
+        _load(store, "conflict", [deepcopy(row)])
+        tx["blockTime"] += 1
+        row["quantity"] = "0.001"
+    else:
+        _load(store, "earlier", [_token_operation(5, create=True)])
+    _load(store, "rejected", [row])
+    PipelineService(store).rebuild_all()
+    book = order_portfolio(store, store.list_canonical_events())
+    only, = book.token_accounts
+    assert only.withdrawal_event_id is None
+
+
+def test_executed_order_distinguishes_an_extra_wallet_account_from_refundable_rent(tmp_path):
+    from steuerreport_v2.domain.jupiter_rent import order_portfolio
+
+    store = DuckDbStore(tmp_path / "separate.duckdb")
+    _priced_orders(store)
+    store.add_price_point(PricePointCreate(
+        asset="SOL", price_eur=Decimal("30"), source="fixture",
+        priced_at=datetime.fromisoformat("2024-02-01T12:00:00+00:00"),
+    ))
+    _load(store, "previous", [dict(_purchase(1, 1, 30), asset="SOL", tx_id="buy-sol")])
+    setup = _funded_extra()
     _load(store, "setup", setup)
     _load(store, "done", _fill(TWO))
     PipelineService(store).rebuild_all()
@@ -852,6 +1066,36 @@ def test_executed_order_distinguishes_an_extra_wallet_account_from_refundable_re
         assert con.execute(
             "select sum(delta_quantity) from balance_ledger where account=? and asset='SOL'", [WALLET]
         ).fetchone() == (Decimal("0.998"),)
+    view = WalletFifoPreviewService(store).replay(split_swap_values=True)
+    pid = "solana_token_account:" + rent.deposit_event_id
+    wallet = "solana_rpc:" + WALLET
+    assert sum(
+        v.quantity_remaining for v in view.open_lots if v.asset == "SOL" and v.pool_id == wallet
+    ) == Decimal("0.998")
+    held, = [v for v in view.open_lots if v.pool_id == pid]
+    assert held.quantity_remaining == rent.additional
+    assert held.acquired_at.day == 1 and held.asset == "SOL" and held.cost_basis_eur_total == Decimal("0.06")
+    assert not view.unmatched
+    moved, = [v for v in view.transfer_traces if v.target_pool_id == pid]
+    assert moved.source_pool_id == wallet and moved.quantity == rent.additional
+    assert moved.source_event_id == rent.deposit_event_id and moved.carried_cost_basis_eur == Decimal("0.06")
+    assert not any(v.source_pool_id == pid for v in view.transfer_traces)
+    with store.connect() as con:
+        assert con.execute(
+            "select quantity_remaining,cost_basis_eur_total from tax_lots where asset='SOL' and pool_id=?", [pid]
+        ).fetchall() == [(rent.additional, Decimal("0.06"))]
+    _load(store, "spend", [dict(_purchase(8, -1, 50), asset="SOL", tx_id="sell-sol")])
+    PipelineService(store).rebuild_all()
+    replayed = WalletFifoPreviewService(store).replay(split_swap_values=True)
+    assert sum(v.missing_quantity for v in replayed.unmatched if v.asset == "SOL") == rent.additional
+    assert sum(v.quantity_remaining for v in replayed.open_lots if v.pool_id == pid) == rent.additional
+    with store.connect() as con:
+        assert con.execute(
+            "select sum(missing_quantity) from tax_unmatched_disposals where asset='SOL'"
+        ).fetchone() == (rent.additional,)
+        assert con.execute(
+            "select sum(quantity),sum(acquisition_cost_eur) from tax_lines where asset='SOL'"
+        ).fetchone() == (Decimal("0.998"), Decimal("29.94"))
 
 
 def test_partial_reimport_cannot_keep_a_stale_execution_or_synthetic_rent(tmp_path):
