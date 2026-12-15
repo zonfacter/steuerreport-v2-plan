@@ -340,6 +340,60 @@ def test_input_change_during_render_requires_a_new_report(tmp_path, monkeypatch)
     assert not (tmp_path / "tax_year_report_archive").exists()
 
 
+def test_pdf_input_reads_allow_live_health_but_serialize_other_store_access(tmp_path, monkeypatch):
+    import steuerreport_v2.domain.tax_year_pdf_reports as report_module
+
+    store = _store_with_two_years(tmp_path, year_2024_lines=2)
+    client = TestClient(create_app(store))
+    expected = store.health()
+    original_binding = report_module.current_filing_binding
+    service = TaxYearPdfReportService(store)
+    original_write = service._write_archive_once
+    readers = []
+    archive_probes = []
+
+    def ordinary_reader(started):
+        started.set()
+        with store.connect() as con:
+            return con.execute("select 1").fetchone()
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        def checked_binding(current_store):
+            started = Event()
+            reader = pool.submit(ordinary_reader, started)
+            readers.append(reader)
+            assert started.wait(timeout=3)
+            health = pool.submit(client.get, "/api/v1/health").result(timeout=3)
+            assert health.status_code == 200
+            assert health.json()["data"]["schema_version"] == expected["schema_version"]
+            with pytest.raises(TimeoutError):
+                reader.result(timeout=0.1)
+            return original_binding(current_store)
+
+        def checked_write(*args, **kwargs):
+            started = Event()
+
+            def probe():
+                started.set()
+                return store.health()
+
+            waiter = pool.submit(probe)
+            archive_probes.append(waiter)
+            assert started.wait(timeout=3)
+            with pytest.raises(TimeoutError):
+                waiter.result(timeout=0.1)
+            return original_write(*args, **kwargs)
+
+        monkeypatch.setattr(service, "_write_archive_once", checked_write)
+        monkeypatch.setattr(report_module, "current_filing_binding", checked_binding)
+        service.create(2024)
+        assert len(archive_probes) == 1
+        assert archive_probes[0].result(timeout=3) == expected
+        assert len(readers) == 2
+        for reader in readers:
+            assert reader.result(timeout=3) == (1,)
+
+
 def test_health_and_recalculation_can_run_while_pdf_renders(tmp_path, monkeypatch):
     import steuerreport_v2.domain.tax_year_pdf_reports as report_module
 

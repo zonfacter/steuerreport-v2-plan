@@ -2,8 +2,14 @@
 
 ## Unreleased
 
-## 0.2.0rc52 - 2026-12-15 (Releasekandidat)
+## 0.2.0rc52 - 2026-12-16 (Releasekandidat)
 
+- Beim Erstellen eines Jahresberichts liest der Dienst die PDF-Daten in
+  einer gemeinsamen DuckDB-Lesetransaktion. Die Docker-Statusprüfung kann
+  dabei und bei der abschließenden Prüfung der Laufbindung weiterhin die
+  gespeicherte Schemaversion abfragen. Andere Fachzugriffe warten wie
+  bisher. Bei geänderten Eingaben wird der Bericht verworfen. Die Ablage
+  der PDF-Dateien und der Eintrag ins Archiv bleiben exklusiv geschützt.
 - Die beiden Backend-Testgruppen melden einen unerwartet beendeten
   Testprozess auch dann als Fehler, wenn alle einzelnen Tests schon
   bestanden sind. Sie starten abgestürzte Prozesse nicht automatisch neu.

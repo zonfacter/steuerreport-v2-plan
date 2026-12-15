@@ -63,16 +63,17 @@ class TaxYearPdfReportService:
     def create(self, year: int) -> TaxYearPdfReportArtifact:
         self._validate_year(year)
 
-        with self.store.exclusive_access():
-            binding_before = current_filing_binding(self.store)
+        # Serialize business operations but keep committed schema probes available.
+        with self.store.read_snapshot() as snapshot:
+            binding_before = current_filing_binding(snapshot)
             calculation_run_id = binding_before[1]
-            tax_service = TaxService(self.store)
+            tax_service = TaxService(snapshot)
             tax_run = tax_service.latest_summary()
             if (str(tax_run.run_id) if tax_run is not None else None) != calculation_run_id:
                 raise TaxYearPdfReportError("tax_calculation_run_binding_mismatch")
             has_fifo_run = tax_run is not None
 
-            year_service = TaxYearService(self.store)
+            year_service = TaxYearService(snapshot)
             filing_summary = year_service.filing_summary(year)
             year_detail = year_service.detail(year)
             income_report = year_service.income_report(year)
@@ -97,7 +98,7 @@ class TaxYearPdfReportService:
             if len({(item.asset, item.event_type, item.classification) for item in income_report.assets}) != len(income_report.assets):
                 raise TaxYearPdfReportError("duplicate_income_asset_identity")
 
-            derivative_manager = DerivativesManager(self.store)
+            derivative_manager = DerivativesManager(snapshot)
             derivative_summary = derivative_manager.latest_summary()
             derivative_lines = [
                 line
@@ -112,8 +113,8 @@ class TaxYearPdfReportService:
                 1 for line in derivative_lines if line.price_source is None
             )
 
-            readiness = ExportService(self.store).readiness(
-                price_coverage=PriceCoverageService(self.store).report(),
+            readiness = ExportService(snapshot).readiness(
+                price_coverage=PriceCoverageService(snapshot).report(),
                 year=year,
             )
             technical_status = pdf_technical_status(readiness)
@@ -230,22 +231,23 @@ class TaxYearPdfReportService:
             indent=2,
         ).encode("utf-8")
 
-        with self.store.exclusive_access():
+        with self.store.connect() as con:
             if current_filing_binding(self.store) != binding_before:
                 raise TaxYearPdfReportError(
                     "filing_inputs_changed_create_a_new_report"
                 )
 
-            archive_directory = self._archive_directory(year, artifact_id)
-            self._write_archive_once(
-                archive_directory,
-                file_payloads=file_payloads,
-                manifest_bytes=manifest_bytes,
-            )
-            relative_path = archive_directory.relative_to(
-                self.store.path.parent.resolve()
-            ).as_posix()
-            with self.store.connect() as con:
+            # Keep the connection lock from the final binding check through publication.
+            with self.store.exclusive_access():
+                archive_directory = self._archive_directory(year, artifact_id)
+                self._write_archive_once(
+                    archive_directory,
+                    file_payloads=file_payloads,
+                    manifest_bytes=manifest_bytes,
+                )
+                relative_path = archive_directory.relative_to(
+                    self.store.path.parent.resolve()
+                ).as_posix()
                 con.execute(
                     """
                     insert into tax_year_report_pdf_artifacts (
