@@ -177,11 +177,12 @@ jobs:
           python -m pip install pytest-xdist==3.8.0
           python -m pip install -c requirements-runtime.lock -e '.[dev]'
       - name: Unit tests
+        timeout-minutes: 45
         env:
           STEUERREPORT_TEST_PRUNE_PASSED_DBS: "1"
         run: >-
           python -m pytest -p scripts.pytest_backend_shard_v2 tests/unit
-          --backend-shard "${{ matrix.shard }}" -n 4 --dist loadfile -q
+          --backend-shard "${{ matrix.shard }}" -n 4 --dist loadfile --max-worker-restart=0 -q
           --basetemp="${RUNNER_TEMP}/steuerreport-tests"
           -o tmp_path_retention_policy=all
           -o tmp_path_retention_count=1

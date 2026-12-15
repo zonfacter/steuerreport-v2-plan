@@ -53,3 +53,25 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items[:] = selected
     if deselected:
         config.hook.pytest_deselected(items=deselected)
+
+
+# Ein verlorener Worker kann nach dem letzten Test ohne zugeordneten
+# Testfehler enden. In diesem Fall darf die Sitzung nicht grün werden.
+_WORKER_LOST = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error: object | None) -> None:
+    if error is not None:
+        node.config.stash[_WORKER_LOST] = True
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    if session.config.stash.get(_WORKER_LOST, False) and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
+    if config.stash.get(_WORKER_LOST, False):
+        terminalreporter.write_sep("!", "Testprozess unerwartet beendet. Diese Gruppe ist nicht bestanden.")
