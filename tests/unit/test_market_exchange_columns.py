@@ -10,7 +10,8 @@ from steuerreport_v2.domain.asset_identity import (
 from steuerreport_v2.ledger.balance import BalanceLedgerBuilder
 
 from test_current_portfolio_asset_identity import observe
-from test_market_observations import BASE, api, fixture  # noqa: F401
+from test_market_observations import BASE, api
+from test_market_observations import fixture as fixture
 
 
 NATIVE = {"Coin": "SOL", "Network": "Solana", "Is Native": "true"}
