@@ -24,6 +24,7 @@ def test_only_market_reads_native_exchange_columns(fixture):
     assert "SOL" not in AssetIdentityIndex(store).native_assets
     result = api(TestClient(create_app(store)), str(uuid4()))
     assert result["skipped_reasons"] == {}
+    assert result["exchange_gaps"] == {}
     assert result["observations"][0]["provider_id"] == "coingecko:solana"
     assert len(calls) == 2
 
@@ -32,9 +33,15 @@ def test_incomplete_exchange_record_still_blocks_even_after_restart(fixture):
     store, _, calls, *_ = fixture
     observe(store, "SOL", source="bitget", original=NATIVE)
     observe(store, "SOL", source="bitget", original={"Coin": "SOL", "Address": "private"})
+    observe(store, "SOL", source="bitget", original={"Coin": "SOL"})
+    observe(store, "SOL", source="binance")
     BalanceLedgerBuilder(store).rebuild()
     result = api(TestClient(create_app(store)), str(uuid4()))
     assert result["skipped_reasons"] == {"SOL": EXCHANGE_EVIDENCE_MISSING}
+    assert result["exchange_gaps"] == {"SOL": [
+        {"source": "binance", "role": "asset", "problem": "original_missing", "count": 1},
+        {"source": "bitget", "role": "asset", "problem": "identity_missing", "count": 2},
+    ]}
     assert "private" not in str(result)
     assert TestClient(create_app(store)).get(BASE).json()["data"] == result
     assert not calls
@@ -52,6 +59,7 @@ def test_contract_and_conflicting_records(fixture):
     assert AssetIdentityIndex(store, market_exchange_columns=True).identities["EXAMPLE"].contract == address
     result = api(TestClient(create_app(store)), str(uuid4()))
     assert result["skipped_reasons"] == {"SOL": "market_identity_conflict"}
+    assert result["exchange_gaps"] == {}
     assert not calls
 
 

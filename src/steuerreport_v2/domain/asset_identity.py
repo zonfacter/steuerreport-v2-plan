@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass
 from contextlib import nullcontext
 from datetime import datetime, timezone
@@ -246,6 +247,7 @@ class AssetIdentityIndex:
         self.problems: dict[str, str] = {}
         self.verified_legacy_solscan_assets: set[str] = set()
         self._unidentified_exchange_assets: set[str] = set()
+        self.exchange_gaps: dict[str, Counter[tuple[str, str, str]]] = {}
         self.native_assets: set[str] = set()
         candidates: dict[str, list[TokenIdentity]] = {}
         with (nullcontext(connection) if connection is not None else store.connect()) as con:
@@ -266,7 +268,8 @@ class AssetIdentityIndex:
                 payload = json.loads(raw) if raw is not None else None
             except (ValueError, TypeError):
                 payload = None
-            if not isinstance(payload, dict):
+            original_missing = not isinstance(payload, dict)
+            if original_missing:
                 if not is_exchange:
                     continue
                 payload = {}
@@ -287,6 +290,11 @@ class AssetIdentityIndex:
                         self.native_assets.add(symbol)
                     elif is_exchange and (identity is None or batch_source != source):
                         self._unidentified_exchange_assets.add(symbol)
+                        if market_exchange_columns:
+                            problem = ("original_missing" if original_missing else
+                                       "source_mismatch" if batch_source != source else "identity_missing")
+                            counts = self.exchange_gaps.setdefault(symbol, Counter())
+                            counts[source.lower(), role, problem] += 1
                     elif (native and identity is None and _field_values(payload, prefix, (
                         "network", "chain", "chain_id", "chainId", "is_wrapped", "isWrapped", "is_native",
                         "isNative", "token_standard", "tokenStandard",

@@ -29,6 +29,7 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     const blocked = [];
     let portfolioMode = "empty";
     let failRisk = false;
+    let quoteGate;
     let observedPrice = "6.125";
     await page.route("**/*", async (route) => {
       const request = route.request();
@@ -68,6 +69,7 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
         };
       }
       if (url.pathname === "/api/v1/prices/market-observations") {
+        if (quoteGate) await quoteGate;
         const observation = (asset, price_eur, ageDays) => ({
           asset, price_eur, observed_at: new Date(Date.now() - ageDays * 86400000).toISOString(),
           fetched_at: new Date().toISOString(), source: "synthetic", provider_id: "test:" + asset,
@@ -143,6 +145,19 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     await historyYear.waitFor();
 
     portfolioMode = "stored";
+    let releaseQuotes;
+    quoteGate = new Promise((resolve) => { releaseQuotes = resolve; });
+    await page.goto("about:blank");
+    const first = requests.length;
+    const pending = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/v1/prices/market-observations");
+    await page.goto(`${origin}/#dashboard?tab=holdings&year=2024`);
+    await pending;
+    await page.getByRole("heading", { name: "30,00 EUR" }).waitFor();
+    assert.ok(!requests.slice(first).some((url) => /workspace\/status|cockpit\/summary/.test(url.pathname)));
+    await page.waitForRequest((req) => new URL(req.url()).pathname === "/api/v1/workspace/status", { timeout: 10000 });
+    releaseQuotes();
+    quoteGate = undefined;
+    await page.waitForLoadState("networkidle");
     await page.goto(`${origin}/#dashboard?tab=holdings&year=2024`);
     await page.reload();
     const holding = (symbol) => page.getByRole("row").filter({ has: page.getByRole("button", { name: symbol, exact: true }) });

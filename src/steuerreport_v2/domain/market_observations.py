@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from steuerreport_v2.contracts.market_observations import (
-    MarketObservation, MarketObservationHistory, MarketObservationRefresh, MarketObservationSnapshot,
+    MarketExchangeGap, MarketObservation, MarketObservationHistory, MarketObservationRefresh, MarketObservationSnapshot,
     MarketProvider, MarketReason, MarketRunStatus, MarketScheduleStatus, MarketScheduleUpdate, MarketSkipReason, MarketTrigger,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
@@ -144,7 +144,8 @@ class MarketObservationService:
         self.journal = MarketJournal(store.path)
 
     def _plan(self, requested: list[str], snapshot: DuckDbStore, *, limit=MAX_ASSETS,
-              reasons: dict[str, MarketSkipReason] | None = None) -> tuple[dict[str, _Instrument], set[str]]:
+              reasons: dict[str, MarketSkipReason] | None = None,
+              gaps: dict[str, list[MarketExchangeGap]] | None = None) -> tuple[dict[str, _Instrument], set[str]]:
         prices = ExternalPriceBackfillService(snapshot)
         positions = {
             entry.asset.upper() for entry in BalanceLedgerBuilder(snapshot).positions()
@@ -170,6 +171,11 @@ class MarketObservationService:
             if reason or not configured:
                 if reason in ("price_mapping_exchange_evidence_missing", "token_risk_spam_review"):
                     reasons[asset] = reason
+                    if reason == "price_mapping_exchange_evidence_missing" and gaps is not None:
+                        gaps[asset] = [
+                            MarketExchangeGap(source=source, role=role, problem=problem, count=count)
+                            for (source, role, problem), count in sorted(identities.exchange_gaps.get(asset, {}).items())
+                        ]
                 elif reason in ("asset_not_configured", "price_mapping_identity_unbound"):
                     reasons[asset] = "market_identity_unproved"
                 else:
@@ -202,7 +208,8 @@ class MarketObservationService:
         return binding is not None and binding.key(item.provider, item.trigger) == item.provider_id
 
     def _visible_observations(self, state: MarketState, run: MarketRun | None = None,
-                              skipped_reasons: dict[str, MarketSkipReason] | None = None) -> list[MarketObservation]:
+                              skipped_reasons: dict[str, MarketSkipReason] | None = None,
+                              gaps: dict[str, list[MarketExchangeGap]] | None = None) -> list[MarketObservation]:
         skipped = set(run.skipped_assets) if run else set()
         if not state.observations and not skipped:
             return []
@@ -210,7 +217,7 @@ class MarketObservationService:
         # Aktuelle Diagnose auch für ältere Journale. Keine Rohdaten oder Fehlermeldungen ausgeben.
         reasons: dict[str, MarketSkipReason] = {}
         with self.store.read_existing_snapshot() as snapshot:
-            plan, _ = self._plan(assets, snapshot, limit=MAX_OBSERVATIONS + MAX_ASSETS, reasons=reasons)
+            plan, _ = self._plan(assets, snapshot, limit=MAX_OBSERVATIONS + MAX_ASSETS, reasons=reasons, gaps=gaps)
         if run and skipped_reasons is not None:
             for asset in run.skipped_assets:
                 if asset in reasons:
@@ -226,7 +233,8 @@ class MarketObservationService:
     def _snapshot(self, state: MarketState, run: MarketRun | None) -> MarketObservationSnapshot:
         latest = {}
         reasons: dict[str, MarketSkipReason] = {}
-        for item in self._visible_observations(state, run, reasons):
+        gaps: dict[str, list[MarketExchangeGap]] = {}
+        for item in self._visible_observations(state, run, reasons, gaps):
             current = latest.get(item.asset)
             if current is None or (item.observed_at, item.fetched_at) > (current.observed_at, current.fetched_at):
                 latest[item.asset] = item
@@ -236,7 +244,8 @@ class MarketObservationService:
         status = self._run_status(run)
         return MarketObservationSnapshot(observations=values, request_id=run.request_id, status=status.status,
                                          reason=status.reason, attempted_requests=run.attempted_requests,
-                                         skipped_assets=run.skipped_assets, skipped_reasons=reasons)
+                                         skipped_assets=run.skipped_assets, skipped_reasons=reasons,
+                                         exchange_gaps={key: gaps[key] for key in reasons if key in gaps})
 
     def _run_status(self, run: MarketRun) -> MarketRunStatus:
         if run.status == "running" and not self.journal.active():

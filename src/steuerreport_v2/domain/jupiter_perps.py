@@ -247,10 +247,13 @@ def ereignisse(tx):
     pruefe(len(set(keys)) == n and all(len(b58(k)) == 32 for k in keys), "Kontenschlüssel")
     pruefe(msg["accountKeys"][0]["signer"] is True, "Gebührenzahler ohne Signatur")
     seen = set()
-    event_index = None
+    events = []
     for gruppe in meta["innerInstructions"]:
         idx = gruppe["index"]
-        pruefe(type(idx) is int and idx not in seen and 0 <= idx < len(msg["instructions"]), "Instruktionsindex")
+        pruefe(
+            type(idx) is int and idx > max(seen, default=-1) and idx < len(msg["instructions"]),
+            "Instruktionsindex",
+        )
         seen.add(idx)
         for ix in gruppe["instructions"]:
             if ix.get("programId") != PROG:
@@ -259,11 +262,27 @@ def ereignisse(tx):
                 msg["instructions"][idx].get("programId") == PROG and ix["stackHeight"] == 2,
                 "Fremder Programmaufruf",
             )
-            pruefe(event_index in (None, idx), "Mehrere Programmaufrufe mit Ereignissen")
-            event_index = idx
             d = b58(ix["data"])
             pruefe(d[:8] == TAG and d[8:16] in TYPEN, "Unbekanntes Programmereignis")
-            yield TYPEN[d[8:16]], d[16:]
+            tag = TYPEN[d[8:16]]
+            pruefe(tag != "tausch" or len(d) == 64, "Unbekannte Vorschaltversion")
+            events.append((tag, d[16:]))
+    # Ein Auftragspaar oder eine Ausführung mit Schluss kann auf mehrere
+    # äußere Jupiter-Aufrufe verteilt sein. Andere Kombinationen bleiben offen.
+    pruefe(
+        tuple(k for k, _ in events)
+        in {
+            ("auf",),
+            ("auf", "auf"),
+            ("zu",),
+            ("liquidiert",),
+            ("mehr", "zu"),
+            ("weniger", "zu"),
+            ("tausch", "mehr", "zu"),
+        },
+        "Unbekannte Ereignisfolge",
+    )
+    yield from events
 
 
 def lies_belege(iterable):
@@ -566,6 +585,39 @@ def summiere(faelle, zeilen=False):
     return result
 
 
+def zusatzschluesse(belege, auftraege, genutzt):
+    """Nur gemeinsam erteilte, separat geschlossene Nullaufträge belegen."""
+    schluesse = {}
+    for key, (tx, events) in belege.items():
+        if len(events) == 1 and events[0][0] == "zu":
+            c = events[0][1]
+            pruefe(len(c) == 110 and c[6:38] not in schluesse, "Unklarer Zusatzschluss")
+            schluesse[c[6:38]] = (key, tx, c)
+    pruefe(set(auftraege) - genutzt == set(schluesse), "Auftrag ohne passende Ausführung oder Zusatzschluss")
+    for req, (_, tx, c) in schluesse.items():
+        k, d = auftraege[req]
+        start, events = belege[k]
+        other = einzeln(
+            (b for typ, b in events if typ == "auf" and b[225:257] in genutzt),
+            "Zusatzauftrag ohne ausgeführten Partner",
+        )
+        pruefe(
+            len(d) == len(other) == 318
+            and d[:129] == other[:129]
+            and d[257:289] == other[257:289]
+            and ui(d, 289) == ui(d, 297) == ui(other, 297) == 0
+            and ui(d, 309) == start["blockTime"] <= tx["blockTime"],
+            "Abweichender Zusatzauftrag",
+        )
+        pruefe(
+            c == bytes((1, 1, 0, 2, 1, d[96])) + req + d[:32] + d[257:289] + bytes(8)
+            and saldo(start, enc(req)) == (0, 3062400)
+            and saldo(tx, enc(req)) == (3062400, 0),
+            "Zusatzschluss ohne passende Konten",
+        )
+    return {k for k, _, _ in schluesse.values()}
+
+
 def pruefung(rows, belege, auftraege, fx, zeilen=False):
     genutzt, faelle, inhaber, positionen = set(), [], set(), {}
     for key, (nr, row, t) in rows.items():
@@ -605,8 +657,8 @@ def pruefung(rows, belege, auftraege, fx, zeilen=False):
         except Abweichung as exc:
             raise Abweichung("CSV-Zeile " + str(nr) + " · " + str(exc)) from exc
     pruefe(len(inhaber) == 1, "Mehrere Inhaber")
-    pruefe(set(auftraege) == genutzt, "Auftrag ohne passende Ausführung")
-    pruefe(set(belege) == set(rows) | {k for k, _ in auftraege.values()}, "Überzähliger Beleg")
+    extra = zusatzschluesse(belege, auftraege, genutzt)
+    pruefe(set(belege) == set(rows) | extra | {k for k, _ in auftraege.values()}, "Überzähliger Beleg")
     pruefe(
         {
             key
@@ -616,7 +668,9 @@ def pruefung(rows, belege, auftraege, fx, zeilen=False):
         == set(rows),
         "Weitere Ausführungen außerhalb der CSV",
     )
-    return summiere(faelle, zeilen)
+    result = summiere(faelle, zeilen)
+    result["pruefzahlen"]["zusatzschluesse"] = len(extra)
+    return result
 
 
 _LIMITS = {"csv": 4_000_000, "rpc": 150_000_000, "fx": 2_000_000}
