@@ -368,3 +368,62 @@ def test_perps_cli_is_read_only_and_fails_without_partial_totals(tmp_path, capsy
     assert main(args) == 2
     failure = capsys.readouterr()
     assert not failure.out and "Keine vollständige" in failure.err and str(tmp_path) not in failure.err
+
+
+def test_jupiter_getrennte_aufrufe_und_verschachtelte_fremdprogramme():
+    text, data = sample()
+    tx = data[1]
+    msg = tx["transaction"]["message"]
+    msg["instructions"].append({"programId": PROG})
+    groups = tx["meta"]["innerInstructions"]
+    ix = groups[0]["instructions"]
+    groups.append({"index": 1, "instructions": ix[1:]})
+    groups[0]["instructions"] = ix[:1]
+    assert audit_jupiter_perps(text.encode(), rpc(data), FX)["ereignisse"] == 2
+    groups.reverse()
+    with pytest.raises(Abweichung, match="Instruktionsindex"):
+        audit_jupiter_perps(text.encode(), rpc(data), FX)
+    groups.reverse()
+    msg["instructions"][1]["programId"] = SYSTEM
+    with pytest.raises(Abweichung, match="Fremder Programmaufruf"):
+        audit_jupiter_perps(text.encode(), rpc(data), FX)
+    msg["instructions"][1]["programId"] = PROG
+    groups[1]["instructions"].append(ix[0])
+    with pytest.raises(Abweichung, match="Unbekannte Ereignisfolge"):
+        audit_jupiter_perps(text.encode(), rpc(data), FX)
+
+
+def test_zusatzauftrag_erfordert_separaten_passenden_schluss():
+    text, data = sample()
+    tx = data[2]
+    req = bytes([12]) * 32
+    msg = tx["transaction"]["message"]
+    msg["instructions"].append({"programId": PROG})
+    msg["accountKeys"].append({"pubkey": enc(req), "signer": False})
+    meta = tx["meta"]
+    meta["preBalances"].append(0)
+    meta["postBalances"].append(3062400)
+    meta["postBalances"][0] -= 3062400
+    ix = meta["innerInstructions"][0]["instructions"][0]
+    d = bytearray(b58(ix["data"])[: 16 + 318])
+    d[16 + 309 : 16 + 317] = tx["blockTime"].to_bytes(8, "little")
+    ix["data"] = enc(d)
+    d[16 + 225 : 16 + 257] = req
+    d[16 + 289 : 16 + 297] = bytes(8)
+    meta["innerInstructions"].append({"index": 1, "instructions": [{**ix, "data": enc(d)}]})
+    with pytest.raises(Abweichung, match="Zusatzschluss"):
+        audit_jupiter_perps(text.encode(), rpc(data), FX)
+    close = deepcopy(data[3])
+    close["transaction"]["signatures"] = [enc(bytes([42]) * 64)]
+    close["transaction"]["message"]["accountKeys"][2]["pubkey"] = enc(req)
+    c = close["meta"]["innerInstructions"][0]["instructions"][1]
+    payload = b58(c["data"])[:16] + bytes((1, 1, 0, 2, 1, 1)) + req + bytes([1]) * 32 + b58(SOL) + bytes(8)
+    c["data"] = enc(payload)
+    close["meta"]["innerInstructions"][0]["instructions"] = [c]
+    data.append(close)
+    report = audit_jupiter_perps(text.encode(), rpc(data), FX)
+    assert report["pruefzahlen"]["zusatzschluesse"] == 1
+    assert report["ereignisse"] == 2
+    c["data"] = enc(payload[:-1] + bytes([1]))
+    with pytest.raises(Abweichung, match="Zusatzschluss"):
+        audit_jupiter_perps(text.encode(), rpc(data), FX)

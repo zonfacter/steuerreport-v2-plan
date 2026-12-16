@@ -59,11 +59,19 @@ class MarketObservationRefresh(BaseModel):
     assets: list[MarketAsset] = Field(default_factory=list, max_length=50)
 
 
+class MarketExchangeGap(BaseModel):
+    source: str
+    role: Literal["asset", "quote_asset", "fee_asset"]
+    problem: Literal["original_missing", "source_mismatch", "identity_missing"]
+    count: int = Field(gt=0)
+
+
 class MarketObservationSnapshot(BaseModel):
     observations: list[MarketObservation] = Field(default_factory=list)
     attempted_requests: int = 0
     skipped_assets: list[str] = Field(default_factory=list)
     skipped_reasons: dict[str, MarketSkipReason] = Field(default_factory=dict)
+    exchange_gaps: dict[str, list[MarketExchangeGap]] = Field(default_factory=dict)
     status: MarketStatus = "idle"
     request_id: UUID | None = None
     reason: MarketReason | None = None

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { marketSkipText } from "./market-observations";
+import { marketGapText, marketSkipText, type MarketObservations } from "./market-observations";
 import { newRequestId } from "../request-id";
 import { ApiReadError, readApi } from "./resource";
 import { MarketCancel, MarketDestinations, MarketSchedulePanel, ProviderChoice, marketReasons, type MarketProvider } from "./MarketSchedule";
@@ -19,6 +19,7 @@ type MarketResult = {
   attempted_requests: number;
   skipped_assets: string[];
   skipped_reasons?: Record<string, string>;
+  exchange_gaps?: MarketObservations["exchange_gaps"];
   reason: string | null;
 };
 
@@ -147,7 +148,7 @@ export function ManualMarketRefresh() {
       {result.skipped_assets.length > 0 && <p style={{ overflowWrap: "anywhere" }}>Offen: {result.skipped_assets.join(", ")}</p>}
       {result.skipped_reasons && result.skipped_assets.length > 0 && <details>
         <summary>Aktuelle Prüfung der offenen Positionen</summary>
-        <ul>{result.skipped_assets.map(asset => <li key={asset}>{asset}: {marketSkipText(result.skipped_reasons?.[asset]) || "Abrufstatus prüfen."}</li>)}</ul>
+        <ul>{result.skipped_assets.map(asset => <li key={asset}>{asset}: {marketSkipText(result.skipped_reasons?.[asset]) || "Abrufstatus prüfen."} {marketGapText(result.exchange_gaps?.[asset])}</li>)}</ul>
       </details>}
     </div>}
   </section>

@@ -6,7 +6,7 @@ import { navigateView, useViewState } from "./view-state";
 import { money, priceReference, readApi, timestamp, useDebounced, useResource } from "./resource";
 import { ActionConfirm, Badge, Empty, ExactQuantity, label, ListTools, Pager, ResourceNotice, TabPanel, Tabs } from "./Ui";
 import { dashboardHistoryPath, dashboardHistoryPoints, dashboardHistoryWindow, dashboardPriceLabels, dashboardPriceState, dashboardValuationState, isUnvaluedStoredPrice, portfolioStoredPriceSummary, priceRejectionReasons, type DashboardAsset, type DashboardPriceDiagnostic } from "./dashboard-valuation";
-import { marketPriceLabels, marketPriceState, marketSkipText, type MarketObservations } from "./market-observations";
+import { marketGapText, marketPriceLabels, marketPriceState, marketSkipText, type MarketObservations } from "./market-observations";
 import type { SourceList, Status } from "./types";
 
 type Portfolio = { total_value_eur: string; positions: { asset: string; balance_source?: string }[]; unpriced_live_assets?: Record<string, string[]>; asset_summary: DashboardAsset[]; missing_price_assets: string[]; valuation_coverage_status?: "complete" | "partial" | "empty"; price_selection_diagnostics?: DashboardPriceDiagnostic[] };
@@ -16,10 +16,22 @@ export function DashboardWorkspace() {
   const { view, set, search, setSearch, reset } = useViewState("dashboard");
   const q = useDebounced(search).toLocaleLowerCase("de");
   const portfolio = useResource<Portfolio>("dashboard-portfolio", (signal) => readApi("/api/v1/portfolio/snapshot", signal));
-  const waiting = view.tab === "holdings" && !portfolio.data && portfolio.status !== "error";
-  const status = useResource<Status>(waiting ? null : "dashboard-status:" + view.year, (signal) => readApi(`/api/v1/workspace/status?year=${view.year}&include_dashboard_sources=true`, signal));
-  const market = useResource<MarketObservations>(view.tab === "holdings" && portfolio.data?.asset_summary.length ? "dashboard-market-observations" : null,
+  const holdings = view.tab === "holdings";
+  const market = useResource<MarketObservations>(holdings && portfolio.data?.asset_summary.length ? "dashboard-market-observations" : null,
     (signal) => readApi("/api/v1/prices/market-observations", signal));
+  // Give stored quotes a head start on first paint. Never pause a running annual review on refresh.
+  const [started, setStarted] = useState(!holdings);
+  const pendingQuotes = holdings && !!portfolio.data?.asset_summary.length && !market.data &&
+    (market.status === "initial" || market.status === "loading");
+  const waiting = !started && holdings && ((!portfolio.data && portfolio.status !== "error") || pendingQuotes);
+  useEffect(() => {
+    if (started) return;
+    if (!waiting) { setStarted(true); return; }
+    if (!pendingQuotes) return;
+    const timer = window.setTimeout(() => setStarted(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, [started, waiting, pendingQuotes]);
+  const status = useResource<Status>(waiting ? null : "dashboard-status:" + view.year, (signal) => readApi(`/api/v1/workspace/status?year=${view.year}&include_dashboard_sources=true`, signal));
   const reloadMarket = market.reload;
   useEffect(() => {
     window.addEventListener("steuerreport:market-observations-refresh", reloadMarket);
@@ -145,7 +157,7 @@ export function DashboardWorkspace() {
           </details>
         </> : market.status === "ready" ? marketPriceLabels.missing
           : market.status === "error" ? "Marktbeobachtungen nicht verfügbar" : "Marktbeobachtungen werden geladen"}
-          {skipText && <small>Letzter Abruf offen · Aktuelle Prüfung: {skipText}</small>}</td>
+          {skipText && <small>Letzter Abruf offen · Aktuelle Prüfung: {skipText} {marketGapText(market.data?.exchange_gaps?.[row.asset.toUpperCase()])}</small>}</td>
       </tr>;
     })}</tbody></table></div> : <Empty title={search ? "Keine passenden Bestände" : !status.data?.owned_sources_count ? "Erste Quelle hinzufügen" : !status.data?.events_count ? "Historie noch nicht importiert" : "Keine bewertbaren Positionen in diesem Datenstand"} filtered={!!search} onReset={reset}>{!search && <button type="button" onClick={() => navigateView(status.data?.owned_sources_count ? "import" : "sources")}>Quellen und Originaldaten prüfen</button>}</Empty>)}{portfolio.data && <Pager total={assets.length} page={page} pages={pages} size={view.size} onPage={(page) => set({ page })} onSize={(size) => set({ size })} />}</>}
     {view.tab === "sources" && <>{rows && (rows.length ? <div className="wsSimpleList">{rows.map((source) => <div key={source.ref}><div><strong>{source.label}</strong><small>{label(source.value_basis)} · {source.events_count} {source.events_count === 1 ? "Ereignis" : "Ereignisse"}</small></div><span>Gespeicherter Referenzwert, Kursstand nicht ausgewiesen: {money(source.value_eur)}</span><button type="button" onClick={() => navigateView("sources", { detail: source.ref, detailTab: "overview" })}><ArrowRight size={16} /> Details</button></div>)}</div> : <Empty title="Noch keine eigene Quelle eingerichtet"><button type="button" onClick={() => navigateView("sources")}>Quelle hinzufügen</button></Empty>)}</>}

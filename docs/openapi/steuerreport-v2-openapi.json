@@ -41731,6 +41731,45 @@
         "title": "MarketCancellation",
         "type": "object"
       },
+      "MarketExchangeGap": {
+        "properties": {
+          "count": {
+            "exclusiveMinimum": 0.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "problem": {
+            "enum": [
+              "original_missing",
+              "source_mismatch",
+              "identity_missing"
+            ],
+            "title": "Problem",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "asset",
+              "quote_asset",
+              "fee_asset"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "role",
+          "problem",
+          "count"
+        ],
+        "title": "MarketExchangeGap",
+        "type": "object"
+      },
       "MarketObservation": {
         "properties": {
           "asset": {
@@ -41891,6 +41930,16 @@
             "default": 0,
             "title": "Attempted Requests",
             "type": "integer"
+          },
+          "exchange_gaps": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/MarketExchangeGap"
+              },
+              "type": "array"
+            },
+            "title": "Exchange Gaps",
+            "type": "object"
           },
           "observations": {
             "items": {
@@ -89225,7 +89274,7 @@
     "description": "Versionierte V2-API fuer das Web-Cockpit und kuenftige Android-/iOS-Clients. Decimal-Werte werden verlustfrei als JSON-Strings transportiert. Die API ist ohne vorgeschaltete Authentifizierung ausschliesslich fuer ein vertrauenswuerdiges LAN bestimmt und darf nicht direkt im Internet exponiert werden.",
     "summary": "Nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und Beleg-API",
     "title": "Steuerreport V2 API",
-    "version": "0.2.0rc54"
+    "version": "0.2.0rc55"
   },
   "openapi": "3.1.0",
   "paths": {
