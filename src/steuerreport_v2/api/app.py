@@ -4290,19 +4290,17 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     def list_tax_unmatched_disposals() -> ApiResponse[list[TaxUnmatchedDisposal]]:
         return ApiResponse(data=TaxService(db).list_unmatched_disposals())
 
+    def shared_holdings(min_value_eur: Decimal) -> TaxHoldingPeriodReport:
+        return cached_response(
+            f"tax:holding-periods:{min_value_eur}", 60,
+            lambda: TaxService(db).holding_period_report(min_value_eur=min_value_eur),
+        )
+
     @app.get("/api/v1/tax/holding-periods")
     def tax_holding_periods(
         min_value_eur: Decimal = Decimal("1"),
     ) -> ApiResponse[TaxHoldingPeriodReport]:
-        return ApiResponse(
-            data=cached_response(
-                f"tax:holding-periods:{min_value_eur}",
-                60,
-                lambda: TaxService(db).holding_period_report(
-                    min_value_eur=min_value_eur
-                ),
-            )
-        )
+        return ApiResponse(data=shared_holdings(min_value_eur))
 
     @app.get("/api/v1/tax/loss-realization-planner")
     def tax_loss_realization_planner(
@@ -4310,15 +4308,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         min_value_eur: Decimal = Decimal("1"),
         limit: int = 100,
     ) -> ApiResponse[TaxLossRealizationPlanner]:
+        holdings = shared_holdings(min_value_eur)
         return ApiResponse(
-            data=cached_response(
-                f"tax:loss-realization-planner:{min_loss_eur}:{min_value_eur}:{limit}",
-                60,
-                lambda: TaxYearService(db).loss_realization_planner(
-                    min_loss_eur=min_loss_eur,
-                    min_value_eur=min_value_eur,
-                    limit=limit,
-                ),
+            data=TaxYearService(db).plan_from_holdings(
+                holdings, min_loss_eur=min_loss_eur, limit=limit,
             )
         )
 

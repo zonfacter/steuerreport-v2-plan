@@ -2230,3 +2230,24 @@ def test_portfolio_risk_reuses_read_snapshot_and_refreshes_after_expiry(tmp_path
     now[0] += 11
     assert client.get("/api/v1/portfolio/token-risk").status_code == 200
     assert len(calls) == 2
+
+
+def test_portfolio_planner_shares_holdings_only_for_matching_threshold(tmp_path, monkeypatch):
+    from steuerreport_v2.domain.tax import TaxService
+
+    store = DuckDbStore(tmp_path / "holdings.duckdb")
+    client = TestClient(create_app(store))
+    calls = []
+    original = TaxService.holding_period_report
+
+    def count(service, **kwargs):
+        calls.append(kwargs["min_value_eur"])
+        return original(service, **kwargs)
+
+    monkeypatch.setattr(TaxService, "holding_period_report", count)
+    holdings = client.get("/api/v1/tax/holding-periods?min_value_eur=1").json()["data"]
+    for limit in (2, 20):
+        data = client.get(f"/api/v1/tax/loss-realization-planner?min_value_eur=1&limit={limit}").json()["data"]
+        assert datetime.fromisoformat(data["as_of"]) == datetime.fromisoformat(holdings["as_of"])
+    assert client.get("/api/v1/tax/loss-realization-planner?min_value_eur=2").status_code == 200
+    assert calls == [Decimal(1), Decimal(2)]
