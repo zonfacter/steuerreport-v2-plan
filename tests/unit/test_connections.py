@@ -531,6 +531,98 @@ def test_deadline_does_not_free_still_running_worker_slot(service, store, schedu
     assert len(queued) == 2
 
 
+def test_sync_retry_reuses_one_snapshot_after_lost_response_and_restart(service, store, scheduler, queued, monkeypatch):
+    account = create(service)
+    request_id = uuid4()
+    body = dict(request_id=str(request_id), expected_updated_at=account.updated_at.isoformat(),
+                confirm_external_request=True, confirm_balance_snapshot=True)
+    calls = []
+
+    def fetch(_self, provider, fetched_at):
+        calls.append(provider)
+        return [snapshot(provider, fetched_at)]
+
+    monkeypatch.setattr(CexBalanceService, "fetch", fetch)
+    path = f"/api/v1/admin/connections/{account.id}/sync"
+    app = FastAPI()
+    app.include_router(build_connections_router(store))
+    with TestClient(app) as client:
+        assert client.post(path, json=body).status_code == 202
+        again = client.post(path, json=body)
+        assert again.status_code == 202
+        assert again.json()["data"]["id"] == str(request_id)
+        assert "_request" not in again.json()["data"]
+        assert queued == [str(request_id)]
+        service._run(str(request_id))
+        before = service.snapshots(account.id)
+        assert len(before.snapshots) == 1
+        assert calls == ["binance"]
+        assert client.post(path, json={**body, "confirm_balance_snapshot": False}).status_code == 400
+        assert client.post(path, json={**body, "request_id": str(uuid4())}).status_code == 409
+        assert client.post(path, json={**body, "deadline_seconds": 60}).status_code == 409
+        assert client.post(path.replace("/sync", "/test"), json=body).status_code == 409
+        assert client.post(path, json={**body, "expected_updated_at": None}).status_code == 422
+        assert client.post(path, json={**body, "request_id": None}).status_code == 422
+        other = create(service, marker="second")
+        assert client.post(path.replace(str(account.id), str(other.id)), json=body).status_code == 409
+    restarted = ConnectionService(DuckDbStore(store.path))
+    replay = restarted.start(account.id, "sync", ConnectionAction(**body))
+    assert replay.status == "succeeded" and replay.snapshot_count == 1
+    assert replay.id == request_id
+    assert restarted.snapshots(account.id) == before
+    assert len(scheduler) == 1 and len(calls) == 1 and len(queued) == 1
+    assert restarted.snapshots(other.id).snapshots == []
+    with store.connect() as con:
+        for table in ("raw_objects", "canonical_events", "portfolio_live_balance_snapshots"):
+            assert con.execute(f"select count(*) from {table}").fetchone()[0] == 0
+
+
+def test_same_confirmation_parallel_attempts_and_expired_key(service, scheduler, queued, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    account = create(service, provider="pionex")
+    request = ConnectionAction(request_id=uuid4(), expected_updated_at=account.updated_at,
+                               confirm_external_request=True)
+    with ThreadPoolExecutor(4) as executor:
+        ids = list(executor.map(lambda _: service.start(account.id, "test", request).id, range(4)))
+    assert ids == [request.request_id] * 4
+    assert queued == [str(request.request_id)]
+
+    def expired(*_args):
+        raise RuntimeError("pionex_apikey_expired")
+
+    monkeypatch.setattr(CexBalanceService, "test_connection", expired)
+    service._run(queued[0])
+    replay = service.start(account.id, "test", request)
+    assert replay.status == "failed" and replay.error_code == "pionex_apikey_expired"
+    assert service.list().connections[0].last_error_code == "pionex_apikey_expired"
+    assert len(queued) == 1 and len(scheduler) == 1
+    assert service.snapshots(account.id).fetched_at is None
+
+
+def test_obsolete_confirmation_never_starts_after_job_pruning_or_key_rotation(service, queued, monkeypatch):
+    account = create(service)
+    request = ConnectionAction(request_id=uuid4(), expected_updated_at=account.updated_at,
+                               confirm_external_request=True)
+    monkeypatch.setattr("steuerreport_v2.domain.connections.MAX_RETAINED", 1)
+    first = service.start(account.id, "test", request)
+    service.cancel(first.id)
+    service._run(queued[0])
+    assert service.start(account.id, "test", request).status == "cancelled"
+    second = create(service, marker="second")
+    service.start(second.id, "test", action())
+    assert len(service.jobs().jobs) == 1
+    with pytest.raises(ConnectionError, match="connection_revision_conflict"):
+        service.start(account.id, "test", request)
+    current = next(row for row in service.list().connections if row.id == account.id)
+    rotation = ConnectionAction(request_id=uuid4(), expected_updated_at=current.updated_at,
+                                confirm_external_request=True)
+    service.update(account.id, ConnectionUpdate(api_key=SecretStr("rotated-key")))
+    with pytest.raises(ConnectionError, match="connection_revision_conflict"):
+        service.start(account.id, "test", rotation)
+    assert len(queued) == 2
+
+
 def test_api_envelopes_secret_validation_errors_and_demo_mode(store, scheduler, queued):
     app = FastAPI()
     app.include_router(build_connections_router(store))

@@ -390,6 +390,19 @@ class ConnectionService:
         with self._mutation():
             records = self._read()
             record = self._record(records, connection_id)
+            # Ein verlorener HTTP-Response ist keine neue Bestätigung. Vor der
+            # Slot- und Credentialprüfung nur den vorhandenen Auftrag zurückgeben.
+            if payload.request_id is not None:
+                previous = records.get(f"{JOB_PREFIX}{payload.request_id}")
+                if previous is not None:
+                    if (not isinstance(previous, dict)
+                            or previous.get("connection_id") != connection_id
+                            or previous.get("action") != action
+                            or previous.get("_request") != payload.model_dump(mode="json")):
+                        raise ConnectionError("connection_request_conflict")
+                    return ConnectionJob.model_validate(self._effective_job(previous))
+                if datetime.fromisoformat(record["updated_at"]) != payload.expected_updated_at:
+                    raise ConnectionError("connection_revision_conflict")
             self._reject_active(records, connection_id)
             jobs = [(key, job) for key, job in records.items()
                     if key.startswith(JOB_PREFIX) and isinstance(job, dict)]
@@ -399,7 +412,7 @@ class ConnectionService:
             self.credentials(connection_id, record["provider"])
             now = _now()
             job = ConnectionJob(
-                id=uuid4(), connection_id=UUID(connection_id), provider=record["provider"],
+                id=payload.request_id or uuid4(), connection_id=UUID(connection_id), provider=record["provider"],
                 action=action, status="queued", created_at=now, updated_at=now,
                 slot_reserved=True,
                 deadline_at=datetime.fromtimestamp(time.time() + payload.deadline_seconds, timezone.utc),
@@ -409,7 +422,17 @@ class ConnectionService:
             finished = sorted([(key, item) for key, item in jobs if not self._holds_slot(item)],
                               key=lambda item: item[1]["created_at"])
             prune = [key for key, _ in finished[:max(0, len(jobs) + 1 - MAX_RETAINED)]]
-            self.store.write_admin_settings_batch([_setting(f"{JOB_PREFIX}{job.id}", stored)], prune)
+            writes = []
+            if payload.request_id is not None:
+                # Die Bestätigung atomar verbrauchen, auch wenn der Worker nie
+                # startet oder der Auftrag später aus der Historie fällt.
+                if now <= payload.expected_updated_at:
+                    raise ConnectionError("connection_revision_conflict")
+                stored["_request"] = payload.model_dump(mode="json")
+                record["updated_at"] = now.isoformat()
+                writes.append(_setting(f"{RECORD_PREFIX}{connection_id}", record))
+            writes.append(_setting(f"{JOB_PREFIX}{job.id}", stored))
+            self.store.write_admin_settings_batch(writes, prune)
         try:
             self._launch(str(job.id))
         except Exception:

@@ -14,7 +14,7 @@ import httpx
 
 from steuerreport_v2.contracts.market_observations import (
     MarketObservation, MarketObservationHistory, MarketObservationRefresh, MarketObservationSnapshot,
-    MarketProvider, MarketReason, MarketRunStatus, MarketScheduleStatus, MarketScheduleUpdate, MarketTrigger,
+    MarketProvider, MarketReason, MarketRunStatus, MarketScheduleStatus, MarketScheduleUpdate, MarketSkipReason, MarketTrigger,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.asset_identity import AssetIdentityIndex, NATIVE_PRICE_IDENTITIES
@@ -143,7 +143,8 @@ class MarketObservationService:
         self.clock = clock
         self.journal = MarketJournal(store.path)
 
-    def _plan(self, requested: list[str], snapshot: DuckDbStore, *, limit=MAX_ASSETS) -> tuple[dict[str, _Instrument], set[str]]:
+    def _plan(self, requested: list[str], snapshot: DuckDbStore, *, limit=MAX_ASSETS,
+              reasons: dict[str, MarketSkipReason] | None = None) -> tuple[dict[str, _Instrument], set[str]]:
         prices = ExternalPriceBackfillService(snapshot)
         positions = {
             entry.asset.upper() for entry in BalanceLedgerBuilder(snapshot).positions()
@@ -151,7 +152,7 @@ class MarketObservationService:
         }
         selected = sorted(positions & set(requested) if requested else positions)[:limit]
         with snapshot.connect() as connection:
-            identities = AssetIdentityIndex(snapshot, connection=connection)
+            identities = AssetIdentityIndex(snapshot, connection=connection, market_exchange_columns=True)
             private = {
                 value.lower() for row in connection.execute("select distinct wallet, account from canonical_events").fetchall()
                 for value in row if value
@@ -161,8 +162,18 @@ class MarketObservationService:
                 aliases, selected, prices._token_risk_statuses(), connection=connection, identity_index=identities,
             )
         plan = {}
+        if reasons is None:
+            reasons = {}
+        for asset in set(requested) - positions:
+            reasons[asset] = "market_no_position"
         for asset, (configured, reason) in choices.items():
             if reason or not configured:
+                if reason in ("price_mapping_exchange_evidence_missing", "token_risk_spam_review"):
+                    reasons[asset] = reason
+                elif reason in ("asset_not_configured", "price_mapping_identity_unbound"):
+                    reasons[asset] = "market_identity_unproved"
+                else:
+                    reasons[asset] = "market_identity_conflict"
                 continue
             provider_id = configured.defillama_id
             if not provider_id and configured.coingecko_id:
@@ -190,19 +201,32 @@ class MarketObservationService:
         binding = plan.get(item.asset)
         return binding is not None and binding.key(item.provider, item.trigger) == item.provider_id
 
-    def _visible_observations(self, state: MarketState) -> list[MarketObservation]:
-        if not state.observations:
+    def _visible_observations(self, state: MarketState, run: MarketRun | None = None,
+                              skipped_reasons: dict[str, MarketSkipReason] | None = None) -> list[MarketObservation]:
+        skipped = set(run.skipped_assets) if run else set()
+        if not state.observations and not skipped:
             return []
-        assets = sorted({item.asset for item in state.observations})
+        assets = sorted({item.asset for item in state.observations} | skipped)
+        # Aktuelle Diagnose auch für ältere Journale. Keine Rohdaten oder Fehlermeldungen ausgeben.
+        reasons: dict[str, MarketSkipReason] = {}
         with self.store.read_existing_snapshot() as snapshot:
-            plan, _ = self._plan(assets, snapshot, limit=MAX_OBSERVATIONS)
+            plan, _ = self._plan(assets, snapshot, limit=MAX_OBSERVATIONS + MAX_ASSETS, reasons=reasons)
+        if run and skipped_reasons is not None:
+            for asset in run.skipped_assets:
+                if asset in reasons:
+                    skipped_reasons[asset] = reasons[asset]
+                elif asset not in plan or not plan[asset].key(run.provider, run.trigger):
+                    skipped_reasons[asset] = "market_provider_binding_missing"
+                else:
+                    skipped_reasons[asset] = "market_no_usable_quote"
         now = self.clock()
         return [item for item in state.observations
                 if self._matches(item, plan) and item.observed_at <= item.fetched_at <= now]
 
     def _snapshot(self, state: MarketState, run: MarketRun | None) -> MarketObservationSnapshot:
         latest = {}
-        for item in self._visible_observations(state):
+        reasons: dict[str, MarketSkipReason] = {}
+        for item in self._visible_observations(state, run, reasons):
             current = latest.get(item.asset)
             if current is None or (item.observed_at, item.fetched_at) > (current.observed_at, current.fetched_at):
                 latest[item.asset] = item
@@ -212,7 +236,7 @@ class MarketObservationService:
         status = self._run_status(run)
         return MarketObservationSnapshot(observations=values, request_id=run.request_id, status=status.status,
                                          reason=status.reason, attempted_requests=run.attempted_requests,
-                                         skipped_assets=run.skipped_assets)
+                                         skipped_assets=run.skipped_assets, skipped_reasons=reasons)
 
     def _run_status(self, run: MarketRun) -> MarketRunStatus:
         if run.status == "running" and not self.journal.active():

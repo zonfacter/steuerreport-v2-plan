@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Save, ShieldCheck, Square, Trash2, X } from "lucide-react";
 import { API_BASE } from "./api-base";
+import { newRequestId } from "./request-id";
 import { HelpTip } from "./Help";
 import { useResource, readApi, timestamp } from "./workspace/resource";
 import "./connection-settings.css";
@@ -22,7 +23,7 @@ export function AdminEnvironmentState({ environment }: { environment: ReturnType
 }
 
 type Credentials = { status: "missing" | "incomplete" | "configured" | "unavailable" | "invalid"; has_api_key: boolean; has_api_secret: boolean; has_passphrase: boolean; encrypted: boolean; updated_at: string | null };
-type Connection = { id: string; provider: string; label: string; account: string; subaccount: string; origin: string; budget_group: string; credentials: Credentials; last_test_at: string | null; last_sync_at: string | null; last_error_code: string | null; tax_source_activated: false };
+type Connection = { id: string; updated_at: string; provider: string; label: string; account: string; subaccount: string; origin: string; budget_group: string; credentials: Credentials; last_test_at: string | null; last_sync_at: string | null; last_error_code: string | null; tax_source_activated: false };
 type LegacyConnection = Pick<Connection, "id" | "provider" | "label" | "origin" | "budget_group" | "credentials">;
 type Connections = { connections: Connection[]; legacy_connections: LegacyConnection[]; vault_ready: boolean; automatic_migration: false };
 type ConnectionJob = { id: string; connection_id: string; provider: string; action: "test" | "sync"; status: "queued" | "running" | "succeeded" | "failed" | "cancelled"; created_at: string; updated_at: string; deadline_at: string; error_code: string | null; cancel_requested: boolean; slot_reserved?: boolean; snapshot_count: number; effect: string };
@@ -70,11 +71,15 @@ function errorLabel(code?: string | null) {
   };
   return code && known[code] ? known[code] : "Die Aktion konnte nicht abgeschlossen werden. Zugang, Berechtigungen und lokale Abrufsteuerung prüfen; es wurde kein Erfolg bestätigt.";
 }
-async function adminRequest<T>(path: string, method: string, body?: unknown): Promise<T> {
+class UnknownConnectionResult extends Error {}
+async function adminRequest<T>(path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
-  try { response = await fetch(API_BASE + "/api/v1/admin/" + path, { method, headers: body === undefined ? undefined : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }); }
-  catch { throw new Error("Das Backend ist nicht erreichbar. Es wurde kein Erfolg bestätigt."); }
+  try { response = await fetch(API_BASE + "/api/v1/admin/" + path, { method, signal, headers: body === undefined ? undefined : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }); }
+  catch { throw new UnknownConnectionResult("Das Backend ist nicht erreichbar. Es wurde kein Erfolg bestätigt."); }
   const result = await response.json().catch(() => null);
+  if (response.status >= 500 || response.status === 408 || (response.ok && !result)) {
+    throw new UnknownConnectionResult("Backend-Antwort unklar. Bitte lokalen Stand neu laden.");
+  }
   if (!response.ok || result?.status === "error") {
     if (response.status === 409 && result?.detail === "request_limits_active_leases_conflict") throw new Error("Aktive Abrufe oder Reservierungen zuerst beenden; Konfiguration danach erneut speichern. Es wurde nichts geändert und kein automatischer Neustart ausgelöst.");
     if (response.status === 409) throw new Error(result?.detail === "request_limits_preset_conflict" ? "Das Startprofil kollidiert mit abweichenden vorhandenen Profilen oder Tarifgrenzen. Es wurde nichts angewendet. Vorschau neu laden und die betroffenen Profile einzeln prüfen." : "Die Einstellungen oder Aufträge haben sich geändert. Neu laden und den aktuellen Stand prüfen. Ungespeicherte Eingaben bleiben bis zum Neuladen erhalten.");
@@ -140,9 +145,28 @@ export function ConnectionSettings() {
     const effect = action === "test" ? "Ein lesender Verbindungstest sendet jetzt Anfragen an den Anbieter. Er importiert keine vollständige Historie und aktiviert keine Steuerquelle." : "Die Bestandsabfrage sendet jetzt Anfragen an den Anbieter und speichert einen aktuellen Bestands-Snapshot. Sie importiert keine vollständige Historie und verändert keine historischen Transaktionen.";
     if (!window.confirm(`${effect} Anbieterentgelt und gemeinsame Abruflimits können gelten. Für „${connection.label}“ starten?`)) return;
     void act(async () => {
-      const job = await adminRequest<ConnectionJob>(`connections/${connection.id}/${action}`, "POST", { confirm_external_request: true, confirm_balance_snapshot: action === "sync", deadline_seconds: 120 });
-      polls.current = 0; jobs.reload(); connections.reload();
-      setNotice(`${action === "test" ? "Verbindungstest" : "Bestandsabfrage"} angenommen. ${JOB_LABELS[job.status]}. Ein angenommener Auftrag ist noch kein erfolgreicher Abruf.`);
+      if (!connection.updated_at) throw new Error("Verbindungsstand fehlt. Bitte neu laden.");
+      const requestId = newRequestId();
+      const matches = (item: ConnectionJob) => item?.id === requestId && item.connection_id === connection.id && item.provider === connection.provider && item.action === action;
+      let job: ConnectionJob;
+      let recovered = false;
+      try {
+        job = await adminRequest<ConnectionJob>(`connections/${connection.id}/${action}`, "POST", {
+          request_id: requestId, expected_updated_at: connection.updated_at,
+          confirm_external_request: true, confirm_balance_snapshot: action === "sync", deadline_seconds: 120,
+        }, AbortSignal.timeout(30000));
+        if (!matches(job)) throw new UnknownConnectionResult();
+      } catch (error) {
+        if (!(error instanceof UnknownConnectionResult)) throw error;
+        const known = await adminRequest<Jobs>("connections/jobs", "GET", undefined, AbortSignal.timeout(10000)).catch(() => undefined);
+        const match = known?.jobs?.find(matches);
+        if (!match) throw new Error("Antwort unklar. Bitte Verbindungen und lokale Aufträge neu laden und vor einem weiteren Abruf prüfen. Keine automatische Wiederholung.");
+        job = match;
+        recovered = true;
+      } finally {
+        polls.current = 0; jobs.reload(); connections.reload();
+      }
+      setNotice(`${action === "test" ? "Verbindungstest" : "Bestandsabfrage"} angenommen. ${JOB_LABELS[job.status]}. Ein angenommener Auftrag ist noch kein erfolgreicher Abruf.${recovered ? " Auftrag nach Antwortverlust lokal bestätigt." : ""}`);
     });
   }
   return <section className="installationSettings connectionSettings" aria-label="Eigene Verbindungen">

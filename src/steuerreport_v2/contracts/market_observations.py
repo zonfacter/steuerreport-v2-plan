@@ -13,6 +13,11 @@ MarketAsset = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 MarketProvider = Literal["defillama", "coingecko"]
 MarketTrigger = Literal["manual", "daily"]
 MarketStatus = Literal["idle", "running", "complete", "partial", "interrupted", "cancelled"]
+MarketSkipReason = Literal[
+    "price_mapping_exchange_evidence_missing", "token_risk_spam_review", "market_identity_unproved",
+    "market_identity_conflict", "market_provider_binding_missing", "market_no_position",
+    "market_no_usable_quote",
+]
 MarketReason = Literal[
     "market_budget_exhausted",
     "market_provider_unavailable",
@@ -58,6 +63,7 @@ class MarketObservationSnapshot(BaseModel):
     observations: list[MarketObservation] = Field(default_factory=list)
     attempted_requests: int = 0
     skipped_assets: list[str] = Field(default_factory=list)
+    skipped_reasons: dict[str, MarketSkipReason] = Field(default_factory=dict)
     status: MarketStatus = "idle"
     request_id: UUID | None = None
     reason: MarketReason | None = None

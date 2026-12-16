@@ -8,7 +8,20 @@ export type MarketObservation = {
   fx_date?: string | null;
 };
 
-export type MarketObservations = { observations: MarketObservation[] };
+export type MarketObservations = { observations: MarketObservation[]; skipped_reasons?: Record<string, string> };
+
+export function marketSkipText(reason?: string): string {
+  switch (reason) {
+    case "price_mapping_exchange_evidence_missing": return "Börsenbeleg fehlt für mindestens eine Buchungsrolle. Netz und nativen Status oder Token-Adresse prüfen.";
+    case "token_risk_spam_review": return "Spamverdacht prüfen.";
+    case "market_identity_unproved": return "Token-Zuordnung nicht belegt oder Netzwerk nicht unterstützt.";
+    case "market_identity_conflict": return "Token-Angaben widersprüchlich oder ungültig.";
+    case "market_provider_binding_missing": return "Keine sichere Zuordnung für diesen Anbieter und Abrufmodus.";
+    case "market_no_position": return "Kein positiver Bestand im Mengenstand.";
+    case "market_no_usable_quote": return "Kein neuer verwendbarer Kurs im letzten Abruf. Abrufstatus prüfen.";
+    default: return "";
+  }
+}
 
 const MAX_MARKET_AGE_MS = 72 * 60 * 60 * 1000;
 

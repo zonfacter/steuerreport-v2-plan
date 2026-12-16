@@ -4425,3 +4425,11 @@ Alle GET-Aufrufe lesen ausschließlich lokale Daten.
   `cancelled`. Abgelaufene oder fremde IDs liefern HTTP 409.
 
 [Betriebsgrenzen und Wiederaufnahme](MARKTPREISE_TAGESABRUF.md)
+
+### Verbindungstest und Bestandsabfrage bei unklarer Netzantwort
+
+Für `POST /api/v1/admin/connections/{id}/test` und `.../sync` sendet die Oberfläche je Bestätigung eine neue `request_id` (UUIDv4) und den unveränderten Zeitstempel `updated_at` der Verbindung als `expected_updated_at` mit Zeitzone. Ältere Clients dürfen beide Felder weglassen und erhalten dann keinen Wiederholungsschutz. Ein einzelnes Feld genügt nicht (422). Die Bestätigungen für Anbieterzugriff und gegebenenfalls Bestandsaufnahme bleiben erforderlich.
+
+Die Auftrags-ID entspricht der UUID. Bei gleichem Konto, gleicher Aktion und gleichem validiertem Inhalt liefert eine Wiederholung den gespeicherten Auftragsstand (202), auch nach Fehler oder Abbruch. Es entsteht kein weiterer Abruf. Abweichende Inhalte zur selben ID oder neue Aufträge mit veraltetem Verbindungsstand führen zu 409. Bei Annahme wird die Verbindungsrevision im selben Schreibvorgang fortgeschrieben. Damit bleibt die alte Bestätigung auch nach Bereinigung der Auftragsliste ungültig. Der Schutz gilt für den aktuellen Datenbankbestand eines Hosts. Die Rücksicherung auf einen älteren Datenstand kann die Auftragsinformation zurücksetzen.
+
+Bei Antwortverlust prüft die Oberfläche ausschließlich `GET /api/v1/admin/connections/jobs`. Sie bestätigt die Annahme nur bei passender ID, Verbindung, Börse und Aktion. Ohne Treffer bleibt der Status unklar. Vor einem neuen Auftrag die Liste neu laden. Ein neuer Anbieterzugriff erfordert eine neue Bestätigung. Steuerbuchungen und historische Kurse bleiben unberührt.

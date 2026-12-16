@@ -545,3 +545,21 @@ def test_workspace_environment_is_explicit_and_readonly(workspace):
     before = fingerprint(store)
     assert client.get("/api/v1/workspace/environment").json()["data"] == {"synthetic_preview": False, "read_only": False}
     assert fingerprint(store) == before
+
+
+def test_dashboard_has_minimal_matching_sources_without_second_review(workspace, monkeypatch):
+    store, client, _ = workspace
+    sources = client.get("/api/v1/workspace/sources").json()["data"]["sources"]
+    assert sources
+    path = "/api/v1/workspace/status?year=2025"
+    normal = client.get(path).json()["data"]
+    assert normal.get("dashboard_sources") is None
+    before = fingerprint(store)
+    monkeypatch.setattr(WorkspaceService, "_attach_review", lambda *_: pytest.fail("duplicate review"))
+    result = client.get(path + "&include_dashboard_sources=true").json()["data"]
+    fields = ("ref", "label", "events_count", "value_basis", "value_eur", "live_balance_status", "live_value_eur",
+              "live_assets_count", "live_unpriced_assets_count", "last_success_at")
+    assert result["dashboard_sources"] == [{k: row[k] for k in fields} for row in sources]
+    for key in ("final_available", "preview_available", "export_warnings", "owned_sources_count", "dimensions"):
+        assert result[key] == normal[key]
+    assert fingerprint(store) == before
