@@ -767,13 +767,16 @@ class PortfolioService:
         self,
         risk_status: str = "all",
         min_value_eur: Decimal = Decimal("1"),
+        *,
+        snapshot: PortfolioSnapshot | None = None,
     ) -> PortfolioTokenRiskReport:
         normalized_risk = str(risk_status or "all").strip().lower()
         allowed = {"all", "spam_review", "review", "unverified_plausible", "verified", "unknown"}
         if normalized_risk not in allowed:
             raise ValueError("unsupported_risk_status")
         threshold = max(Decimal(str(min_value_eur)), Decimal("0"))
-        snapshot = self.snapshot()
+        if snapshot is None:
+            snapshot = self.snapshot()
         positions_by_asset: dict[str, list[PortfolioPosition]] = {}
         for position in snapshot.positions:
             positions_by_asset.setdefault(position.asset, []).append(position)

@@ -2205,3 +2205,49 @@ def test_delete_price_point_removes_only_requested_entry(tmp_path):
 
     prices = store.list_price_points()
     assert [price.price_id for price in prices] == [kept_price.price_id]
+
+
+def test_portfolio_risk_reuses_read_snapshot_and_refreshes_after_expiry(tmp_path, monkeypatch):
+    from importlib import import_module
+
+    api = import_module("steuerreport_v2.api.app")
+    store = DuckDbStore(tmp_path / "shared.duckdb")
+    client = TestClient(create_app(store))
+    calls = []
+    original = PortfolioService.snapshot
+    now = [100.0]
+
+    def count(service):
+        calls.append(1)
+        return original(service)
+
+    monkeypatch.setattr(PortfolioService, "snapshot", count)
+    monkeypatch.setattr(api, "monotonic", lambda: now[0])
+    for route in ("snapshot", "token-risk", "token-risk?risk_status=review", "sources"):
+        response = client.get("/api/v1/portfolio/" + route)
+        assert response.status_code == 200 and response.json()["status"] != "error"
+    assert len(calls) == 1
+    now[0] += 11
+    assert client.get("/api/v1/portfolio/token-risk").status_code == 200
+    assert len(calls) == 2
+
+
+def test_portfolio_planner_shares_holdings_only_for_matching_threshold(tmp_path, monkeypatch):
+    from steuerreport_v2.domain.tax import TaxService
+
+    store = DuckDbStore(tmp_path / "holdings.duckdb")
+    client = TestClient(create_app(store))
+    calls = []
+    original = TaxService.holding_period_report
+
+    def count(service, **kwargs):
+        calls.append(kwargs["min_value_eur"])
+        return original(service, **kwargs)
+
+    monkeypatch.setattr(TaxService, "holding_period_report", count)
+    holdings = client.get("/api/v1/tax/holding-periods?min_value_eur=1").json()["data"]
+    for limit in (2, 20):
+        data = client.get(f"/api/v1/tax/loss-realization-planner?min_value_eur=1&limit={limit}").json()["data"]
+        assert datetime.fromisoformat(data["as_of"]) == datetime.fromisoformat(holdings["as_of"])
+    assert client.get("/api/v1/tax/loss-realization-planner?min_value_eur=2").status_code == 200
+    assert calls == [Decimal(1), Decimal(2)]

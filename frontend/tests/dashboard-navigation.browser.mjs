@@ -28,6 +28,7 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     const requests = [];
     const blocked = [];
     let portfolioMode = "empty";
+    let failRisk = false;
     let observedPrice = "6.125";
     await page.route("**/*", async (route) => {
       const request = route.request();
@@ -38,6 +39,10 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
         return route.abort();
       }
       requests.push(url);
+      if (failRisk && url.pathname === "/api/v1/portfolio/token-risk") {
+        failRisk = false;
+        return route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" });
+      }
       let data = {};
       if (url.pathname === "/api/v1/workspace/status") data = {
         year: Number(url.searchParams.get("year")), balance_entries: 1, events_count: 1, owned_sources_count: 1,
@@ -156,6 +161,11 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     await holding("RECENT").getByText("7,375", { exact: true }).waitFor();
     assert.equal(requests.filter((url) => url.pathname === "/api/v1/workspace/status").length, statusReads);
     assert.equal(await page.getByRole("heading", { name: "30,00 EUR" }).count(), 1);
+    const names = ["/portfolio/snapshot", "/portfolio/token-risk", "/portfolio/sources",
+      "/tax/holding-periods", "/tax/loss-realization-planner", "/prices/coverage"];
+    const portfolioStart = requests.length;
+    const counts = () => names.map(name => requests.slice(portfolioStart).filter(url => url.pathname === "/api/v1" + name).length);
+    failRisk = true;
     await page.goto(`${origin}/#portfolio?tab=overview&year=2024`);
     const savedValue = page.locator("section.portfolioDecision");
     await savedValue.getByRole("heading", { name: "30,00 EUR" }).waitFor();
@@ -165,6 +175,19 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     await savedValue.getByText(/Kurs fehlt/).waitFor();
     assert.equal(await savedValue.getByText(/Preisstand|\b(?:100|0)(?:[,.]\d+)?\s*%/).count(), 0);
 
+    const retry = page.getByRole("button", { name: "Token-Risiko erneut laden" });
+    await retry.waitFor();
+    assert.deepEqual(counts(), [1, 1, 1, 1, 1, 1]);
+    await retry.click();
+    await page.waitForLoadState("networkidle");
+    await page.waitForFunction(() => !document.body.innerText.includes("Teilweise geladen. Fehlgeschlagen"));
+    assert.deepEqual(counts(), [1, 2, 1, 1, 1, 1]);
+    await page.goto(`${origin}/#portfolio?tab=prices&year=2024`);
+    await page.locator(".wsPriceWorkspace").waitFor();
+    await page.waitForLoadState("networkidle");
+    assert.deepEqual(counts(), [1, 2, 1, 1, 1, 1]);
+    await page.goto(`${origin}/#portfolio?tab=overview&year=2024`);
+    await savedValue.waitFor();
     portfolioMode = "future";
     await page.reload();
     await savedValue.getByRole("heading", { name: "Bewertung zur Prüfung" }).waitFor();

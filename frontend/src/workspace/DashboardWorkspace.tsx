@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ManualMarketRefresh } from "./ManualMarketRefresh";
 import { ArrowRight, ClipboardCheck, RefreshCw } from "lucide-react";
 import { HelpTip } from "../Help";
 import { navigateView, useViewState } from "./view-state";
@@ -14,8 +15,9 @@ type History = { points: { date: string; as_of: string; total_value_eur: string;
 export function DashboardWorkspace() {
   const { view, set, search, setSearch, reset } = useViewState("dashboard");
   const q = useDebounced(search).toLocaleLowerCase("de");
-  const status = useResource<Status>("dashboard-status:" + view.year, (signal) => readApi(`/api/v1/workspace/status?year=${view.year}`, signal));
   const portfolio = useResource<Portfolio>("dashboard-portfolio", (signal) => readApi("/api/v1/portfolio/snapshot", signal));
+  const waiting = view.tab === "holdings" && !portfolio.data && portfolio.status !== "error";
+  const status = useResource<Status>(waiting ? null : "dashboard-status:" + view.year, (signal) => readApi(`/api/v1/workspace/status?year=${view.year}`, signal));
   const market = useResource<MarketObservations>(view.tab === "holdings" && portfolio.data?.asset_summary.length ? "dashboard-market-observations" : null,
     (signal) => readApi("/api/v1/prices/market-observations", signal));
   const reloadMarket = market.reload;
@@ -23,8 +25,8 @@ export function DashboardWorkspace() {
     window.addEventListener("steuerreport:market-observations-refresh", reloadMarket);
     return () => window.removeEventListener("steuerreport:market-observations-refresh", reloadMarket);
   }, [reloadMarket]);
-  const cockpit = useResource<Cockpit>("dashboard-cockpit", (signal) => readApi("/api/v1/cockpit/summary", signal));
-  const sources = useResource<SourceList>("dashboard-sources", (signal) => readApi("/api/v1/workspace/sources", signal));
+  const cockpit = useResource<Cockpit>(waiting ? null : "dashboard-cockpit", (signal) => readApi("/api/v1/cockpit/summary", signal));
+  const sources = useResource<SourceList>(waiting ? null : "dashboard-sources", (signal) => readApi("/api/v1/workspace/sources", signal));
   const [utcDay, setUtcDay] = useState(() => new Date().toISOString().slice(0, 10));
   useEffect(() => {
     if (view.tab !== "development") return;
@@ -92,6 +94,7 @@ export function DashboardWorkspace() {
     {walletSnapshots.length > 0 && !q && <section aria-label="Gespeicherte Wallet-Bestände"><h3>Gespeicherte Wallet-Bestände</h3><p>Gespeicherte Live-Anker können Ledger-Mengen ersetzen. Die hier ausgewiesenen Werte sind gespeicherte Referenzwerte; der Kursstand wird in dieser Übersicht nicht ausgewiesen.</p><div className="wsSimpleList">{walletSnapshots.map((source) => <div key={source.ref}><div><strong>{source.label}</strong><small>{source.live_assets_count} Bestandspositionen · {source.live_unpriced_assets_count || 0} ohne EUR-Bewertung · Mengenstand: {timestamp(source.last_success_at)}</small></div><span>Gespeicherter Referenzwert: {money(source.live_value_eur)}</span><button type="button" onClick={() => navigateView("sources", { detail: source.ref, detailTab: "holdings" })}><ArrowRight size={16} /> Anbieterbestand ansehen</button></div>)}</div></section>}
     <Tabs name="Dashboardarbeitsbereich" active={view.tab} items={[{ id: "holdings", label: "Bestände" }, { id: "sources", label: "Quellen" }, { id: "development", label: "Ledger-Historie" }]} onChange={(tab) => set({ tab, page: 1 })} /><TabPanel name="Dashboardarbeitsbereich" active={view.tab}>
     {view.tab === "holdings" && <><ListTools search={search} onSearch={setSearch} chips={[]} onReset={reset} />
+      <details className="wsTechnical"><summary>Marktkurse aktualisieren und Tagesabruf einstellen</summary><ManualMarketRefresh /></details>
       {portfolio.data?.asset_summary.length ? <><div className="wsSummaryLine"><span>Marktbeobachtungen sind Kurse je Einheit und werden separat vom gespeicherten Bewertungswert angezeigt.</span><button type="button" onClick={() => navigateView("portfolio", { tab: "prices" })}>Zum manuellen Kursabruf</button></div><ResourceNotice resource={market} label="Marktbeobachtungen" /></> : null}
       {portfolio.data && (assets.length ? <div className="wsTableScroll"><table><thead><tr><th>Asset</th><th>Gespeicherte Menge</th><th>Gespeicherter Bewertungswert</th><th>Gespeicherter Kursstand</th><th>Marktbeobachtung</th></tr></thead><tbody>{assets.slice((page - 1) * view.size, page * view.size).map((row) => {
       const diagnostic = diagnosticsByAsset.get(row.asset);

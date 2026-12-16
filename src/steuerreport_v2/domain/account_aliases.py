@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import re
 import threading
@@ -97,17 +98,28 @@ def build_account_alias_map_for_store(store: DuckDbStore, extra_accounts: list[s
         if cached is not None:
             return dict(cached)
 
-    account_labels = list(extra_accounts or [])
-    account_labels.extend(event.account for event in store.list_canonical_events())
-    for raw_object in store.list_raw_objects(limit=None):
-        account_labels.extend(extract_account_labels_from_payload_json(raw_object.payload_json))
-    aliases = build_account_alias_map(account_labels)
+    # Nur die für die Zuordnung benötigten Felder lesen. Alle Rohbelege
+    # bleiben beteiligt, damit eine zweite passende Adresse Mehrdeutigkeit auslöst.
+    account_labels = set(extra_key)
+    with store.connect() as con:
+        account_labels.update(normalize_account_label(row[0]) for row in
+                              con.execute("select distinct account from canonical_events").fetchall())
+        result = con.execute("select payload_json from raw_objects")
+        while rows := result.fetchmany(512):
+            for (payload,) in rows:
+                account_labels.update(extract_account_labels_from_payload_json(payload))
+    aliases = build_account_alias_map(list(account_labels))
     with _ALIAS_CACHE_LOCK:
         _ALIAS_CACHE[cache_key] = dict(aliases)
         if len(_ALIAS_CACHE) > 16:
             oldest_key = next(iter(_ALIAS_CACHE))
             _ALIAS_CACHE.pop(oldest_key, None)
     return aliases
+
+
+@lru_cache(maxsize=512)
+def _account_field(key: str) -> bool:
+    return not any(x in key for x in _ACCOUNT_FIELD_EXCLUDES) and any(x in key for x in _ACCOUNT_FIELD_HINTS)
 
 
 def _collect_account_labels(value: Any, labels: list[str], key: str | None = None) -> None:
@@ -121,9 +133,7 @@ def _collect_account_labels(value: Any, labels: list[str], key: str | None = Non
         return
     if not isinstance(value, str) or key is None:
         return
-    if any(excluded in key for excluded in _ACCOUNT_FIELD_EXCLUDES):
-        return
-    if not any(hint in key for hint in _ACCOUNT_FIELD_HINTS):
+    if not _account_field(key):
         return
 
     label = normalize_account_label(value)

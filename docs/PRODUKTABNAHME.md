@@ -1,6 +1,6 @@
 # Vom ersten Import bis zum Jahresbericht
 
-Diese Anleitung gilt für den Docker-Releasekandidaten 0.2.0rc52.
+Diese Anleitung gilt für den Docker-Releasekandidaten 0.2.0rc53.
 Ein herunterladbares Paket, eine bestandene Softwareprüfung und eine
 fachlich geprüfte Steuererklärung sind drei getrennte Ergebnisse.
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from steuerreport_v2.contracts.passive_staking import PassiveStakingReview
+from steuerreport_v2.contracts.tax import TaxHoldingPeriodReport
 from steuerreport_v2.contracts.tax_years import (
     TaxDeclarationGuide,
     TaxDeclarationGuideEntry,
@@ -4636,6 +4637,12 @@ class TaxYearService:
         holdings = TaxService(self.store).holding_period_report(
             min_value_eur=min_value_eur
         )
+        return self.plan_from_holdings(holdings, min_loss_eur=min_loss_eur, limit=limit)
+
+    def plan_from_holdings(
+        self, holdings: TaxHoldingPeriodReport, *, min_loss_eur: Decimal, limit: int,
+    ) -> TaxLossRealizationPlanner:
+        min_value_eur = holdings.min_value_eur
         rows: list[TaxLossRealizationLot] = []
         for lot in holdings.lots:
             unrealized = lot.unrealized_gain_loss_eur
