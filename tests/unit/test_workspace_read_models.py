@@ -560,13 +560,13 @@ def test_dashboard_has_minimal_matching_sources_without_second_review(workspace,
     from steuerreport_v2.domain.review import ReviewService
 
     seen = []
-    assess = SourceService.assess
+    overview = SourceService._overview
     gate = ReviewService.gate
 
-    def observe_sources(self):
+    def observe_sources(self, portfolio):
         assert self.store is not store
         seen.append(self.store)
-        return assess(self)
+        return overview(self, portfolio)
 
     def observe_review(self, *args, **kwargs):
         assert self.store is store
@@ -575,7 +575,7 @@ def test_dashboard_has_minimal_matching_sources_without_second_review(workspace,
         return gate(self, *args, **kwargs)
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(SourceService, "assess", observe_sources)
+        scoped.setattr(SourceService, "_overview", observe_sources)
         scoped.setattr(ReviewService, "gate", observe_review)
         result = client.get(path + "&include_dashboard_sources=true").json()["data"]
     assert len(seen) == 1

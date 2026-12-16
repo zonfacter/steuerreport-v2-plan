@@ -40,12 +40,8 @@ class ProductReadinessService:
     def assess(self, *, snapshot_sources: bool = False) -> ReadinessAssessment:
         """Share only the inputs just evaluated, never a cached filing decision."""
         generated_at = datetime.now(timezone.utc)
-        if snapshot_sources:
-            # Release the connection lock before the longer review and live binding checks.
-            with self.store.read_snapshot() as snapshot:
-                sources = SourceService(snapshot).assess()
-        else:
-            sources = SourceService(self.store).assess()
+        service = SourceService(self.store)
+        sources = service.assess_dashboard() if snapshot_sources else service.assess()
         sources_overview = sources.overview
         diagnostics = sources.diagnostics
         review_gate = ReviewService(self.store).gate()
