@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictBool, UUID4, field_validator, model_validator
 
 from steuerreport_v2.contracts.portfolio import PortfolioLiveBalanceSnapshot
 
@@ -99,6 +99,18 @@ class ConnectionAction(BaseModel):
     confirm_external_request: Literal[True]
     confirm_balance_snapshot: StrictBool = False
     deadline_seconds: int = Field(default=120, ge=1, le=300)
+    request_id: UUID4 | None = Field(
+        default=None, description="Neue UUID je bestätigtem Auftrag. Bei Wiederholung unverändert mitsenden.",
+    )
+    expected_updated_at: AwareDatetime | None = Field(
+        default=None, description="Unveränderter Zeitstempel updated_at der bestätigten Verbindung, zusammen mit request_id.",
+    )
+
+    @model_validator(mode="after")
+    def bound_request(self) -> ConnectionAction:
+        if (self.request_id is None) != (self.expected_updated_at is None):
+            raise ValueError("connection_request_binding_incomplete")
+        return self
 
     @field_validator("confirm_external_request", mode="before")
     @classmethod

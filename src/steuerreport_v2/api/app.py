@@ -1800,8 +1800,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="workspace_source_not_found") from None
 
     @app.get("/api/v1/workspace/status")
-    def workspace_status(year: int = Query(default=2025, ge=2000, le=2100)) -> ApiResponse[WorkspaceStatus]:
-        return ApiResponse(data=WorkspaceService(db).status(year))
+    def workspace_status(
+        year: int = Query(default=2025, ge=2000, le=2100), include_dashboard_sources: bool = False,
+    ) -> ApiResponse[WorkspaceStatus]:
+        return ApiResponse(data=WorkspaceService(db).status(year, include_dashboard_sources=include_dashboard_sources))
 
     @app.post("/api/v1/workspace/review/query")
     def workspace_review(payload: WorkspaceReviewQuery) -> ApiResponse[WorkspaceReviewPage]:

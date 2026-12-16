@@ -200,8 +200,48 @@ def _legacy_solscan_identity(payload: dict, *, asset: str, quantity: Decimal, ev
     return TokenIdentity("solana", _normalize_contract(original.get("token_address"), "solana"), decimals)
 
 
+_MARKET_COLUMNS = {
+    "Coin": "coin", "Asset": "asset", "Symbol": "symbol", "Currency": "currency",
+    "Network": "network", "Chain": "chain", "Chain ID": "chain_id",
+    "Contract Address": "contract_address", "Token Address": "token_address",
+    "Mint": "mint", "Mint Address": "mint_address", "Asset Address": "asset_address",
+    "Decimals": "decimals", "Amount Raw": "amount_raw", "Is Native": "is_native",
+    "Is Wrapped": "is_wrapped", "Token Standard": "token_standard",
+}
+
+
+def _market_exchange_evidence(payload: dict, prefix: str, symbol: str) -> dict:
+    """Nur für Marktbeobachtungen. Keine Rollen aus Paaren oder Wallet-Adressen ableiten."""
+    title = {"": "", "quote_": "Quote ", "fee_": "Fee "}[prefix]
+    fields = {prefix + field: payload[title + column] for column, field in _MARKET_COLUMNS.items()
+              if payload.get(title + column) not in (None, "")}
+    if not fields:
+        return payload
+    for key, value in fields.items():
+        if key in (prefix + "is_native", prefix + "is_wrapped") and isinstance(value, str):
+            value = {"true": True, "false": False}.get(value.strip().lower())
+            if value is None:
+                raise ValueError("asset_identity_conflict")
+            fields[key] = value
+        if key in payload and (type(payload[key]) is not type(value) or payload[key] != value):
+            raise ValueError("asset_identity_conflict")
+    evidence = {**payload, **fields}
+    names = _field_values(evidence, prefix, ("coin", "asset", "symbol", "currency"))
+    if any(not isinstance(name, str) or name.strip().upper() != symbol for name in names):
+        raise ValueError("asset_identity_conflict")
+    if len(fields) == len(_field_values(fields, prefix, ("coin", "asset", "symbol", "currency"))):
+        return payload
+    # Neue Spalten nur gemeinsam mit der expliziten Rolle und dem zugehörigen Netz akzeptieren.
+    if not names or not _field_values(evidence, prefix, ("network", "chain")):
+        raise ValueError("asset_identity_conflict")
+    if not _field_values(evidence, prefix, _CONTRACT_FIELDS) and evidence.get(prefix + "is_native") is not True:
+        raise ValueError("asset_identity_conflict")
+    return evidence
+
+
 class AssetIdentityIndex:
-    def __init__(self, store: DuckDbStore, *, connection=None, asset: str | None = None) -> None:
+    def __init__(self, store: DuckDbStore, *, connection=None, asset: str | None = None,
+                 market_exchange_columns: bool = False) -> None:
         self.identities: dict[str, TokenIdentity] = {}
         self.problems: dict[str, str] = {}
         self.verified_legacy_solscan_assets: set[str] = set()
@@ -236,11 +276,14 @@ class AssetIdentityIndex:
                     continue
                 symbol = symbol.upper()
                 try:
-                    identity = identity_from_payload(payload, role=role, source=source, quantity=amount)
-                    native = NATIVE_PRICE_IDENTITIES.get(symbol)
                     prefix = "" if role == "asset" else "quote_" if role == "quote_asset" else "fee_"
+                    evidence = payload
+                    if market_exchange_columns and is_exchange and source == batch_source:
+                        evidence = _market_exchange_evidence(payload, prefix, symbol)
+                    identity = identity_from_payload(evidence, role=role, source=source, quantity=amount)
+                    native = NATIVE_PRICE_IDENTITIES.get(symbol)
                     if (native and identity is None and source == batch_source
-                            and native_role_evidence(payload, prefix, symbol, native[0])):
+                            and native_role_evidence(evidence, prefix, symbol, native[0])):
                         self.native_assets.add(symbol)
                     elif is_exchange and (identity is None or batch_source != source):
                         self._unidentified_exchange_assets.add(symbol)

@@ -6,7 +6,7 @@ import { navigateView, useViewState } from "./view-state";
 import { money, priceReference, readApi, timestamp, useDebounced, useResource } from "./resource";
 import { ActionConfirm, Badge, Empty, ExactQuantity, label, ListTools, Pager, ResourceNotice, TabPanel, Tabs } from "./Ui";
 import { dashboardHistoryPath, dashboardHistoryPoints, dashboardHistoryWindow, dashboardPriceLabels, dashboardPriceState, dashboardValuationState, isUnvaluedStoredPrice, portfolioStoredPriceSummary, priceRejectionReasons, type DashboardAsset, type DashboardPriceDiagnostic } from "./dashboard-valuation";
-import { marketPriceLabels, marketPriceState, type MarketObservations } from "./market-observations";
+import { marketPriceLabels, marketPriceState, marketSkipText, type MarketObservations } from "./market-observations";
 import type { SourceList, Status } from "./types";
 
 type Portfolio = { total_value_eur: string; positions: { asset: string; balance_source?: string }[]; unpriced_live_assets?: Record<string, string[]>; asset_summary: DashboardAsset[]; missing_price_assets: string[]; valuation_coverage_status?: "complete" | "partial" | "empty"; price_selection_diagnostics?: DashboardPriceDiagnostic[] };
@@ -17,7 +17,7 @@ export function DashboardWorkspace() {
   const q = useDebounced(search).toLocaleLowerCase("de");
   const portfolio = useResource<Portfolio>("dashboard-portfolio", (signal) => readApi("/api/v1/portfolio/snapshot", signal));
   const waiting = view.tab === "holdings" && !portfolio.data && portfolio.status !== "error";
-  const status = useResource<Status>(waiting ? null : "dashboard-status:" + view.year, (signal) => readApi(`/api/v1/workspace/status?year=${view.year}`, signal));
+  const status = useResource<Status>(waiting ? null : "dashboard-status:" + view.year, (signal) => readApi(`/api/v1/workspace/status?year=${view.year}&include_dashboard_sources=true`, signal));
   const market = useResource<MarketObservations>(view.tab === "holdings" && portfolio.data?.asset_summary.length ? "dashboard-market-observations" : null,
     (signal) => readApi("/api/v1/prices/market-observations", signal));
   const reloadMarket = market.reload;
@@ -26,7 +26,12 @@ export function DashboardWorkspace() {
     return () => window.removeEventListener("steuerreport:market-observations-refresh", reloadMarket);
   }, [reloadMarket]);
   const cockpit = useResource<Cockpit>(waiting ? null : "dashboard-cockpit", (signal) => readApi("/api/v1/cockpit/summary", signal));
-  const sources = useResource<SourceList>(waiting ? null : "dashboard-sources", (signal) => readApi("/api/v1/workspace/sources", signal));
+  // Only older servers require the complete review task list for the dashboard.
+  const currentStatus = status.data?.year === Number(view.year) && !status.stale ? status.data : undefined;
+  const legacy = currentStatus != null && currentStatus.dashboard_sources == null;
+  const sources = useResource<SourceList>(legacy ? "dashboard-sources" : null, (signal) => readApi("/api/v1/workspace/sources", signal));
+  const rows = currentStatus?.dashboard_sources ?? (legacy ? sources.data?.sources : undefined);
+  const [openedMarket, setOpenedMarket] = useState(false);
   const [utcDay, setUtcDay] = useState(() => new Date().toISOString().slice(0, 10));
   useEffect(() => {
     if (view.tab !== "development") return;
@@ -64,8 +69,8 @@ export function DashboardWorkspace() {
   }
   const observedByAsset = new Map((market.data?.observations ?? []).map((row) => [row.asset, row]));
   const historyPoints = dashboardHistoryPoints(history.data, history.key, historyKey, historyWindow);
-  const walletSnapshots = sources.data?.sources.filter((source) => source.live_balance_status) || [];
-  const live = !sources.data || walletSnapshots.some((source) => source.live_value_eur == null) ? null : cockpit.data?.portfolio_performance?.live_value_eur;
+  const walletSnapshots = rows?.filter((source) => source.live_balance_status) || [];
+  const live = !rows || walletSnapshots.some((source) => source.live_value_eur == null) ? null : cockpit.data?.portfolio_performance?.live_value_eur;
   const assets = (portfolio.data?.asset_summary || []).filter((row) => !q || row.asset.toLocaleLowerCase("de").includes(q));
   const pages = Math.max(1, Math.ceil(assets.length / view.size)), page = Math.min(view.page, pages);
   useEffect(() => { if (portfolio.status === "ready" && view.tab === "holdings" && view.page !== page) set({ page }, true); }, [page, view.page, portfolio.status, view.tab]);
@@ -81,7 +86,7 @@ export function DashboardWorkspace() {
       return assets?.length ? <p key={state}>{name}: {assets.join(", ")}</p> : null;
     })}{status.data?.calculation_stale && <p>Seit dem letzten Berechnungs-/Steuerlauf liegen neuere Importe vor.</p>}<p>Mengen stammen aus dem Ledger und können gespeicherte Live-Anker enthalten, die Ledger-Mengen ersetzen. Die Mengenquelle steht bei der jeweiligen Position.</p><small>Letzter Berechnungs-/Steuerlauf: {timestamp(status.data?.calculation_at)} · Letzter Import: {timestamp(status.data?.last_import_at)}. Dies sind keine Kurszeitpunkte oder vollständigen Mengenstichtage.</small></div>
       <div className="wsNextAction"><span>Nächster Schritt</span><strong>{next?.next_action || "Voraussetzungen werden geprüft"}</strong><p>{next?.summary || "Noch kein fachliches Ergebnis verfügbar."}</p><button type="button" className="wsPrimary" disabled={!next || status.stale} onClick={actNext}><ArrowRight size={17} /> {next?.next_action || "Wird geprüft"}</button></div></div>
-    <ResourceNotice resource={cockpit} label="Bewertungsgrundlagen" /><ResourceNotice resource={portfolio} label="Bestände" /><ResourceNotice resource={sources} label="Gespeicherte Wallet-Bestände" />
+    <ResourceNotice resource={cockpit} label="Bewertungsgrundlagen" /><ResourceNotice resource={portfolio} label="Bestände" />{legacy && <ResourceNotice resource={sources} label="Gespeicherte Wallet-Bestände" />}
     <div className="wsSummaryLine"><span>Gespeicherter Vergleichswert, Kursstand nicht ausgewiesen: <strong>{money(live)}</strong></span><span>Letzter gespeicherter Live-Mengenstand: {timestamp(cockpit.data?.live_reconciliation?.latest_live_snapshot_at)}</span><HelpTip label="Gespeicherte Live-Anker">Gespeicherte API-Bestände können veraltet oder unvollständig sein und Ledger-Mengen im aktuellen Snapshot ersetzen. Der Vergleichswert ist kein bestätigtes Gesamtvermögen und kein Nachweis aktueller Kurse.</HelpTip>
       <span>Kursstände der Bestände: {!portfolio.data ? "Wird geprüft" : portfolio.data.asset_summary.length ? "Je Asset in den Beständen" : "Keine Positionen ausgewiesen"}</span></div>
     {unverified.length > 0 && <aside aria-label="Ungeprüfte Wallet-Symbole" className="wsSummaryLine">
@@ -94,7 +99,10 @@ export function DashboardWorkspace() {
     {walletSnapshots.length > 0 && !q && <section aria-label="Gespeicherte Wallet-Bestände"><h3>Gespeicherte Wallet-Bestände</h3><p>Gespeicherte Live-Anker können Ledger-Mengen ersetzen. Die hier ausgewiesenen Werte sind gespeicherte Referenzwerte; der Kursstand wird in dieser Übersicht nicht ausgewiesen.</p><div className="wsSimpleList">{walletSnapshots.map((source) => <div key={source.ref}><div><strong>{source.label}</strong><small>{source.live_assets_count} Bestandspositionen · {source.live_unpriced_assets_count || 0} ohne EUR-Bewertung · Mengenstand: {timestamp(source.last_success_at)}</small></div><span>Gespeicherter Referenzwert: {money(source.live_value_eur)}</span><button type="button" onClick={() => navigateView("sources", { detail: source.ref, detailTab: "holdings" })}><ArrowRight size={16} /> Anbieterbestand ansehen</button></div>)}</div></section>}
     <Tabs name="Dashboardarbeitsbereich" active={view.tab} items={[{ id: "holdings", label: "Bestände" }, { id: "sources", label: "Quellen" }, { id: "development", label: "Ledger-Historie" }]} onChange={(tab) => set({ tab, page: 1 })} /><TabPanel name="Dashboardarbeitsbereich" active={view.tab}>
     {view.tab === "holdings" && <><ListTools search={search} onSearch={setSearch} chips={[]} onReset={reset} />
-      <details className="wsTechnical"><summary>Marktkurse aktualisieren und Tagesabruf einstellen</summary><ManualMarketRefresh /></details>
+      <details className="wsTechnical" onToggle={(event) => { if (event.currentTarget.open) setOpenedMarket(true); }}>
+        <summary>Marktkurse aktualisieren und Tagesabruf einstellen</summary>
+        {openedMarket && <ManualMarketRefresh />}
+      </details>
       {portfolio.data?.asset_summary.length ? <><div className="wsSummaryLine"><span>Marktbeobachtungen sind Kurse je Einheit und werden separat vom gespeicherten Bewertungswert angezeigt.</span><button type="button" onClick={() => navigateView("portfolio", { tab: "prices" })}>Zum manuellen Kursabruf</button></div><ResourceNotice resource={market} label="Marktbeobachtungen" /></> : null}
       {portfolio.data && (assets.length ? <div className="wsTableScroll"><table><thead><tr><th>Asset</th><th>Gespeicherte Menge</th><th>Gespeicherter Bewertungswert</th><th>Gespeicherter Kursstand</th><th>Marktbeobachtung</th></tr></thead><tbody>{assets.slice((page - 1) * view.size, page * view.size).map((row) => {
       const diagnostic = diagnosticsByAsset.get(row.asset);
@@ -106,6 +114,7 @@ export function DashboardWorkspace() {
       const savedAt = priceState === "fiat" ? null : row.priced_at_latest;
       const observed = observedByAsset.get(row.asset.toUpperCase());
       const marketState = marketPriceState(observed, now);
+      const skipText = marketSkipText(market.data?.skipped_reasons?.[row.asset.toUpperCase()]);
       return <tr key={row.asset}>
         <td><button className="wsTextButton" type="button" onClick={() => navigateView("flows", { asset: row.asset, tab: "transactions", page: 1 })}>{row.asset}</button></td>
         <td><ExactQuantity value={row.quantity} />
@@ -135,10 +144,11 @@ export function DashboardWorkspace() {
             {observed.fx_date && <p>EUR-Wechselkurs vom {observed.fx_date}</p>}
           </details>
         </> : market.status === "ready" ? marketPriceLabels.missing
-          : market.status === "error" ? "Marktbeobachtungen nicht verfügbar" : "Marktbeobachtungen werden geladen"}</td>
+          : market.status === "error" ? "Marktbeobachtungen nicht verfügbar" : "Marktbeobachtungen werden geladen"}
+          {skipText && <small>Letzter Abruf offen · Aktuelle Prüfung: {skipText}</small>}</td>
       </tr>;
     })}</tbody></table></div> : <Empty title={search ? "Keine passenden Bestände" : !status.data?.owned_sources_count ? "Erste Quelle hinzufügen" : !status.data?.events_count ? "Historie noch nicht importiert" : "Keine bewertbaren Positionen in diesem Datenstand"} filtered={!!search} onReset={reset}>{!search && <button type="button" onClick={() => navigateView(status.data?.owned_sources_count ? "import" : "sources")}>Quellen und Originaldaten prüfen</button>}</Empty>)}{portfolio.data && <Pager total={assets.length} page={page} pages={pages} size={view.size} onPage={(page) => set({ page })} onSize={(size) => set({ size })} />}</>}
-    {view.tab === "sources" && <><ResourceNotice resource={sources} label="Eigene Quellen" />{sources.data && (sources.data.sources.length ? <div className="wsSimpleList">{sources.data.sources.map((source) => <div key={source.ref}><div><strong>{source.label}</strong><small>{label(source.value_basis)} · {source.events_count} {source.events_count === 1 ? "Ereignis" : "Ereignisse"}</small></div><span>Gespeicherter Referenzwert, Kursstand nicht ausgewiesen: {money(source.value_eur)}</span><button type="button" onClick={() => navigateView("sources", { detail: source.ref, detailTab: "overview" })}><ArrowRight size={16} /> Details</button></div>)}</div> : <Empty title="Noch keine eigene Quelle eingerichtet"><button type="button" onClick={() => navigateView("sources")}>Quelle hinzufügen</button></Empty>)}</>}
+    {view.tab === "sources" && <>{rows && (rows.length ? <div className="wsSimpleList">{rows.map((source) => <div key={source.ref}><div><strong>{source.label}</strong><small>{label(source.value_basis)} · {source.events_count} {source.events_count === 1 ? "Ereignis" : "Ereignisse"}</small></div><span>Gespeicherter Referenzwert, Kursstand nicht ausgewiesen: {money(source.value_eur)}</span><button type="button" onClick={() => navigateView("sources", { detail: source.ref, detailTab: "overview" })}><ArrowRight size={16} /> Details</button></div>)}</div> : <Empty title="Noch keine eigene Quelle eingerichtet"><button type="button" onClick={() => navigateView("sources")}>Quelle hinzufügen</button></Empty>)}</>}
     {view.tab === "development" && <>
       <div className="wsSummaryLine">
         <label>Zeitraum <select aria-label="Zeitraum der Ledger-Historie" value={view.historyDays}

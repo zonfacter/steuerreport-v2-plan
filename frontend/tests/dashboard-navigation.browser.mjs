@@ -45,6 +45,7 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
       }
       let data = {};
       if (url.pathname === "/api/v1/workspace/status") data = {
+        dashboard_sources: url.searchParams.get("include_dashboard_sources") === "true" ? [] : undefined,
         year: Number(url.searchParams.get("year")), balance_entries: 1, events_count: 1, owned_sources_count: 1,
         dimensions: {}, next_section: "sources", next_action: "Prüfen", summary: "Test", final_available: false
       };
@@ -163,6 +164,8 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     assert.equal(await page.getByRole("heading", { name: "30,00 EUR" }).count(), 1);
     const names = ["/portfolio/snapshot", "/portfolio/token-risk", "/portfolio/sources",
       "/tax/holding-periods", "/tax/loss-realization-planner", "/prices/coverage"];
+    assert.equal(requests.filter(url => url.pathname === "/api/v1/workspace/sources").length, 0);
+    assert.ok(requests.some(url => url.searchParams.get("include_dashboard_sources") === "true"));
     const portfolioStart = requests.length;
     const counts = () => names.map(name => requests.slice(portfolioStart).filter(url => url.pathname === "/api/v1" + name).length);
     failRisk = true;

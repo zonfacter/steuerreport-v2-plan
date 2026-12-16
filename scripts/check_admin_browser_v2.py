@@ -22,7 +22,7 @@ PROFILE = dict(origin='local_conservative', manufacturer_limit_verified=False, c
 CONFIG = dict(schema_version=1, revision=1, default_profile=PROFILE, group_profiles={'provider:binance': PROFILE, 'ip:global': PROFILE}, provider_groups={}, scheduler_enabled=False)
 CREDS = dict(status='configured', has_api_key=True, has_api_secret=True, has_passphrase=False, encrypted=True, updated_at=NOW)
 def connection(i):
-    return dict(id=f'00000000-0000-4000-8000-00000000000{i}',provider='binance',label=f'Demo-Konto {i}',account=f'demo-{i}',subaccount='',origin='manual',budget_group='ip:global',credentials=CREDS,last_test_at=None,last_sync_at=None,last_error_code=None,tax_source_activated=False)
+    return dict(id=f'00000000-0000-4000-8000-00000000000{i}',updated_at=NOW,provider='binance',label=f'Demo-Konto {i}',account=f'demo-{i}',subaccount='',origin='manual',budget_group='ip:global',credentials=CREDS,last_test_at=None,last_sync_at=None,last_error_code=None,tax_source_activated=False)
 
 def show_section(section):
     section.evaluate("element => { element.scrollIntoView({block:'start'}); const header=document.querySelector('.topbar'); const offset=header && getComputedStyle(header).position==='sticky' ? header.getBoundingClientRect().height : 0; window.scrollBy(0,-offset-16); }")
@@ -66,8 +66,11 @@ def run(browser, base_url: str, out: Path, demo=False, vault=True):
             state['connections'][0]=data
         elif path.startswith('admin/connections/') and path.endswith(('/test','/sync')):
             action=path.rsplit('/',1)[-1]
-            data=dict(id='00000000-0000-4000-8000-000000000099',connection_id=state['connections'][0]['id'],provider='binance',action=action,status='queued',created_at=NOW,updated_at=NOW,deadline_at=NOW,cancel_requested=False,error_code=None,snapshot_count=0,effect='read_only_connection_test')
+            assert body['expected_updated_at']==NOW
+            data=dict(id=body['request_id'],connection_id=state['connections'][0]['id'],provider='binance',action=action,status='queued',created_at=NOW,updated_at=NOW,deadline_at=NOW,cancel_requested=False,error_code=None,snapshot_count=0,effect='read_only_connection_test')
             state['jobs']=[data]
+            if action=='sync':
+                return request.abort()
         elif path.startswith('admin/connections/') and r.method=='PUT':
             data=state['connections'][0].copy()
             data.update({k:v for k,v in body.items() if k not in ('api_key','api_secret','passphrase')})
@@ -184,6 +187,8 @@ def run(browser, base_url: str, out: Path, demo=False, vault=True):
             first.get_by_role('button',name='Bestand abrufen',exact=True).click()
             expect(sources.get_by_text('Bestandsabfrage angenommen.',exact=False)).to_be_visible()
             assert state['writes'][-1][2]['confirm_balance_snapshot'] is True
+            expect(sources.get_by_text('Auftrag nach Antwortverlust lokal bestätigt.',exact=False)).to_be_visible()
+            assert sum(path.endswith('/sync') for _,path,_ in state['writes'])==1
             state['jobs'][0]['status']='succeeded'
             sources.get_by_role('button',name='Verbindungen und lokale Aufträge neu laden',exact=True).click()
             expect(first.get_by_role('button',name='Demo-Konto 1 geändert bearbeiten')).to_be_enabled()

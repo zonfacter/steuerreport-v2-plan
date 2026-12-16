@@ -27874,6 +27874,32 @@
             "minimum": 1.0,
             "title": "Deadline Seconds",
             "type": "integer"
+          },
+          "expected_updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unver\u00e4nderter Zeitstempel updated_at der best\u00e4tigten Verbindung, zusammen mit request_id.",
+            "title": "Expected Updated At"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid4",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Neue UUID je best\u00e4tigtem Auftrag. Bei Wiederholung unver\u00e4ndert mitsenden.",
+            "title": "Request Id"
           }
         },
         "required": [
@@ -30411,6 +30437,114 @@
           "request_id"
         ],
         "title": "CurrentPortfolioPriceBackfillStatusRequest",
+        "type": "object"
+      },
+      "DashboardSource": {
+        "description": "Felder der Dashboardansicht ohne Adressen, Verbindungsdaten und Pr\u00fcfaufgaben.",
+        "properties": {
+          "events_count": {
+            "title": "Events Count",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success At"
+          },
+          "live_assets_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Assets Count"
+          },
+          "live_balance_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "available",
+                  "confirmed_empty"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Balance Status"
+          },
+          "live_unpriced_assets_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Unpriced Assets Count"
+          },
+          "live_value_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Value Eur"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "value_basis": {
+            "title": "Value Basis",
+            "type": "string"
+          },
+          "value_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Eur"
+          }
+        },
+        "required": [
+          "ref",
+          "label",
+          "events_count",
+          "value_basis",
+          "value_eur",
+          "live_balance_status",
+          "live_value_eur",
+          "live_assets_count",
+          "live_unpriced_assets_count",
+          "last_success_at"
+        ],
+        "title": "DashboardSource",
         "type": "object"
       },
       "DemoSeedResult": {
@@ -41804,6 +41938,22 @@
             },
             "title": "Skipped Assets",
             "type": "array"
+          },
+          "skipped_reasons": {
+            "additionalProperties": {
+              "enum": [
+                "price_mapping_exchange_evidence_missing",
+                "token_risk_spam_review",
+                "market_identity_unproved",
+                "market_identity_conflict",
+                "market_provider_binding_missing",
+                "market_no_position",
+                "market_no_usable_quote"
+              ],
+              "type": "string"
+            },
+            "title": "Skipped Reasons",
+            "type": "object"
           },
           "status": {
             "default": "idle",
@@ -88935,6 +89085,20 @@
             "title": "Calculation Stale",
             "type": "boolean"
           },
+          "dashboard_sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DashboardSource"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dashboard Sources"
+          },
           "dimensions": {
             "additionalProperties": {
               "type": "string"
@@ -89061,7 +89225,7 @@
     "description": "Versionierte V2-API fuer das Web-Cockpit und kuenftige Android-/iOS-Clients. Decimal-Werte werden verlustfrei als JSON-Strings transportiert. Die API ist ohne vorgeschaltete Authentifizierung ausschliesslich fuer ein vertrauenswuerdiges LAN bestimmt und darf nicht direkt im Internet exponiert werden.",
     "summary": "Nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und Beleg-API",
     "title": "Steuerreport V2 API",
-    "version": "0.2.0rc53"
+    "version": "0.2.0rc54"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -112872,6 +113036,16 @@
               "minimum": 2000,
               "title": "Year",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_dashboard_sources",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Dashboard Sources",
+              "type": "boolean"
             }
           }
         ],

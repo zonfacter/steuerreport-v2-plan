@@ -16,7 +16,7 @@ from steuerreport_v2.contracts.sources import SourceDetail
 from steuerreport_v2.contracts.review import ReviewTask
 from steuerreport_v2.contracts.workspace import (
     ActivityDetail, ActivityExport, ActivityPage, ActivityQuery, ActivityRow, WorkspaceSource,
-    WorkspaceSourceDetail, WorkspaceSources, WorkspaceStatus,
+    DashboardSource, WorkspaceSourceDetail, WorkspaceSources, WorkspaceStatus,
     WorkspaceReviewQuery, WorkspaceReviewItem, WorkspaceReviewPage,
     WorkspaceLiveAsset, WorkspaceLiveBalance,
 )
@@ -519,7 +519,7 @@ class WorkspaceService:
             raise LookupError("workspace_source_not_found")
         return scope
 
-    def status(self, year: int) -> WorkspaceStatus:
+    def status(self, year: int, *, include_dashboard_sources: bool = False) -> WorkspaceStatus:
         with self.store.connect() as con:
             events = con.execute("select count(*) from canonical_events").fetchone()[0]
             year_events = con.execute("select count(*) from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id where " + event_reporting_year_sql("e", "r") + "=?", [year]).fetchone()[0]
@@ -529,7 +529,12 @@ class WorkspaceService:
         assessment = ProductReadinessService(self.store).assess()
         readiness = assessment.report
         review = assessment.review
-        owned = len(self.source_scopes(assessment=assessment.sources))
+        scopes = self.source_scopes(assessment=assessment.sources)
+        owned = len(scopes)
+        dashboard_sources = (
+            [DashboardSource.model_validate(scope.item, from_attributes=True) for scope in scopes]
+            if include_dashboard_sources else None
+        )
         stale = bool(last_import and calculation and last_import > calculation)
         preview = bool(year_events and calculation)
         final = bool(preview and not stale and review.allow_export and readiness.can_file_without_review and year in readiness.ready_years)
@@ -562,7 +567,7 @@ class WorkspaceService:
             next_section, next_action = "tax", "Steuerjahr und Freigaben prüfen"
         else:
             next_section, next_action = "export", "Bericht erstellen"
-        return WorkspaceStatus(generated_at=datetime.now(UTC), year=year, events_count=events, year_events_count=year_events, imports_count=imports,
+        return WorkspaceStatus(generated_at=datetime.now(UTC), dashboard_sources=dashboard_sources, year=year, events_count=events, year_events_count=year_events, imports_count=imports,
             balance_entries=balances, owned_sources_count=owned, last_import_at=utc(last_import), calculation_at=utc(calculation),
             calculation_stale=stale, review=review, readiness=readiness, preview_available=preview, final_available=final,
             export_warnings=export_warnings,

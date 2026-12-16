@@ -163,7 +163,23 @@ class WorkspaceSourceDetail(BaseModel):
     review_tasks_limit: int = 50
 
 
+class DashboardSource(BaseModel):
+    """Felder der Dashboardansicht ohne Adressen, Verbindungsdaten und Prüfaufgaben."""
+
+    ref: str
+    label: str
+    events_count: int
+    value_basis: str
+    value_eur: Decimal | None
+    live_balance_status: Literal["available", "confirmed_empty"] | None
+    live_value_eur: Decimal | None
+    live_assets_count: int | None
+    live_unpriced_assets_count: int | None
+    last_success_at: datetime | None
+
+
 class WorkspaceStatus(BaseModel):
+    dashboard_sources: list[DashboardSource] | None = None
     generated_at: datetime
     year: int
     events_count: int
