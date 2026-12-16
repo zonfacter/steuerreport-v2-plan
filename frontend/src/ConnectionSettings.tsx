@@ -78,7 +78,7 @@ async function adminRequest<T>(path: string, method: string, body?: unknown, sig
   catch { throw new UnknownConnectionResult("Das Backend ist nicht erreichbar. Es wurde kein Erfolg bestätigt."); }
   const result = await response.json().catch(() => null);
   if (response.status >= 500 || response.status === 408 || (response.ok && !result)) {
-    throw new UnknownConnectionResult("Backend-Antwort unklar. Bitte lokalen Stand neu laden.");
+    throw new UnknownConnectionResult("Backend-Antwort unklar, es wurde kein Erfolg bestätigt. Bitte lokalen Stand neu laden.");
   }
   if (!response.ok || result?.status === "error") {
     if (response.status === 409 && result?.detail === "request_limits_active_leases_conflict") throw new Error("Aktive Abrufe oder Reservierungen zuerst beenden; Konfiguration danach erneut speichern. Es wurde nichts geändert und kein automatischer Neustart ausgelöst.");
