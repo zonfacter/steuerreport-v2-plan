@@ -50,7 +50,7 @@ DOCUMENTS = {
     "docs/ISSUE_49_AKTUELLE_PORTFOLIOPREISE.md",
     "docs/audit/BUCHUNGEN-ALT-DOCKER-OFFLINE.md",
     "docs/RELEASE_0.2.0rc46.md",
-    "docs/RELEASE_0.2.0rc52.md",
+    "docs/RELEASE_0.2.0rc53.md",
     "docs/PRODUKTABNAHME.md",
     "docs/HELIUM_UND_JUPITER.md",
     "docs/BITGET_SPOT_ARCHIV.md",

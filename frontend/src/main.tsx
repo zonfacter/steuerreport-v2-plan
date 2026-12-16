@@ -3201,7 +3201,7 @@ async function fetchApiResponse<T>(
     const response = await fetch(`${API_BASE}${path}`, {
       ...init,
       headers,
-      signal: controller.signal
+      signal: init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal
     });
     if (!response.ok) {
       if (path === "/api/v1/prices/as-of-gate/backfill" && response.status === 422) {
@@ -3337,7 +3337,8 @@ function App() {
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const [selectedTaxYear, setSelectedTaxYear] = useState(() => window.localStorage.getItem("steuerreport:selected-tax-year") ?? "2025");
   const [taxViewMode, setTaxViewMode] = useState<TaxViewMode>("guided");
-  const [portfolioViewMode, setPortfolioViewMode] = useState<PortfolioViewMode>("overview");
+  const portfolioViewMode = active === "portfolio" ? routeView.tab as PortfolioViewMode : "overview";
+  const activeReads = useRef<AbortController | null>(null);
   const [tokenRiskFilter, setTokenRiskFilter] = useState<TokenRiskFilter>("all");
   const [sourceViewMode, setSourceViewMode] = useState<SourceViewMode>("overview");
   const [exportViewMode, setExportViewMode] = useState<ExportViewMode>("packages");
@@ -3361,7 +3362,6 @@ function App() {
     if (active === "export") setExportViewMode(routeView.tab as ExportViewMode);
     if (active === "review") setReviewViewMode(routeView.tab as ReviewViewMode);
     if (active === "import") setImportViewMode(routeView.tab as ImportViewMode);
-    if (active === "portfolio") setPortfolioViewMode(routeView.tab as PortfolioViewMode);
   }, [routeView]);
   useEffect(() => {
     setMobileNavOpen(false);
@@ -3416,7 +3416,13 @@ function App() {
     window.localStorage.setItem("steuerreport:selected-tax-year", selectedTaxYear);
   }, [selectedTaxYear]);
 
-  async function refresh(notifyWorkspace = true, preserveFeedback = false) {
+  async function refresh(notifyWorkspace = true, preserveFeedback = false, retry?: keyof Snapshot) {
+    activeReads.current?.abort();
+    const reads = new AbortController();
+    activeReads.current = reads;
+    async function getApi<T>(path: string): Promise<T> {
+      return (await fetchApiResponse<T>(path, { signal: reads.signal })).data;
+    }
     if (notifyWorkspace) window.dispatchEvent(new Event("steuerreport:refresh"));
     const runId = refreshRunId.current + 1;
     refreshRunId.current = runId;
@@ -3792,7 +3798,7 @@ function App() {
           ...(importViewMode !== "assistant" ? ["parserPreflight", "blockpitSolanaPreflight", "solscanTokenPreflight", "walletMonthlyPreflight"] : []),
           ...(importViewMode === "expert" ? ["rawObjects", "canonicalEvents", "importProfiles"] : [])
         ],
-        portfolio: [
+        portfolio: portfolioViewMode === "prices" ? [] : [
           "health",
           "portfolio",
           "portfolioTokenRisk",
@@ -3835,8 +3841,8 @@ function App() {
         ai: ["health", "ai", "localAiYearPackageQa"],
         help: []
       };
-      const loaders = loaderKeysBySection[active].map((key) => allLoaders[key]);
-      setLoaderStatuses(loaders.map((loader) => ({ key: loader.key, label: loader.label, status: "pending" })));
+      const loaders = loaderKeysBySection[active].filter(key => !retry || key === retry).map((key) => allLoaders[key]);
+      if (!retry) setLoaderStatuses(loaders.map((loader) => ({ key: loader.key, label: loader.label, status: "pending" })));
       const runLoader = async (loader: SnapshotLoader) => {
         setLoaderStatuses((current) =>
           refreshRunId.current === runId
@@ -3887,14 +3893,16 @@ function App() {
       const results: PromiseSettledResult<unknown>[] = [];
       // The tax-year services share one DuckDB store and several deep FIFO/price scans.
       // Serial loading avoids cold-start contention while still streaming each result into the UI.
-      const maxParallelLoaders = active === "tax" ? 1 : active === "dashboard" ? 3 : 6;
+      const maxParallelLoaders = active === "tax" ? 1 : active === "portfolio" ? 2 : active === "dashboard" ? 3 : 6;
       for (let offset = 0; offset < loaders.length; offset += maxParallelLoaders) {
+        if (reads.signal.aborted || refreshRunId.current !== runId) return;
         const batch = loaders.slice(offset, offset + maxParallelLoaders);
         const batchResults = await Promise.allSettled(batch.map((loader) => runLoader(loader)));
         results.push(...batchResults);
       }
       const nextSnapshot: Partial<Snapshot> = {};
-      const failures: string[] = [];
+      const failures: string[] = retry ? loaderStatuses.filter(item => item.status === "error" && item.key !== retry)
+        .map(item => item.label + ": " + item.detail) : [];
       results.forEach((result, index) => {
         const loader = loaders[index];
         if (result.status === "fulfilled") {
@@ -5497,7 +5505,12 @@ function App() {
 
   useEffect(() => {
     void refresh(false);
-  }, [active, flowYear, asOfDate, selectedSourceId, selectedTaxYear, taxViewMode, portfolioViewMode, tokenRiskFilter, sourceViewMode, exportViewMode, reviewViewMode, importViewMode, routeView.tab]);
+    return () => {
+      refreshRunId.current++;
+      activeReads.current?.abort();
+    };
+  }, [active, active === "portfolio" ? null : flowYear, asOfDate, selectedSourceId,
+    active === "portfolio" ? null : selectedTaxYear, taxViewMode, tokenRiskFilter, sourceViewMode, exportViewMode, reviewViewMode, importViewMode, routeView.tab]);
 
   function navigateTo(section: Section) {
     if (section === "help") setHelpTopic("all");
@@ -5589,6 +5602,10 @@ function App() {
         {!managed && <WorkflowNavigation active={active} />}
         {error ? <div className="error">{error}</div> : null}
         {notice ? <div className="notice">{notice}</div> : null}
+        {active === "portfolio" && !pageLoading && loaderStatuses.filter(item => item.status === "error").map(item =>
+          <button type="button" className="statusButton" key={item.key} onClick={() => void refresh(false, false, item.key)}>
+            {item.label} erneut laden
+          </button>)}
         {!managed && active !== "help" && <LoadingStatusPanel
           loading={pageLoading}
           statuses={loaderStatuses}

@@ -2782,13 +2782,15 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             warnings=warnings,
         )
 
+    def current_portfolio() -> PortfolioSnapshot:
+        def load() -> PortfolioSnapshot:
+            with db.read_snapshot() as store:
+                return PortfolioService(store).snapshot()
+        return cached_response("portfolio:snapshot", 10, load)
+
     @app.get("/api/v1/portfolio/snapshot")
     def portfolio_snapshot() -> ApiResponse[PortfolioSnapshot]:
-        return ApiResponse(
-            data=cached_response(
-                "portfolio:snapshot", 10, lambda: PortfolioService(db).snapshot()
-            )
-        )
+        return ApiResponse(data=current_portfolio())
 
     @app.get("/api/v1/portfolio/valuation-audit")
     def portfolio_valuation_audit() -> ApiResponse[PortfolioValuationAuditReport]:
@@ -2822,7 +2824,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
 
     @app.get("/api/v1/portfolio/sources")
     def portfolio_sources() -> ApiResponse[PortfolioSourceOverview]:
-        return ApiResponse(data=PortfolioService(db).source_overview())
+        with db.read_snapshot() as store:
+            return ApiResponse(data=PortfolioService(store).source_overview())
 
     @app.get("/api/v1/portfolio/token-risk")
     def portfolio_token_risk(
@@ -2831,6 +2834,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[PortfolioTokenRiskReport]:
         try:
             result = PortfolioService(db).token_risk_report(
+                snapshot=current_portfolio(),
                 risk_status=risk_status,
                 min_value_eur=Decimal(str(min_value_eur)),
             )

@@ -2205,3 +2205,28 @@ def test_delete_price_point_removes_only_requested_entry(tmp_path):
 
     prices = store.list_price_points()
     assert [price.price_id for price in prices] == [kept_price.price_id]
+
+
+def test_portfolio_risk_reuses_read_snapshot_and_refreshes_after_expiry(tmp_path, monkeypatch):
+    from importlib import import_module
+
+    api = import_module("steuerreport_v2.api.app")
+    store = DuckDbStore(tmp_path / "shared.duckdb")
+    client = TestClient(create_app(store))
+    calls = []
+    original = PortfolioService.snapshot
+    now = [100.0]
+
+    def count(service):
+        calls.append(1)
+        return original(service)
+
+    monkeypatch.setattr(PortfolioService, "snapshot", count)
+    monkeypatch.setattr(api, "monotonic", lambda: now[0])
+    for route in ("snapshot", "token-risk", "token-risk?risk_status=review", "sources"):
+        response = client.get("/api/v1/portfolio/" + route)
+        assert response.status_code == 200 and response.json()["status"] != "error"
+    assert len(calls) == 1
+    now[0] += 11
+    assert client.get("/api/v1/portfolio/token-risk").status_code == 200
+    assert len(calls) == 2

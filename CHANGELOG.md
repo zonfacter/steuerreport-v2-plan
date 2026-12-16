@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc53 - 2026-12-16 (Releasekandidat)
+
+- Die Preisansicht überspringt die Abfragen der Portfolioübersicht. Beim Wechsel der Ansicht bricht der Browser ausstehende Lesezugriffe ab.
+- Die Portfolioübersicht lädt zuerst die Bestände. Fehlgeschlagene Bereiche lassen sich einzeln erneut laden. Die Risikoprüfung verwendet denselben kurzzeitig gespeicherten Stand wie die Übersicht.
+- Im Dashboard lassen sich Marktpreise manuell abrufen und der Tagesplan einstellen. Externe Abrufe erfordern eine Bestätigung. Marktbeobachtungen bleiben vom Preisledger und der Steuerberechnung getrennt.
+
 ## 0.2.0rc52 - 2026-12-16 (Releasekandidat)
 
 - Beim Erstellen eines Jahresberichts liest der Dienst die PDF-Daten in
