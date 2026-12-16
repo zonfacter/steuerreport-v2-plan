@@ -1,6 +1,6 @@
 # Vollstaendige API Endpoint Referenz
 
-Stand: 2026-12-14
+Stand: 2026-12-16
 
 Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt aus `src/steuerreport_v2/api/app.py` und seinen statisch eingebundenen Routermodulen erzeugt. Sie inventarisiert deren statisch deklarierte FastAPI-Routen. Fachliche Request-/Response- und Sicherheitsdetails stehen in `docs/API_CONTRACTS_V2.md` und zur Laufzeit in `/docs` bzw. `/openapi.json`.
 
@@ -137,44 +137,44 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 | `DELETE` | `/api/v1/connectors/mobile/sessions/{session_id}` | Revoke mobile connector session | loescht | `app.py:1211` `revoke_mobile_connector_session` |
 | `POST` | `/api/v1/connectors/wallet/challenges` | Create wallet ownership challenge | kann Daten oder Artefakte schreiben | `app.py:1233` `create_wallet_ownership_challenge` |
 | `POST` | `/api/v1/connectors/wallet/verifications` | Verify wallet ownership challenge | kann Daten oder Artefakte schreiben | `app.py:1254` `verify_wallet_ownership_challenge` |
-| `GET` | `/api/v1/sources/binance/asset-dividend-api-preview` | Binance asset dividend api preview | read-only | `app.py:3851` `binance_asset_dividend_api_preview` |
-| `POST` | `/api/v1/sources/binance/asset-dividend-api/import` | Binance asset dividend api import | kann Daten oder Artefakte schreiben | `app.py:3979` `binance_asset_dividend_api_import` |
-| `GET` | `/api/v1/sources/binance/earn-history-api-preview` | Binance earn history api preview | read-only | `app.py:3787` `binance_earn_history_api_preview` |
-| `POST` | `/api/v1/sources/binance/earn-history-api/import` | Binance earn history api import | kann Daten oder Artefakte schreiben | `app.py:3924` `binance_earn_history_api_import` |
-| `POST` | `/api/v1/sources/binance/earn-history-harvest/import` | Binance earn history harvest import | kann Daten oder Artefakte schreiben | `app.py:3913` `binance_earn_history_harvest_import` |
-| `GET` | `/api/v1/sources/binance/earn-history-preflight` | Binance earn history preflight | read-only | `app.py:3781` `binance_earn_history_preflight` |
-| `GET` | `/api/v1/sources/binance/reconciliation/evidence` | Binance reconciliation evidence | read-only | `app.py:3749` `binance_reconciliation_evidence` |
-| `GET` | `/api/v1/sources/binance/withdraw-history-api-preview` | Binance withdraw history api preview | read-only | `app.py:3820` `binance_withdraw_history_api_preview` |
-| `POST` | `/api/v1/sources/binance/withdraw-history-api/import` | Binance withdraw history api import | kann Daten oder Artefakte schreiben | `app.py:3952` `binance_withdraw_history_api_import` |
-| `GET` | `/api/v1/sources/bitget/withdraw-history-api-preview` | Bitget withdraw history api preview | read-only | `app.py:3882` `bitget_withdraw_history_api_preview` |
-| `POST` | `/api/v1/sources/bitget/withdraw-history-api/import` | Bitget withdraw history api import | kann Daten oder Artefakte schreiben | `app.py:4006` `bitget_withdraw_history_api_import` |
-| `GET` | `/api/v1/sources/connector-diagnostics` | Sources connector diagnostics | read-only | `app.py:3670` `sources_connector_diagnostics` |
+| `GET` | `/api/v1/sources/binance/asset-dividend-api-preview` | Binance asset dividend api preview | read-only | `app.py:3855` `binance_asset_dividend_api_preview` |
+| `POST` | `/api/v1/sources/binance/asset-dividend-api/import` | Binance asset dividend api import | kann Daten oder Artefakte schreiben | `app.py:3983` `binance_asset_dividend_api_import` |
+| `GET` | `/api/v1/sources/binance/earn-history-api-preview` | Binance earn history api preview | read-only | `app.py:3791` `binance_earn_history_api_preview` |
+| `POST` | `/api/v1/sources/binance/earn-history-api/import` | Binance earn history api import | kann Daten oder Artefakte schreiben | `app.py:3928` `binance_earn_history_api_import` |
+| `POST` | `/api/v1/sources/binance/earn-history-harvest/import` | Binance earn history harvest import | kann Daten oder Artefakte schreiben | `app.py:3917` `binance_earn_history_harvest_import` |
+| `GET` | `/api/v1/sources/binance/earn-history-preflight` | Binance earn history preflight | read-only | `app.py:3785` `binance_earn_history_preflight` |
+| `GET` | `/api/v1/sources/binance/reconciliation/evidence` | Binance reconciliation evidence | read-only | `app.py:3753` `binance_reconciliation_evidence` |
+| `GET` | `/api/v1/sources/binance/withdraw-history-api-preview` | Binance withdraw history api preview | read-only | `app.py:3824` `binance_withdraw_history_api_preview` |
+| `POST` | `/api/v1/sources/binance/withdraw-history-api/import` | Binance withdraw history api import | kann Daten oder Artefakte schreiben | `app.py:3956` `binance_withdraw_history_api_import` |
+| `GET` | `/api/v1/sources/bitget/withdraw-history-api-preview` | Bitget withdraw history api preview | read-only | `app.py:3886` `bitget_withdraw_history_api_preview` |
+| `POST` | `/api/v1/sources/bitget/withdraw-history-api/import` | Bitget withdraw history api import | kann Daten oder Artefakte schreiben | `app.py:4010` `bitget_withdraw_history_api_import` |
+| `GET` | `/api/v1/sources/connector-diagnostics` | Sources connector diagnostics | read-only | `app.py:3674` `sources_connector_diagnostics` |
 | `GET` | `/api/v1/sources/jupiter/tokens/metadata-cache` | Jupiter token metadata cache | read-only | `app.py:1404` `jupiter_token_metadata_cache` |
 | `POST` | `/api/v1/sources/jupiter/tokens/metadata-cache/refresh` | Refresh jupiter token metadata cache | kann Daten oder Artefakte schreiben | `app.py:1422` `refresh_jupiter_token_metadata_cache` |
 | `GET` | `/api/v1/sources/jupiter/tokens/risk-review` | Jupiter token risk review | read-only | `app.py:1456` `jupiter_token_risk_review` |
 | `GET` | `/api/v1/sources/jupiter/tokens/search` | Jupiter token search | read-only | `app.py:1364` `jupiter_token_search` |
-| `GET` | `/api/v1/sources/overview` | Sources overview | read-only | `app.py:3666` `sources_overview` |
-| `GET` | `/api/v1/sources/registry/config` | Sources registry config | read-only | `app.py:3676` `sources_registry_config` |
-| `POST` | `/api/v1/sources/registry/runs` | Sources registry run | kann Daten oder Artefakte schreiben | `app.py:3686` `sources_registry_run` |
-| `GET` | `/api/v1/sources/registry/runs/latest` | Sources registry run latest | read-only | `app.py:3697` `sources_registry_run_latest` |
-| `GET` | `/api/v1/sources/{source_id}` | Source detail | read-only | `app.py:3715` `source_detail` |
-| `GET` | `/api/v1/sources/{source_id}/reconciliation` | Source reconciliation | read-only | `app.py:3731` `source_reconciliation` |
+| `GET` | `/api/v1/sources/overview` | Sources overview | read-only | `app.py:3670` `sources_overview` |
+| `GET` | `/api/v1/sources/registry/config` | Sources registry config | read-only | `app.py:3680` `sources_registry_config` |
+| `POST` | `/api/v1/sources/registry/runs` | Sources registry run | kann Daten oder Artefakte schreiben | `app.py:3690` `sources_registry_run` |
+| `GET` | `/api/v1/sources/registry/runs/latest` | Sources registry run latest | read-only | `app.py:3701` `sources_registry_run_latest` |
+| `GET` | `/api/v1/sources/{source_id}` | Source detail | read-only | `app.py:3719` `source_detail` |
+| `GET` | `/api/v1/sources/{source_id}/reconciliation` | Source reconciliation | read-only | `app.py:3735` `source_reconciliation` |
 
 ## Portfolio
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/portfolio/as-of` | Portfolio as of | read-only | `app.py:2798` `portfolio_as_of` |
-| `GET` | `/api/v1/portfolio/fiat-deposits/binance` | Portfolio binance fiat deposits | read-only | `app.py:2909` `portfolio_binance_fiat_deposits` |
-| `POST` | `/api/v1/portfolio/jup-wallet/import-history` | Portfolio jup wallet import history | kann Daten oder Artefakte schreiben | `app.py:2891` `portfolio_jup_wallet_import_history` |
-| `GET` | `/api/v1/portfolio/reconciliation` | Portfolio reconciliation | read-only | `app.py:2851` `portfolio_reconciliation` |
-| `POST` | `/api/v1/portfolio/reconciliation/refresh` | Portfolio reconciliation refresh | kann Daten oder Artefakte schreiben | `app.py:2855` `portfolio_reconciliation_refresh` |
-| `GET` | `/api/v1/portfolio/separation-report` | Portfolio separation report | read-only | `app.py:2905` `portfolio_separation_report` |
-| `GET` | `/api/v1/portfolio/snapshot` | Portfolio snapshot | read-only | `app.py:2786` `portfolio_snapshot` |
-| `GET` | `/api/v1/portfolio/sources` | Portfolio sources | read-only | `app.py:2824` `portfolio_sources` |
-| `GET` | `/api/v1/portfolio/token-risk` | Portfolio token risk | read-only | `app.py:2828` `portfolio_token_risk` |
-| `GET` | `/api/v1/portfolio/valuation-audit` | Portfolio valuation audit | read-only | `app.py:2794` `portfolio_valuation_audit` |
-| `GET` | `/api/v1/portfolio/value-history` | Portfolio value history | read-only | `app.py:2802` `portfolio_value_history` |
+| `GET` | `/api/v1/portfolio/as-of` | Portfolio as of | read-only | `app.py:2800` `portfolio_as_of` |
+| `GET` | `/api/v1/portfolio/fiat-deposits/binance` | Portfolio binance fiat deposits | read-only | `app.py:2913` `portfolio_binance_fiat_deposits` |
+| `POST` | `/api/v1/portfolio/jup-wallet/import-history` | Portfolio jup wallet import history | kann Daten oder Artefakte schreiben | `app.py:2895` `portfolio_jup_wallet_import_history` |
+| `GET` | `/api/v1/portfolio/reconciliation` | Portfolio reconciliation | read-only | `app.py:2855` `portfolio_reconciliation` |
+| `POST` | `/api/v1/portfolio/reconciliation/refresh` | Portfolio reconciliation refresh | kann Daten oder Artefakte schreiben | `app.py:2859` `portfolio_reconciliation_refresh` |
+| `GET` | `/api/v1/portfolio/separation-report` | Portfolio separation report | read-only | `app.py:2909` `portfolio_separation_report` |
+| `GET` | `/api/v1/portfolio/snapshot` | Portfolio snapshot | read-only | `app.py:2792` `portfolio_snapshot` |
+| `GET` | `/api/v1/portfolio/sources` | Portfolio sources | read-only | `app.py:2826` `portfolio_sources` |
+| `GET` | `/api/v1/portfolio/token-risk` | Portfolio token risk | read-only | `app.py:2831` `portfolio_token_risk` |
+| `GET` | `/api/v1/portfolio/valuation-audit` | Portfolio valuation audit | read-only | `app.py:2796` `portfolio_valuation_audit` |
+| `GET` | `/api/v1/portfolio/value-history` | Portfolio value history | read-only | `app.py:2804` `portfolio_value_history` |
 
 ## Preise
 
@@ -250,327 +250,327 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/flows/net` | Net flows | read-only | `app.py:7029` `net_flows` |
-| `POST` | `/api/v1/flows/rebuild` | Rebuild flows | kann Daten oder Artefakte schreiben | `app.py:7025` `rebuild_flows` |
+| `GET` | `/api/v1/flows/net` | Net flows | read-only | `app.py:7033` `net_flows` |
+| `POST` | `/api/v1/flows/rebuild` | Rebuild flows | kann Daten oder Artefakte schreiben | `app.py:7029` `rebuild_flows` |
 | `GET` | `/api/v1/transfers/candidates` | Transfer candidates | read-only | `app.py:2210` `transfer_candidates` |
 
 ## Review
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/review/decision-suggestions` | Review decision suggestions | read-only | `app.py:4072` `review_decision_suggestions` |
-| `POST` | `/api/v1/review/decision-suggestions/{suggestion_id}/accept` | Accept review decision suggestion | kann Daten oder Artefakte schreiben | `app.py:4090` `accept_review_decision_suggestion` |
-| `GET` | `/api/v1/review/decisions` | List review decisions | read-only | `app.py:4068` `list_review_decisions` |
-| `POST` | `/api/v1/review/decisions` | Add review decision | kann Daten oder Artefakte schreiben | `app.py:4051` `add_review_decision` |
-| `GET` | `/api/v1/review/evidence-traces` | Review evidence traces | read-only | `app.py:4076` `review_evidence_traces` |
-| `POST` | `/api/v1/review/evidence-traces/canonicalize` | Canonicalize review evidence traces | kann Daten oder Artefakte schreiben | `app.py:4080` `canonicalize_review_evidence_traces` |
-| `GET` | `/api/v1/review/gates` | Review gates | read-only | `app.py:4033` `review_gates` |
-| `GET` | `/api/v1/review/tasks` | Review tasks | read-only | `app.py:4039` `review_tasks` |
+| `GET` | `/api/v1/review/decision-suggestions` | Review decision suggestions | read-only | `app.py:4076` `review_decision_suggestions` |
+| `POST` | `/api/v1/review/decision-suggestions/{suggestion_id}/accept` | Accept review decision suggestion | kann Daten oder Artefakte schreiben | `app.py:4094` `accept_review_decision_suggestion` |
+| `GET` | `/api/v1/review/decisions` | List review decisions | read-only | `app.py:4072` `list_review_decisions` |
+| `POST` | `/api/v1/review/decisions` | Add review decision | kann Daten oder Artefakte schreiben | `app.py:4055` `add_review_decision` |
+| `GET` | `/api/v1/review/evidence-traces` | Review evidence traces | read-only | `app.py:4080` `review_evidence_traces` |
+| `POST` | `/api/v1/review/evidence-traces/canonicalize` | Canonicalize review evidence traces | kann Daten oder Artefakte schreiben | `app.py:4084` `canonicalize_review_evidence_traces` |
+| `GET` | `/api/v1/review/gates` | Review gates | read-only | `app.py:4037` `review_gates` |
+| `GET` | `/api/v1/review/tasks` | Review tasks | read-only | `app.py:4043` `review_tasks` |
 
 ## Steuer, BMF und Steuerjahre
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/tax-filing-snapshots` | Liefert das append-only Register hashgebundener Abgabe- und Referenzpakete | read-only | `app.py:9988` `tax_filing_snapshots` |
-| `GET` | `/api/v1/tax-filing-snapshots/{snapshot_id}/package.zip` | Liefert ein erneut SHA-256-geprueftes unveraenderliches Abgabepaket | read-only | `app.py:10313` `download_tax_filing_snapshot_package` |
-| `POST` | `/api/v1/tax-filing-snapshots/{snapshot_id}/usage-confirmation` | Confirm tax filing snapshot usage | kann Daten oder Artefakte schreiben | `app.py:10036` `confirm_tax_filing_snapshot_usage` |
-| `GET` | `/api/v1/tax-methodology/bmf-action-plan` | Tax methodology bmf action plan | read-only | `app.py:5170` `tax_methodology_bmf_action_plan` |
-| `GET` | `/api/v1/tax-methodology/bmf-amendment-worklist` | Tax methodology bmf amendment worklist | read-only | `app.py:5371` `tax_methodology_bmf_amendment_worklist` |
-| `GET` | `/api/v1/tax-methodology/bmf-closure-backlog` | Tax methodology bmf closure backlog | read-only | `app.py:5187` `tax_methodology_bmf_closure_backlog` |
-| `GET` | `/api/v1/tax-methodology/bmf-closure-backlog-snapshot` | Tax methodology bmf closure backlog snapshot | read-only | `app.py:5195` `tax_methodology_bmf_closure_backlog_snapshot` |
-| `GET` | `/api/v1/tax-methodology/bmf-compliance-matrix` | Tax methodology bmf compliance matrix | read-only | `app.py:5153` `tax_methodology_bmf_compliance_matrix` |
-| `GET` | `/api/v1/tax-methodology/bmf-filing-readiness` | Tax methodology bmf filing readiness | read-only | `app.py:5203` `tax_methodology_bmf_filing_readiness` |
-| `GET` | `/api/v1/tax-methodology/bmf-filing-readiness-snapshot` | Tax methodology bmf filing readiness snapshot | read-only | `app.py:5218` `tax_methodology_bmf_filing_readiness_snapshot` |
-| `POST` | `/api/v1/tax-methodology/bmf-filing-readiness-snapshot` | Erzeugt ausdruecklich den gebundenen BMF-Methoden-Pruefstand fuer den Umfang 2021-2025 ohne Steuerdatenkorrektur oder finale Freigabe | kann Daten oder Artefakte schreiben | `app.py:5230` `tax_methodology_bmf_filing_readiness_snapshot_refresh` |
-| `GET` | `/api/v1/tax-methodology/bmf-finalization-matrix` | Tax methodology bmf finalization matrix | read-only | `app.py:5335` `tax_methodology_bmf_finalization_matrix` |
-| `GET` | `/api/v1/tax-methodology/bmf-prior-filing-comparison` | Tax methodology bmf prior filing comparison | read-only | `app.py:5359` `tax_methodology_bmf_prior_filing_comparison` |
-| `GET` | `/api/v1/tax-methodology/bmf-prior-filing-declared-amounts` | Tax methodology bmf prior filing declared amounts | read-only | `app.py:5463` `tax_methodology_bmf_prior_filing_declared_amounts` |
-| `PUT` | `/api/v1/tax-methodology/bmf-prior-filing-declared-amounts` | Tax methodology write bmf prior filing declared amounts | schreibt | `app.py:5471` `tax_methodology_write_bmf_prior_filing_declared_amounts` |
-| `GET` | `/api/v1/tax-methodology/bmf-submission-guide` | Tax methodology bmf submission guide | read-only | `app.py:5349` `tax_methodology_bmf_submission_guide` |
-| `GET` | `/api/v1/tax-methodology/legal-research/freshness` | Legal research freshness | read-only | `app.py:3711` `legal_research_freshness` |
-| `GET` | `/api/v1/tax-methodology/legal-research/sources` | Legal research sources | read-only | `app.py:3701` `legal_research_sources` |
-| `GET` | `/api/v1/tax-methodology/summary` | Tax methodology summary | read-only | `app.py:5141` `tax_methodology_summary` |
-| `GET` | `/api/v1/tax-methodology/time-precision-audit` | Tax methodology time precision audit | read-only | `app.py:5158` `tax_methodology_time_precision_audit` |
-| `GET` | `/api/v1/tax-years/business-reward-inventory-review` | Tax years business reward inventory review | read-only | `app.py:4910` `tax_years_business_reward_inventory_review` |
-| `GET` | `/api/v1/tax-years/correction-map` | Tax years correction map | read-only | `app.py:5065` `tax_years_correction_map` |
-| `GET` | `/api/v1/tax-years/filing-closure-overview` | Tax years filing closure overview | read-only | `app.py:4886` `tax_years_filing_closure_overview` |
-| `GET` | `/api/v1/tax-years/filing-matrix` | Tax years filing matrix | read-only | `app.py:4876` `tax_years_filing_matrix` |
-| `GET` | `/api/v1/tax-years/helium-swap-alchemy-audit` | Tax years helium swap alchemy audit | read-only | `app.py:8218` `tax_years_helium_swap_alchemy_audit` |
-| `GET` | `/api/v1/tax-years/helium-swap-context` | Tax years helium swap context | read-only | `app.py:5095` `tax_years_helium_swap_context` |
-| `GET` | `/api/v1/tax-years/helium-swap-evidence-review` | Tax years helium swap evidence review | read-only | `app.py:5103` `tax_years_helium_swap_evidence_review` |
-| `GET` | `/api/v1/tax-years/payment-overview` | Tax years payment overview | read-only | `app.py:4866` `tax_years_payment_overview` |
-| `GET` | `/api/v1/tax-years/reward-bmf-recheck` | Tax years reward bmf recheck | read-only | `app.py:5481` `tax_years_reward_bmf_recheck` |
-| `GET` | `/api/v1/tax-years/reward-trading-separation` | Tax years reward trading separation | read-only | `app.py:4898` `tax_years_reward_trading_separation` |
-| `GET` | `/api/v1/tax-years/solana-program-income-review` | Tax years solana program income review | read-only | `app.py:5087` `tax_years_solana_program_income_review` |
-| `GET` | `/api/v1/tax-years/solana-stablecoin-fx-review` | Tax years solana stablecoin fx review | read-only | `app.py:5133` `tax_years_solana_stablecoin_fx_review` |
-| `GET` | `/api/v1/tax-years/solana-stablecoin-swap-context` | Tax years solana stablecoin swap context | read-only | `app.py:5125` `tax_years_solana_stablecoin_swap_context` |
-| `GET` | `/api/v1/tax-years/stablecoin-fifo-review` | Tax years stablecoin fifo review | read-only | `app.py:5111` `tax_years_stablecoin_fifo_review` |
-| `GET` | `/api/v1/tax-years/stablecoin-quote-leg-review` | Tax years stablecoin quote leg review | read-only | `app.py:5117` `tax_years_stablecoin_quote_leg_review` |
-| `GET` | `/api/v1/tax-years/summary` | Tax years summary | read-only | `app.py:4856` `tax_years_summary` |
-| `GET` | `/api/v1/tax-years/turnover-audit-summary` | Tax years turnover audit summary | read-only | `app.py:5075` `tax_years_turnover_audit_summary` |
-| `GET` | `/api/v1/tax-years/{year}` | Tax year detail | read-only | `app.py:5485` `tax_year_detail` |
-| `GET` | `/api/v1/tax-years/{year}/asset-fifo-correction-review` | Tax year asset fifo correction review | read-only | `app.py:6922` `tax_year_asset_fifo_correction_review` |
-| `GET` | `/api/v1/tax-years/{year}/asset-fifo-drilldown` | Tax year asset fifo drilldown | read-only | `app.py:6898` `tax_year_asset_fifo_drilldown` |
-| `GET` | `/api/v1/tax-years/{year}/asset-fifo-plausibility` | Tax year asset fifo plausibility | read-only | `app.py:6908` `tax_year_asset_fifo_plausibility` |
-| `GET` | `/api/v1/tax-years/{year}/bmf-closure-appendix` | Tax year bmf closure appendix | read-only | `app.py:6980` `tax_year_bmf_closure_appendix` |
-| `GET` | `/api/v1/tax-years/{year}/cex-deposit-transfer-evidence` | Tax year cex deposit transfer evidence | read-only | `app.py:6095` `tax_year_cex_deposit_transfer_evidence` |
-| `GET` | `/api/v1/tax-years/{year}/cex-exchange-outflow-anchor-feasibility` | Tax year cex exchange outflow anchor feasibility | read-only | `app.py:6293` `tax_year_cex_exchange_outflow_anchor_feasibility` |
-| `POST` | `/api/v1/tax-years/{year}/cex-exchange-outflow-decisions` | Add tax year cex exchange outflow decision | kann Daten oder Artefakte schreiben | `app.py:6313` `add_tax_year_cex_exchange_outflow_decision` |
-| `GET` | `/api/v1/tax-years/{year}/cex-exchange-outflow-evidence` | Tax year cex exchange outflow evidence | read-only | `app.py:6273` `tax_year_cex_exchange_outflow_evidence` |
-| `POST` | `/api/v1/tax-years/{year}/cex-sender-ownership-decisions` | Add tax year cex sender ownership decision | kann Daten oder Artefakte schreiben | `app.py:6127` `add_tax_year_cex_sender_ownership_decision` |
-| `GET` | `/api/v1/tax-years/{year}/cex-sender-ownership-latest` | Tax year cex sender ownership latest | read-only | `app.py:6111` `tax_year_cex_sender_ownership_latest` |
-| `GET` | `/api/v1/tax-years/{year}/compliance-status` | Tax year compliance status | read-only | `app.py:6057` `tax_year_compliance_status` |
-| `GET` | `/api/v1/tax-years/{year}/correction-map` | Tax year correction map | read-only | `app.py:5708` `tax_year_correction_map` |
-| `GET` | `/api/v1/tax-years/{year}/declaration-guide` | Tax year declaration guide | read-only | `app.py:5505` `tax_year_declaration_guide` |
-| `GET` | `/api/v1/tax-years/{year}/declaration-guide.html` | Tax year declaration guide html | read-only | `app.py:5527` `tax_year_declaration_guide_html` |
-| `GET` | `/api/v1/tax-years/{year}/drivers` | Tax year drivers | read-only | `app.py:6832` `tax_year_drivers` |
-| `GET` | `/api/v1/tax-years/{year}/evidence` | Tax year evidence | read-only | `app.py:6948` `tax_year_evidence` |
-| `GET` | `/api/v1/tax-years/{year}/evidence.html` | Tax year evidence html | read-only | `app.py:6968` `tax_year_evidence_html` |
-| `GET` | `/api/v1/tax-years/{year}/external-inflows` | Tax year external inflows | read-only | `app.py:6986` `tax_year_external_inflows` |
-| `GET` | `/api/v1/tax-years/{year}/filing-audit-report` | Erzeugt bzw. liefert den read-only Einzelpositions-, Ursachen- und Summenabgleich | read-only | `app.py:10059` `tax_filing_audit_report` |
-| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.json` | Liefert das unveraenderliche JSON-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:10073` `tax_filing_audit_report_json` |
-| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.md` | Liefert das unveraenderliche Markdown-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:10105` `tax_filing_audit_report_markdown` |
-| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison` | Vergleicht den eingereichten bzw. archivierten Stand je Einkunftsart mit der aktuellen Berechnung | read-only | `app.py:10053` `tax_filing_snapshot_comparison` |
-| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison.html` | Liefert die druckbare Korrekturpruefungsakte statt einer rohen JSON-Ansicht | read-only | `app.py:10245` `tax_filing_snapshot_comparison_html` |
-| `GET` | `/api/v1/tax-years/{year}/filing-snapshots` | Liefert das hashgebundene Snapshot-Register fuer ein konkretes Steuerjahr | read-only | `app.py:9994` `tax_year_filing_snapshots` |
-| `POST` | `/api/v1/tax-years/{year}/filing-snapshots` | Archiviert den aktuellen Paketstand oder bestaetigt eine konkrete Revision als tatsaechlich eingereicht | kann Daten oder Artefakte schreiben | `app.py:9998` `capture_tax_filing_snapshot` |
-| `GET` | `/api/v1/tax-years/{year}/filing-summary` | Tax year filing summary | read-only | `app.py:5539` `tax_year_filing_summary` |
-| `GET` | `/api/v1/tax-years/{year}/filing-summary.html` | Tax year filing summary html | read-only | `app.py:5549` `tax_year_filing_summary_html` |
-| `GET` | `/api/v1/tax-years/{year}/gain-evidence-acquisition-event-deltas` | Tax year gain evidence acquisition event deltas | read-only | `app.py:6887` `tax_year_gain_evidence_acquisition_event_deltas` |
-| `GET` | `/api/v1/tax-years/{year}/gain-evidence-event-deltas` | Tax year gain evidence event deltas | read-only | `app.py:6878` `tax_year_gain_evidence_event_deltas` |
-| `GET` | `/api/v1/tax-years/{year}/gain-evidence-price-deltas` | Tax year gain evidence price deltas | read-only | `app.py:6864` `tax_year_gain_evidence_price_deltas` |
-| `GET` | `/api/v1/tax-years/{year}/gain-evidence-review` | Tax year gain evidence review | read-only | `app.py:6856` `tax_year_gain_evidence_review` |
-| `GET` | `/api/v1/tax-years/{year}/gain-loss-reality-check` | Tax year gain loss reality check | read-only | `app.py:6844` `tax_year_gain_loss_reality_check` |
-| `GET` | `/api/v1/tax-years/{year}/helium-swap-alchemy-audit` | Tax year helium swap alchemy audit | read-only | `app.py:8224` `tax_year_helium_swap_alchemy_audit` |
-| `GET` | `/api/v1/tax-years/{year}/helium-swap-context` | Tax year helium swap context | read-only | `app.py:6782` `tax_year_helium_swap_context` |
-| `GET` | `/api/v1/tax-years/{year}/helium-swap-evidence-review` | Tax year helium swap evidence review | read-only | `app.py:6790` `tax_year_helium_swap_evidence_review` |
-| `GET` | `/api/v1/tax-years/{year}/income-guide` | Tax year income guide | read-only | `app.py:6764` `tax_year_income_guide` |
-| `GET` | `/api/v1/tax-years/{year}/methodology` | Tax year methodology | read-only | `app.py:6047` `tax_year_methodology` |
-| `POST` | `/api/v1/tax-years/{year}/private-disposal-threshold-assessment` | Private disposal threshold assessment | kann Daten oder Artefakte schreiben | `app.py:5495` `private_disposal_threshold_assessment` |
-| `GET` | `/api/v1/tax-years/{year}/reports/pdf` | List tax year pdf reports | read-only | `app.py:5569` `list_tax_year_pdf_reports` |
-| `POST` | `/api/v1/tax-years/{year}/reports/pdf` | Create tax year pdf report | kann Daten oder Artefakte schreiben | `app.py:5561` `create_tax_year_pdf_report` |
-| `GET` | `/api/v1/tax-years/{year}/reports/pdf/{artifact_id}/files/{file_index}` | Download tax year pdf file | read-only | `app.py:5592` `download_tax_year_pdf_file` |
-| `GET` | `/api/v1/tax-years/{year}/reports/pdf/{artifact_id}/manifest.json` | Download tax year pdf manifest | read-only | `app.py:5577` `download_tax_year_pdf_manifest` |
-| `GET` | `/api/v1/tax-years/{year}/solana-program-income-review` | Tax year solana program income review | read-only | `app.py:6774` `tax_year_solana_program_income_review` |
-| `GET` | `/api/v1/tax-years/{year}/solana-stablecoin-fx-review` | Tax year solana stablecoin fx review | read-only | `app.py:6824` `tax_year_solana_stablecoin_fx_review` |
-| `GET` | `/api/v1/tax-years/{year}/solana-stablecoin-swap-context` | Tax year solana stablecoin swap context | read-only | `app.py:6814` `tax_year_solana_stablecoin_swap_context` |
-| `GET` | `/api/v1/tax-years/{year}/stablecoin-fifo-review` | Tax year stablecoin fifo review | read-only | `app.py:6798` `tax_year_stablecoin_fifo_review` |
-| `GET` | `/api/v1/tax-years/{year}/stablecoin-quote-leg-review` | Tax year stablecoin quote leg review | read-only | `app.py:6806` `tax_year_stablecoin_quote_leg_review` |
-| `GET` | `/api/v1/tax-years/{year}/turnover-audit` | Tax year turnover audit | read-only | `app.py:6936` `tax_year_turnover_audit` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-delta` | Tax year wallet fifo delta | read-only | `app.py:6061` `tax_year_wallet_fifo_delta` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-exchange-evidence-gaps` | Tax year wallet fifo exchange evidence gaps | read-only | `app.py:6547` `tax_year_wallet_fifo_exchange_evidence_gaps` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-gaps` | Tax year wallet fifo gaps | read-only | `app.py:6071` `tax_year_wallet_fifo_gaps` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-opening-balance-evidence` | Tax year wallet fifo opening balance evidence | read-only | `app.py:6531` `tax_year_wallet_fifo_opening_balance_evidence` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-origin-trace` | Tax year wallet fifo origin trace | read-only | `app.py:6079` `tax_year_wallet_fifo_origin_trace` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-provenance-closure` | Tax year wallet fifo provenance closure | read-only | `app.py:6482` `tax_year_wallet_fifo_provenance_closure` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-provenance-events` | Tax year wallet fifo provenance events | read-only | `app.py:6497` `tax_year_wallet_fifo_provenance_events` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-provenance-priorities` | Tax year wallet fifo provenance priorities | read-only | `app.py:6471` `tax_year_wallet_fifo_provenance_priorities` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-raw-provenance-breakdown` | Tax year wallet fifo raw provenance breakdown | read-only | `app.py:6515` `tax_year_wallet_fifo_raw_provenance_breakdown` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-origin` | Tax year wallet fifo solana origin | read-only | `app.py:6714` `tax_year_wallet_fifo_solana_origin` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-program-settlement-evidence` | Tax year wallet fifo solana program settlement evidence | read-only | `app.py:6596` `tax_year_wallet_fifo_solana_program_settlement_evidence` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-provenance-batch-latest` | Tax year wallet fifo solana provenance batch latest | read-only | `app.py:6585` `tax_year_wallet_fifo_solana_provenance_batch_latest` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-provenance-classification` | Tax year wallet fifo solana provenance classification | read-only | `app.py:6563` `tax_year_wallet_fifo_solana_provenance_classification` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-bmf-evidence-drilldown` | Tax year wallet fifo solana raw bmf evidence drilldown | read-only | `app.py:6662` `tax_year_wallet_fifo_solana_raw_bmf_evidence_drilldown` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-bmf-evidence-summary` | Tax year wallet fifo solana raw bmf evidence summary | read-only | `app.py:6646` `tax_year_wallet_fifo_solana_raw_bmf_evidence_summary` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-provenance-priorities` | Tax year wallet fifo solana raw provenance priorities | read-only | `app.py:6614` `tax_year_wallet_fifo_solana_raw_provenance_priorities` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-provenance-senders` | Tax year wallet fifo solana raw provenance senders | read-only | `app.py:6630` `tax_year_wallet_fifo_solana_raw_provenance_senders` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-sender-cluster-outflows` | Tax year wallet fifo solana sender cluster outflows | read-only | `app.py:6694` `tax_year_wallet_fifo_solana_sender_cluster_outflows` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-sender-clusters` | Tax year wallet fifo solana sender clusters | read-only | `app.py:6682` `tax_year_wallet_fifo_solana_sender_clusters` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-service-swap-evidence` | Tax year wallet fifo solana service swap evidence | read-only | `app.py:6606` `tax_year_wallet_fifo_solana_service_swap_evidence` |
-| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-withdrawal-gaps` | Tax year wallet fifo withdrawal gaps | read-only | `app.py:6730` `tax_year_wallet_fifo_withdrawal_gaps` |
-| `GET` | `/api/v1/tax/bmf-combined-fifo-staging/latest` | Tax bmf combined fifo staging latest | read-only | `app.py:4960` `tax_bmf_combined_fifo_staging_latest` |
-| `POST` | `/api/v1/tax/bmf-combined-fifo-staging/run` | Tax bmf combined fifo staging run | kann Daten oder Artefakte schreiben | `app.py:4972` `tax_bmf_combined_fifo_staging_run` |
-| `GET` | `/api/v1/tax/bmf-event-price-remediation/latest` | Tax bmf event price remediation latest | read-only | `app.py:5040` `tax_bmf_event_price_remediation_latest` |
-| `POST` | `/api/v1/tax/bmf-event-price-remediation/run` | Tax bmf event price remediation run | kann Daten oder Artefakte schreiben | `app.py:5052` `tax_bmf_event_price_remediation_run` |
-| `GET` | `/api/v1/tax/bmf-fifo-event-evidence/events.jsonl.gz` | Tax bmf fifo event evidence events artifact | read-only | `app.py:4992` `tax_bmf_fifo_event_evidence_events_artifact` |
-| `GET` | `/api/v1/tax/bmf-fifo-event-evidence/latest` | Tax bmf fifo event evidence latest | read-only | `app.py:4982` `tax_bmf_fifo_event_evidence_latest` |
-| `POST` | `/api/v1/tax/bmf-fifo-event-evidence/run` | Tax bmf fifo event evidence run | kann Daten oder Artefakte schreiben | `app.py:5030` `tax_bmf_fifo_event_evidence_run` |
-| `GET` | `/api/v1/tax/cross-cex-transfer-evidence` | Tax cross cex transfer evidence | read-only | `app.py:4334` `tax_cross_cex_transfer_evidence` |
-| `GET` | `/api/v1/tax/crypto-swap-fifo-parallel-preview/latest` | Tax crypto swap fifo parallel preview latest | read-only | `app.py:4938` `tax_crypto_swap_fifo_parallel_preview_latest` |
-| `POST` | `/api/v1/tax/crypto-swap-fifo-parallel-preview/run` | Tax crypto swap fifo parallel preview run | kann Daten oder Artefakte schreiben | `app.py:4950` `tax_crypto_swap_fifo_parallel_preview_run` |
-| `GET` | `/api/v1/tax/crypto-swap-valuation-review` | Tax crypto swap valuation review | read-only | `app.py:4922` `tax_crypto_swap_valuation_review` |
-| `GET` | `/api/v1/tax/fairspot-staking-reconciliation` | Tax fairspot staking reconciliation | read-only | `app.py:4340` `tax_fairspot_staking_reconciliation` |
-| `POST` | `/api/v1/tax/fifo/rebuild` | Rebuild fifo tax | kann Daten oder Artefakte schreiben | `app.py:4274` `rebuild_fifo_tax` |
-| `GET` | `/api/v1/tax/holding-periods` | Tax holding periods | read-only | `app.py:4290` `tax_holding_periods` |
-| `GET` | `/api/v1/tax/legacy-helium-overview` | Tax legacy helium overview | read-only | `app.py:4842` `tax_legacy_helium_overview` |
-| `GET` | `/api/v1/tax/lines` | List tax lines | read-only | `app.py:4278` `list_tax_lines` |
-| `GET` | `/api/v1/tax/loss-realization-planner` | Tax loss realization planner | read-only | `app.py:4304` `tax_loss_realization_planner` |
-| `GET` | `/api/v1/tax/lots` | List tax lots | read-only | `app.py:4282` `list_tax_lots` |
-| `GET` | `/api/v1/tax/moonpay-receipts` | Tax moonpay receipts | read-only | `app.py:4346` `tax_moonpay_receipts` |
-| `POST` | `/api/v1/tax/moonpay-receipts` | Tax moonpay receipt upsert | kann Daten oder Artefakte schreiben | `app.py:4393` `tax_moonpay_receipt_upsert` |
-| `GET` | `/api/v1/tax/moonpay-receipts/trade-history.csv` | Tax moonpay trade history document | read-only | `app.py:4352` `tax_moonpay_trade_history_document` |
-| `GET` | `/api/v1/tax/moonpay-receipts/{tx_id}/document` | Tax moonpay receipt document | read-only | `app.py:4372` `tax_moonpay_receipt_document` |
-| `GET` | `/api/v1/tax/passive-staking/{event_id}` | Preview private passive staking | read-only | `app.py:6741` `preview_private_passive_staking` |
-| `POST` | `/api/v1/tax/passive-staking/{event_id}` | Record private passive staking | kann Daten oder Artefakte schreiben | `app.py:6748` `record_private_passive_staking` |
-| `GET` | `/api/v1/tax/pionex-hnt-reconciliation` | Tax pionex hnt reconciliation | read-only | `app.py:4330` `tax_pionex_hnt_reconciliation` |
-| `GET` | `/api/v1/tax/service-swap-mappings` | Tax service swap mappings | read-only | `app.py:4326` `tax_service_swap_mappings` |
-| `GET` | `/api/v1/tax/solana-staking-position-reconciliation` | Tax solana staking position reconciliation | read-only | `app.py:4404` `tax_solana_staking_position_reconciliation` |
-| `GET` | `/api/v1/tax/summary` | Tax summary | read-only | `app.py:4322` `tax_summary` |
-| `GET` | `/api/v1/tax/unmatched-disposals` | List tax unmatched disposals | read-only | `app.py:4286` `list_tax_unmatched_disposals` |
-| `GET` | `/api/v1/tax/wallet-fifo-internal-transfer-carry` | Tax wallet fifo internal transfer carry | read-only | `app.py:4419` `tax_wallet_fifo_internal_transfer_carry` |
-| `GET` | `/api/v1/tax/wallet-fifo-migrations/applies/latest` | Tax wallet fifo migration apply latest | read-only | `app.py:4798` `tax_wallet_fifo_migration_apply_latest` |
-| `POST` | `/api/v1/tax/wallet-fifo-migrations/apply` | Tax wallet fifo migration apply | kann Daten oder Artefakte schreiben | `app.py:4782` `tax_wallet_fifo_migration_apply` |
-| `GET` | `/api/v1/tax/wallet-fifo-migrations/apply-readiness` | Tax wallet fifo migration apply readiness | read-only | `app.py:4770` `tax_wallet_fifo_migration_apply_readiness` |
-| `POST` | `/api/v1/tax/wallet-fifo-migrations/rehearsals` | Tax wallet fifo migration rehearsal | kann Daten oder Artefakte schreiben | `app.py:4741` `tax_wallet_fifo_migration_rehearsal` |
-| `GET` | `/api/v1/tax/wallet-fifo-migrations/rehearsals/latest` | Tax wallet fifo migration rehearsal latest | read-only | `app.py:4752` `tax_wallet_fifo_migration_rehearsal_latest` |
-| `GET` | `/api/v1/tax/wallet-fifo-migrations/rehearsals/{rehearsal_id}` | Tax wallet fifo migration rehearsal by id | read-only | `app.py:4758` `tax_wallet_fifo_migration_rehearsal_by_id` |
-| `GET` | `/api/v1/tax/wallet-fifo-preview` | Tax wallet fifo preview | read-only | `app.py:4410` `tax_wallet_fifo_preview` |
-| `POST` | `/api/v1/tax/wallet-fifo-runs` | Tax wallet fifo parallel run | kann Daten oder Artefakte schreiben | `app.py:4431` `tax_wallet_fifo_parallel_run` |
-| `GET` | `/api/v1/tax/wallet-fifo-runs/latest` | Tax wallet fifo parallel run latest | read-only | `app.py:4442` `tax_wallet_fifo_parallel_run_latest` |
-| `GET` | `/api/v1/tax/wallet-fifo-runs/latest/method-acceptance` | Tax wallet fifo latest method acceptance | read-only | `app.py:4678` `tax_wallet_fifo_latest_method_acceptance` |
-| `GET` | `/api/v1/tax/wallet-fifo-runs/latest/method-delta-explanation` | Tax wallet fifo latest method delta explanation | read-only | `app.py:4690` `tax_wallet_fifo_latest_method_delta_explanation` |
-| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}` | Tax wallet fifo parallel run by id | read-only | `app.py:4706` `tax_wallet_fifo_parallel_run_by_id` |
-| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}/evidence/{filename}` | Tax wallet fifo parallel run evidence | read-only | `app.py:4827` `tax_wallet_fifo_parallel_run_evidence` |
-| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}/method-acceptance` | Tax wallet fifo method acceptance | read-only | `app.py:4717` `tax_wallet_fifo_method_acceptance` |
-| `POST` | `/api/v1/tax/wallet-fifo-runs/{run_id}/method-acceptance` | Tax wallet fifo method acceptance create | kann Daten oder Artefakte schreiben | `app.py:4729` `tax_wallet_fifo_method_acceptance_create` |
-| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}/method-delta-explanation` | Tax wallet fifo method delta explanation | read-only | `app.py:4804` `tax_wallet_fifo_method_delta_explanation` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-basis-decision` | Tax wallet fifo bitget strategy basis decision | read-only | `app.py:4496` `tax_wallet_fifo_bitget_strategy_basis_decision` |
-| `POST` | `/api/v1/tax/wallet-fifo/bitget-strategy-basis-decision/{run_id}` | Tax wallet fifo bitget strategy basis decision create | kann Daten oder Artefakte schreiben | `app.py:4510` `tax_wallet_fifo_bitget_strategy_basis_decision_create` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-gaps` | Tax wallet fifo bitget strategy gaps | read-only | `app.py:4448` `tax_wallet_fifo_bitget_strategy_gaps` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-gaps.csv` | Tax wallet fifo bitget strategy gaps csv | read-only | `app.py:4460` `tax_wallet_fifo_bitget_strategy_gaps_csv` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction` | Tax wallet fifo bitget strategy reconstruction | read-only | `app.py:4481` `tax_wallet_fifo_bitget_strategy_reconstruction` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction.csv` | Tax wallet fifo bitget strategy reconstruction csv | read-only | `app.py:4525` `tax_wallet_fifo_bitget_strategy_reconstruction_csv` |
-| `POST` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction/reference-price-backfill` | Tax wallet fifo bitget strategy reference price backfill | kann Daten oder Artefakte schreiben | `app.py:4563` `tax_wallet_fifo_bitget_strategy_reference_price_backfill` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction/reference-price-backfill/latest` | Tax wallet fifo bitget strategy reference price backfill latest | read-only | `app.py:4552` `tax_wallet_fifo_bitget_strategy_reference_price_backfill_latest` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-review-package.zip` | Tax wallet fifo bitget strategy review package | read-only | `app.py:4635` `tax_wallet_fifo_bitget_strategy_review_package` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-review.html` | Tax wallet fifo bitget strategy review html | read-only | `app.py:4605` `tax_wallet_fifo_bitget_strategy_review_html` |
-| `GET` | `/api/v1/tax/wallet-fifo/bitget-support-package.zip` | Tax wallet fifo bitget support package | read-only | `app.py:4577` `tax_wallet_fifo_bitget_support_package` |
+| `GET` | `/api/v1/tax-filing-snapshots` | Liefert das append-only Register hashgebundener Abgabe- und Referenzpakete | read-only | `app.py:9992` `tax_filing_snapshots` |
+| `GET` | `/api/v1/tax-filing-snapshots/{snapshot_id}/package.zip` | Liefert ein erneut SHA-256-geprueftes unveraenderliches Abgabepaket | read-only | `app.py:10317` `download_tax_filing_snapshot_package` |
+| `POST` | `/api/v1/tax-filing-snapshots/{snapshot_id}/usage-confirmation` | Confirm tax filing snapshot usage | kann Daten oder Artefakte schreiben | `app.py:10040` `confirm_tax_filing_snapshot_usage` |
+| `GET` | `/api/v1/tax-methodology/bmf-action-plan` | Tax methodology bmf action plan | read-only | `app.py:5174` `tax_methodology_bmf_action_plan` |
+| `GET` | `/api/v1/tax-methodology/bmf-amendment-worklist` | Tax methodology bmf amendment worklist | read-only | `app.py:5375` `tax_methodology_bmf_amendment_worklist` |
+| `GET` | `/api/v1/tax-methodology/bmf-closure-backlog` | Tax methodology bmf closure backlog | read-only | `app.py:5191` `tax_methodology_bmf_closure_backlog` |
+| `GET` | `/api/v1/tax-methodology/bmf-closure-backlog-snapshot` | Tax methodology bmf closure backlog snapshot | read-only | `app.py:5199` `tax_methodology_bmf_closure_backlog_snapshot` |
+| `GET` | `/api/v1/tax-methodology/bmf-compliance-matrix` | Tax methodology bmf compliance matrix | read-only | `app.py:5157` `tax_methodology_bmf_compliance_matrix` |
+| `GET` | `/api/v1/tax-methodology/bmf-filing-readiness` | Tax methodology bmf filing readiness | read-only | `app.py:5207` `tax_methodology_bmf_filing_readiness` |
+| `GET` | `/api/v1/tax-methodology/bmf-filing-readiness-snapshot` | Tax methodology bmf filing readiness snapshot | read-only | `app.py:5222` `tax_methodology_bmf_filing_readiness_snapshot` |
+| `POST` | `/api/v1/tax-methodology/bmf-filing-readiness-snapshot` | Erzeugt ausdruecklich den gebundenen BMF-Methoden-Pruefstand fuer den Umfang 2021-2025 ohne Steuerdatenkorrektur oder finale Freigabe | kann Daten oder Artefakte schreiben | `app.py:5234` `tax_methodology_bmf_filing_readiness_snapshot_refresh` |
+| `GET` | `/api/v1/tax-methodology/bmf-finalization-matrix` | Tax methodology bmf finalization matrix | read-only | `app.py:5339` `tax_methodology_bmf_finalization_matrix` |
+| `GET` | `/api/v1/tax-methodology/bmf-prior-filing-comparison` | Tax methodology bmf prior filing comparison | read-only | `app.py:5363` `tax_methodology_bmf_prior_filing_comparison` |
+| `GET` | `/api/v1/tax-methodology/bmf-prior-filing-declared-amounts` | Tax methodology bmf prior filing declared amounts | read-only | `app.py:5467` `tax_methodology_bmf_prior_filing_declared_amounts` |
+| `PUT` | `/api/v1/tax-methodology/bmf-prior-filing-declared-amounts` | Tax methodology write bmf prior filing declared amounts | schreibt | `app.py:5475` `tax_methodology_write_bmf_prior_filing_declared_amounts` |
+| `GET` | `/api/v1/tax-methodology/bmf-submission-guide` | Tax methodology bmf submission guide | read-only | `app.py:5353` `tax_methodology_bmf_submission_guide` |
+| `GET` | `/api/v1/tax-methodology/legal-research/freshness` | Legal research freshness | read-only | `app.py:3715` `legal_research_freshness` |
+| `GET` | `/api/v1/tax-methodology/legal-research/sources` | Legal research sources | read-only | `app.py:3705` `legal_research_sources` |
+| `GET` | `/api/v1/tax-methodology/summary` | Tax methodology summary | read-only | `app.py:5145` `tax_methodology_summary` |
+| `GET` | `/api/v1/tax-methodology/time-precision-audit` | Tax methodology time precision audit | read-only | `app.py:5162` `tax_methodology_time_precision_audit` |
+| `GET` | `/api/v1/tax-years/business-reward-inventory-review` | Tax years business reward inventory review | read-only | `app.py:4914` `tax_years_business_reward_inventory_review` |
+| `GET` | `/api/v1/tax-years/correction-map` | Tax years correction map | read-only | `app.py:5069` `tax_years_correction_map` |
+| `GET` | `/api/v1/tax-years/filing-closure-overview` | Tax years filing closure overview | read-only | `app.py:4890` `tax_years_filing_closure_overview` |
+| `GET` | `/api/v1/tax-years/filing-matrix` | Tax years filing matrix | read-only | `app.py:4880` `tax_years_filing_matrix` |
+| `GET` | `/api/v1/tax-years/helium-swap-alchemy-audit` | Tax years helium swap alchemy audit | read-only | `app.py:8222` `tax_years_helium_swap_alchemy_audit` |
+| `GET` | `/api/v1/tax-years/helium-swap-context` | Tax years helium swap context | read-only | `app.py:5099` `tax_years_helium_swap_context` |
+| `GET` | `/api/v1/tax-years/helium-swap-evidence-review` | Tax years helium swap evidence review | read-only | `app.py:5107` `tax_years_helium_swap_evidence_review` |
+| `GET` | `/api/v1/tax-years/payment-overview` | Tax years payment overview | read-only | `app.py:4870` `tax_years_payment_overview` |
+| `GET` | `/api/v1/tax-years/reward-bmf-recheck` | Tax years reward bmf recheck | read-only | `app.py:5485` `tax_years_reward_bmf_recheck` |
+| `GET` | `/api/v1/tax-years/reward-trading-separation` | Tax years reward trading separation | read-only | `app.py:4902` `tax_years_reward_trading_separation` |
+| `GET` | `/api/v1/tax-years/solana-program-income-review` | Tax years solana program income review | read-only | `app.py:5091` `tax_years_solana_program_income_review` |
+| `GET` | `/api/v1/tax-years/solana-stablecoin-fx-review` | Tax years solana stablecoin fx review | read-only | `app.py:5137` `tax_years_solana_stablecoin_fx_review` |
+| `GET` | `/api/v1/tax-years/solana-stablecoin-swap-context` | Tax years solana stablecoin swap context | read-only | `app.py:5129` `tax_years_solana_stablecoin_swap_context` |
+| `GET` | `/api/v1/tax-years/stablecoin-fifo-review` | Tax years stablecoin fifo review | read-only | `app.py:5115` `tax_years_stablecoin_fifo_review` |
+| `GET` | `/api/v1/tax-years/stablecoin-quote-leg-review` | Tax years stablecoin quote leg review | read-only | `app.py:5121` `tax_years_stablecoin_quote_leg_review` |
+| `GET` | `/api/v1/tax-years/summary` | Tax years summary | read-only | `app.py:4860` `tax_years_summary` |
+| `GET` | `/api/v1/tax-years/turnover-audit-summary` | Tax years turnover audit summary | read-only | `app.py:5079` `tax_years_turnover_audit_summary` |
+| `GET` | `/api/v1/tax-years/{year}` | Tax year detail | read-only | `app.py:5489` `tax_year_detail` |
+| `GET` | `/api/v1/tax-years/{year}/asset-fifo-correction-review` | Tax year asset fifo correction review | read-only | `app.py:6926` `tax_year_asset_fifo_correction_review` |
+| `GET` | `/api/v1/tax-years/{year}/asset-fifo-drilldown` | Tax year asset fifo drilldown | read-only | `app.py:6902` `tax_year_asset_fifo_drilldown` |
+| `GET` | `/api/v1/tax-years/{year}/asset-fifo-plausibility` | Tax year asset fifo plausibility | read-only | `app.py:6912` `tax_year_asset_fifo_plausibility` |
+| `GET` | `/api/v1/tax-years/{year}/bmf-closure-appendix` | Tax year bmf closure appendix | read-only | `app.py:6984` `tax_year_bmf_closure_appendix` |
+| `GET` | `/api/v1/tax-years/{year}/cex-deposit-transfer-evidence` | Tax year cex deposit transfer evidence | read-only | `app.py:6099` `tax_year_cex_deposit_transfer_evidence` |
+| `GET` | `/api/v1/tax-years/{year}/cex-exchange-outflow-anchor-feasibility` | Tax year cex exchange outflow anchor feasibility | read-only | `app.py:6297` `tax_year_cex_exchange_outflow_anchor_feasibility` |
+| `POST` | `/api/v1/tax-years/{year}/cex-exchange-outflow-decisions` | Add tax year cex exchange outflow decision | kann Daten oder Artefakte schreiben | `app.py:6317` `add_tax_year_cex_exchange_outflow_decision` |
+| `GET` | `/api/v1/tax-years/{year}/cex-exchange-outflow-evidence` | Tax year cex exchange outflow evidence | read-only | `app.py:6277` `tax_year_cex_exchange_outflow_evidence` |
+| `POST` | `/api/v1/tax-years/{year}/cex-sender-ownership-decisions` | Add tax year cex sender ownership decision | kann Daten oder Artefakte schreiben | `app.py:6131` `add_tax_year_cex_sender_ownership_decision` |
+| `GET` | `/api/v1/tax-years/{year}/cex-sender-ownership-latest` | Tax year cex sender ownership latest | read-only | `app.py:6115` `tax_year_cex_sender_ownership_latest` |
+| `GET` | `/api/v1/tax-years/{year}/compliance-status` | Tax year compliance status | read-only | `app.py:6061` `tax_year_compliance_status` |
+| `GET` | `/api/v1/tax-years/{year}/correction-map` | Tax year correction map | read-only | `app.py:5712` `tax_year_correction_map` |
+| `GET` | `/api/v1/tax-years/{year}/declaration-guide` | Tax year declaration guide | read-only | `app.py:5509` `tax_year_declaration_guide` |
+| `GET` | `/api/v1/tax-years/{year}/declaration-guide.html` | Tax year declaration guide html | read-only | `app.py:5531` `tax_year_declaration_guide_html` |
+| `GET` | `/api/v1/tax-years/{year}/drivers` | Tax year drivers | read-only | `app.py:6836` `tax_year_drivers` |
+| `GET` | `/api/v1/tax-years/{year}/evidence` | Tax year evidence | read-only | `app.py:6952` `tax_year_evidence` |
+| `GET` | `/api/v1/tax-years/{year}/evidence.html` | Tax year evidence html | read-only | `app.py:6972` `tax_year_evidence_html` |
+| `GET` | `/api/v1/tax-years/{year}/external-inflows` | Tax year external inflows | read-only | `app.py:6990` `tax_year_external_inflows` |
+| `GET` | `/api/v1/tax-years/{year}/filing-audit-report` | Erzeugt bzw. liefert den read-only Einzelpositions-, Ursachen- und Summenabgleich | read-only | `app.py:10063` `tax_filing_audit_report` |
+| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.json` | Liefert das unveraenderliche JSON-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:10077` `tax_filing_audit_report_json` |
+| `GET` | `/api/v1/tax-years/{year}/filing-audit-report.md` | Liefert das unveraenderliche Markdown-Auditartefakt; expected_report_id bindet den angezeigten aktuellen Stand, bei Aenderung 409 | read-only | `app.py:10109` `tax_filing_audit_report_markdown` |
+| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison` | Vergleicht den eingereichten bzw. archivierten Stand je Einkunftsart mit der aktuellen Berechnung | read-only | `app.py:10057` `tax_filing_snapshot_comparison` |
+| `GET` | `/api/v1/tax-years/{year}/filing-snapshot-comparison.html` | Liefert die druckbare Korrekturpruefungsakte statt einer rohen JSON-Ansicht | read-only | `app.py:10249` `tax_filing_snapshot_comparison_html` |
+| `GET` | `/api/v1/tax-years/{year}/filing-snapshots` | Liefert das hashgebundene Snapshot-Register fuer ein konkretes Steuerjahr | read-only | `app.py:9998` `tax_year_filing_snapshots` |
+| `POST` | `/api/v1/tax-years/{year}/filing-snapshots` | Archiviert den aktuellen Paketstand oder bestaetigt eine konkrete Revision als tatsaechlich eingereicht | kann Daten oder Artefakte schreiben | `app.py:10002` `capture_tax_filing_snapshot` |
+| `GET` | `/api/v1/tax-years/{year}/filing-summary` | Tax year filing summary | read-only | `app.py:5543` `tax_year_filing_summary` |
+| `GET` | `/api/v1/tax-years/{year}/filing-summary.html` | Tax year filing summary html | read-only | `app.py:5553` `tax_year_filing_summary_html` |
+| `GET` | `/api/v1/tax-years/{year}/gain-evidence-acquisition-event-deltas` | Tax year gain evidence acquisition event deltas | read-only | `app.py:6891` `tax_year_gain_evidence_acquisition_event_deltas` |
+| `GET` | `/api/v1/tax-years/{year}/gain-evidence-event-deltas` | Tax year gain evidence event deltas | read-only | `app.py:6882` `tax_year_gain_evidence_event_deltas` |
+| `GET` | `/api/v1/tax-years/{year}/gain-evidence-price-deltas` | Tax year gain evidence price deltas | read-only | `app.py:6868` `tax_year_gain_evidence_price_deltas` |
+| `GET` | `/api/v1/tax-years/{year}/gain-evidence-review` | Tax year gain evidence review | read-only | `app.py:6860` `tax_year_gain_evidence_review` |
+| `GET` | `/api/v1/tax-years/{year}/gain-loss-reality-check` | Tax year gain loss reality check | read-only | `app.py:6848` `tax_year_gain_loss_reality_check` |
+| `GET` | `/api/v1/tax-years/{year}/helium-swap-alchemy-audit` | Tax year helium swap alchemy audit | read-only | `app.py:8228` `tax_year_helium_swap_alchemy_audit` |
+| `GET` | `/api/v1/tax-years/{year}/helium-swap-context` | Tax year helium swap context | read-only | `app.py:6786` `tax_year_helium_swap_context` |
+| `GET` | `/api/v1/tax-years/{year}/helium-swap-evidence-review` | Tax year helium swap evidence review | read-only | `app.py:6794` `tax_year_helium_swap_evidence_review` |
+| `GET` | `/api/v1/tax-years/{year}/income-guide` | Tax year income guide | read-only | `app.py:6768` `tax_year_income_guide` |
+| `GET` | `/api/v1/tax-years/{year}/methodology` | Tax year methodology | read-only | `app.py:6051` `tax_year_methodology` |
+| `POST` | `/api/v1/tax-years/{year}/private-disposal-threshold-assessment` | Private disposal threshold assessment | kann Daten oder Artefakte schreiben | `app.py:5499` `private_disposal_threshold_assessment` |
+| `GET` | `/api/v1/tax-years/{year}/reports/pdf` | List tax year pdf reports | read-only | `app.py:5573` `list_tax_year_pdf_reports` |
+| `POST` | `/api/v1/tax-years/{year}/reports/pdf` | Create tax year pdf report | kann Daten oder Artefakte schreiben | `app.py:5565` `create_tax_year_pdf_report` |
+| `GET` | `/api/v1/tax-years/{year}/reports/pdf/{artifact_id}/files/{file_index}` | Download tax year pdf file | read-only | `app.py:5596` `download_tax_year_pdf_file` |
+| `GET` | `/api/v1/tax-years/{year}/reports/pdf/{artifact_id}/manifest.json` | Download tax year pdf manifest | read-only | `app.py:5581` `download_tax_year_pdf_manifest` |
+| `GET` | `/api/v1/tax-years/{year}/solana-program-income-review` | Tax year solana program income review | read-only | `app.py:6778` `tax_year_solana_program_income_review` |
+| `GET` | `/api/v1/tax-years/{year}/solana-stablecoin-fx-review` | Tax year solana stablecoin fx review | read-only | `app.py:6828` `tax_year_solana_stablecoin_fx_review` |
+| `GET` | `/api/v1/tax-years/{year}/solana-stablecoin-swap-context` | Tax year solana stablecoin swap context | read-only | `app.py:6818` `tax_year_solana_stablecoin_swap_context` |
+| `GET` | `/api/v1/tax-years/{year}/stablecoin-fifo-review` | Tax year stablecoin fifo review | read-only | `app.py:6802` `tax_year_stablecoin_fifo_review` |
+| `GET` | `/api/v1/tax-years/{year}/stablecoin-quote-leg-review` | Tax year stablecoin quote leg review | read-only | `app.py:6810` `tax_year_stablecoin_quote_leg_review` |
+| `GET` | `/api/v1/tax-years/{year}/turnover-audit` | Tax year turnover audit | read-only | `app.py:6940` `tax_year_turnover_audit` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-delta` | Tax year wallet fifo delta | read-only | `app.py:6065` `tax_year_wallet_fifo_delta` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-exchange-evidence-gaps` | Tax year wallet fifo exchange evidence gaps | read-only | `app.py:6551` `tax_year_wallet_fifo_exchange_evidence_gaps` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-gaps` | Tax year wallet fifo gaps | read-only | `app.py:6075` `tax_year_wallet_fifo_gaps` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-opening-balance-evidence` | Tax year wallet fifo opening balance evidence | read-only | `app.py:6535` `tax_year_wallet_fifo_opening_balance_evidence` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-origin-trace` | Tax year wallet fifo origin trace | read-only | `app.py:6083` `tax_year_wallet_fifo_origin_trace` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-provenance-closure` | Tax year wallet fifo provenance closure | read-only | `app.py:6486` `tax_year_wallet_fifo_provenance_closure` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-provenance-events` | Tax year wallet fifo provenance events | read-only | `app.py:6501` `tax_year_wallet_fifo_provenance_events` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-provenance-priorities` | Tax year wallet fifo provenance priorities | read-only | `app.py:6475` `tax_year_wallet_fifo_provenance_priorities` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-raw-provenance-breakdown` | Tax year wallet fifo raw provenance breakdown | read-only | `app.py:6519` `tax_year_wallet_fifo_raw_provenance_breakdown` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-origin` | Tax year wallet fifo solana origin | read-only | `app.py:6718` `tax_year_wallet_fifo_solana_origin` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-program-settlement-evidence` | Tax year wallet fifo solana program settlement evidence | read-only | `app.py:6600` `tax_year_wallet_fifo_solana_program_settlement_evidence` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-provenance-batch-latest` | Tax year wallet fifo solana provenance batch latest | read-only | `app.py:6589` `tax_year_wallet_fifo_solana_provenance_batch_latest` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-provenance-classification` | Tax year wallet fifo solana provenance classification | read-only | `app.py:6567` `tax_year_wallet_fifo_solana_provenance_classification` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-bmf-evidence-drilldown` | Tax year wallet fifo solana raw bmf evidence drilldown | read-only | `app.py:6666` `tax_year_wallet_fifo_solana_raw_bmf_evidence_drilldown` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-bmf-evidence-summary` | Tax year wallet fifo solana raw bmf evidence summary | read-only | `app.py:6650` `tax_year_wallet_fifo_solana_raw_bmf_evidence_summary` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-provenance-priorities` | Tax year wallet fifo solana raw provenance priorities | read-only | `app.py:6618` `tax_year_wallet_fifo_solana_raw_provenance_priorities` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-raw-provenance-senders` | Tax year wallet fifo solana raw provenance senders | read-only | `app.py:6634` `tax_year_wallet_fifo_solana_raw_provenance_senders` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-sender-cluster-outflows` | Tax year wallet fifo solana sender cluster outflows | read-only | `app.py:6698` `tax_year_wallet_fifo_solana_sender_cluster_outflows` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-sender-clusters` | Tax year wallet fifo solana sender clusters | read-only | `app.py:6686` `tax_year_wallet_fifo_solana_sender_clusters` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-solana-service-swap-evidence` | Tax year wallet fifo solana service swap evidence | read-only | `app.py:6610` `tax_year_wallet_fifo_solana_service_swap_evidence` |
+| `GET` | `/api/v1/tax-years/{year}/wallet-fifo-withdrawal-gaps` | Tax year wallet fifo withdrawal gaps | read-only | `app.py:6734` `tax_year_wallet_fifo_withdrawal_gaps` |
+| `GET` | `/api/v1/tax/bmf-combined-fifo-staging/latest` | Tax bmf combined fifo staging latest | read-only | `app.py:4964` `tax_bmf_combined_fifo_staging_latest` |
+| `POST` | `/api/v1/tax/bmf-combined-fifo-staging/run` | Tax bmf combined fifo staging run | kann Daten oder Artefakte schreiben | `app.py:4976` `tax_bmf_combined_fifo_staging_run` |
+| `GET` | `/api/v1/tax/bmf-event-price-remediation/latest` | Tax bmf event price remediation latest | read-only | `app.py:5044` `tax_bmf_event_price_remediation_latest` |
+| `POST` | `/api/v1/tax/bmf-event-price-remediation/run` | Tax bmf event price remediation run | kann Daten oder Artefakte schreiben | `app.py:5056` `tax_bmf_event_price_remediation_run` |
+| `GET` | `/api/v1/tax/bmf-fifo-event-evidence/events.jsonl.gz` | Tax bmf fifo event evidence events artifact | read-only | `app.py:4996` `tax_bmf_fifo_event_evidence_events_artifact` |
+| `GET` | `/api/v1/tax/bmf-fifo-event-evidence/latest` | Tax bmf fifo event evidence latest | read-only | `app.py:4986` `tax_bmf_fifo_event_evidence_latest` |
+| `POST` | `/api/v1/tax/bmf-fifo-event-evidence/run` | Tax bmf fifo event evidence run | kann Daten oder Artefakte schreiben | `app.py:5034` `tax_bmf_fifo_event_evidence_run` |
+| `GET` | `/api/v1/tax/cross-cex-transfer-evidence` | Tax cross cex transfer evidence | read-only | `app.py:4338` `tax_cross_cex_transfer_evidence` |
+| `GET` | `/api/v1/tax/crypto-swap-fifo-parallel-preview/latest` | Tax crypto swap fifo parallel preview latest | read-only | `app.py:4942` `tax_crypto_swap_fifo_parallel_preview_latest` |
+| `POST` | `/api/v1/tax/crypto-swap-fifo-parallel-preview/run` | Tax crypto swap fifo parallel preview run | kann Daten oder Artefakte schreiben | `app.py:4954` `tax_crypto_swap_fifo_parallel_preview_run` |
+| `GET` | `/api/v1/tax/crypto-swap-valuation-review` | Tax crypto swap valuation review | read-only | `app.py:4926` `tax_crypto_swap_valuation_review` |
+| `GET` | `/api/v1/tax/fairspot-staking-reconciliation` | Tax fairspot staking reconciliation | read-only | `app.py:4344` `tax_fairspot_staking_reconciliation` |
+| `POST` | `/api/v1/tax/fifo/rebuild` | Rebuild fifo tax | kann Daten oder Artefakte schreiben | `app.py:4278` `rebuild_fifo_tax` |
+| `GET` | `/api/v1/tax/holding-periods` | Tax holding periods | read-only | `app.py:4294` `tax_holding_periods` |
+| `GET` | `/api/v1/tax/legacy-helium-overview` | Tax legacy helium overview | read-only | `app.py:4846` `tax_legacy_helium_overview` |
+| `GET` | `/api/v1/tax/lines` | List tax lines | read-only | `app.py:4282` `list_tax_lines` |
+| `GET` | `/api/v1/tax/loss-realization-planner` | Tax loss realization planner | read-only | `app.py:4308` `tax_loss_realization_planner` |
+| `GET` | `/api/v1/tax/lots` | List tax lots | read-only | `app.py:4286` `list_tax_lots` |
+| `GET` | `/api/v1/tax/moonpay-receipts` | Tax moonpay receipts | read-only | `app.py:4350` `tax_moonpay_receipts` |
+| `POST` | `/api/v1/tax/moonpay-receipts` | Tax moonpay receipt upsert | kann Daten oder Artefakte schreiben | `app.py:4397` `tax_moonpay_receipt_upsert` |
+| `GET` | `/api/v1/tax/moonpay-receipts/trade-history.csv` | Tax moonpay trade history document | read-only | `app.py:4356` `tax_moonpay_trade_history_document` |
+| `GET` | `/api/v1/tax/moonpay-receipts/{tx_id}/document` | Tax moonpay receipt document | read-only | `app.py:4376` `tax_moonpay_receipt_document` |
+| `GET` | `/api/v1/tax/passive-staking/{event_id}` | Preview private passive staking | read-only | `app.py:6745` `preview_private_passive_staking` |
+| `POST` | `/api/v1/tax/passive-staking/{event_id}` | Record private passive staking | kann Daten oder Artefakte schreiben | `app.py:6752` `record_private_passive_staking` |
+| `GET` | `/api/v1/tax/pionex-hnt-reconciliation` | Tax pionex hnt reconciliation | read-only | `app.py:4334` `tax_pionex_hnt_reconciliation` |
+| `GET` | `/api/v1/tax/service-swap-mappings` | Tax service swap mappings | read-only | `app.py:4330` `tax_service_swap_mappings` |
+| `GET` | `/api/v1/tax/solana-staking-position-reconciliation` | Tax solana staking position reconciliation | read-only | `app.py:4408` `tax_solana_staking_position_reconciliation` |
+| `GET` | `/api/v1/tax/summary` | Tax summary | read-only | `app.py:4326` `tax_summary` |
+| `GET` | `/api/v1/tax/unmatched-disposals` | List tax unmatched disposals | read-only | `app.py:4290` `list_tax_unmatched_disposals` |
+| `GET` | `/api/v1/tax/wallet-fifo-internal-transfer-carry` | Tax wallet fifo internal transfer carry | read-only | `app.py:4423` `tax_wallet_fifo_internal_transfer_carry` |
+| `GET` | `/api/v1/tax/wallet-fifo-migrations/applies/latest` | Tax wallet fifo migration apply latest | read-only | `app.py:4802` `tax_wallet_fifo_migration_apply_latest` |
+| `POST` | `/api/v1/tax/wallet-fifo-migrations/apply` | Tax wallet fifo migration apply | kann Daten oder Artefakte schreiben | `app.py:4786` `tax_wallet_fifo_migration_apply` |
+| `GET` | `/api/v1/tax/wallet-fifo-migrations/apply-readiness` | Tax wallet fifo migration apply readiness | read-only | `app.py:4774` `tax_wallet_fifo_migration_apply_readiness` |
+| `POST` | `/api/v1/tax/wallet-fifo-migrations/rehearsals` | Tax wallet fifo migration rehearsal | kann Daten oder Artefakte schreiben | `app.py:4745` `tax_wallet_fifo_migration_rehearsal` |
+| `GET` | `/api/v1/tax/wallet-fifo-migrations/rehearsals/latest` | Tax wallet fifo migration rehearsal latest | read-only | `app.py:4756` `tax_wallet_fifo_migration_rehearsal_latest` |
+| `GET` | `/api/v1/tax/wallet-fifo-migrations/rehearsals/{rehearsal_id}` | Tax wallet fifo migration rehearsal by id | read-only | `app.py:4762` `tax_wallet_fifo_migration_rehearsal_by_id` |
+| `GET` | `/api/v1/tax/wallet-fifo-preview` | Tax wallet fifo preview | read-only | `app.py:4414` `tax_wallet_fifo_preview` |
+| `POST` | `/api/v1/tax/wallet-fifo-runs` | Tax wallet fifo parallel run | kann Daten oder Artefakte schreiben | `app.py:4435` `tax_wallet_fifo_parallel_run` |
+| `GET` | `/api/v1/tax/wallet-fifo-runs/latest` | Tax wallet fifo parallel run latest | read-only | `app.py:4446` `tax_wallet_fifo_parallel_run_latest` |
+| `GET` | `/api/v1/tax/wallet-fifo-runs/latest/method-acceptance` | Tax wallet fifo latest method acceptance | read-only | `app.py:4682` `tax_wallet_fifo_latest_method_acceptance` |
+| `GET` | `/api/v1/tax/wallet-fifo-runs/latest/method-delta-explanation` | Tax wallet fifo latest method delta explanation | read-only | `app.py:4694` `tax_wallet_fifo_latest_method_delta_explanation` |
+| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}` | Tax wallet fifo parallel run by id | read-only | `app.py:4710` `tax_wallet_fifo_parallel_run_by_id` |
+| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}/evidence/{filename}` | Tax wallet fifo parallel run evidence | read-only | `app.py:4831` `tax_wallet_fifo_parallel_run_evidence` |
+| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}/method-acceptance` | Tax wallet fifo method acceptance | read-only | `app.py:4721` `tax_wallet_fifo_method_acceptance` |
+| `POST` | `/api/v1/tax/wallet-fifo-runs/{run_id}/method-acceptance` | Tax wallet fifo method acceptance create | kann Daten oder Artefakte schreiben | `app.py:4733` `tax_wallet_fifo_method_acceptance_create` |
+| `GET` | `/api/v1/tax/wallet-fifo-runs/{run_id}/method-delta-explanation` | Tax wallet fifo method delta explanation | read-only | `app.py:4808` `tax_wallet_fifo_method_delta_explanation` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-basis-decision` | Tax wallet fifo bitget strategy basis decision | read-only | `app.py:4500` `tax_wallet_fifo_bitget_strategy_basis_decision` |
+| `POST` | `/api/v1/tax/wallet-fifo/bitget-strategy-basis-decision/{run_id}` | Tax wallet fifo bitget strategy basis decision create | kann Daten oder Artefakte schreiben | `app.py:4514` `tax_wallet_fifo_bitget_strategy_basis_decision_create` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-gaps` | Tax wallet fifo bitget strategy gaps | read-only | `app.py:4452` `tax_wallet_fifo_bitget_strategy_gaps` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-gaps.csv` | Tax wallet fifo bitget strategy gaps csv | read-only | `app.py:4464` `tax_wallet_fifo_bitget_strategy_gaps_csv` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction` | Tax wallet fifo bitget strategy reconstruction | read-only | `app.py:4485` `tax_wallet_fifo_bitget_strategy_reconstruction` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction.csv` | Tax wallet fifo bitget strategy reconstruction csv | read-only | `app.py:4529` `tax_wallet_fifo_bitget_strategy_reconstruction_csv` |
+| `POST` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction/reference-price-backfill` | Tax wallet fifo bitget strategy reference price backfill | kann Daten oder Artefakte schreiben | `app.py:4567` `tax_wallet_fifo_bitget_strategy_reference_price_backfill` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-reconstruction/reference-price-backfill/latest` | Tax wallet fifo bitget strategy reference price backfill latest | read-only | `app.py:4556` `tax_wallet_fifo_bitget_strategy_reference_price_backfill_latest` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-review-package.zip` | Tax wallet fifo bitget strategy review package | read-only | `app.py:4639` `tax_wallet_fifo_bitget_strategy_review_package` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-strategy-review.html` | Tax wallet fifo bitget strategy review html | read-only | `app.py:4609` `tax_wallet_fifo_bitget_strategy_review_html` |
+| `GET` | `/api/v1/tax/wallet-fifo/bitget-support-package.zip` | Tax wallet fifo bitget support package | read-only | `app.py:4581` `tax_wallet_fifo_bitget_support_package` |
 
 ## Reports und Exporte
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/export/all-transaction-decision-candidates.json` | Download all transaction decision candidates json | read-only | `app.py:8157` `download_all_transaction_decision_candidates_json` |
-| `GET` | `/api/v1/export/all-transaction-evidence-closure.json` | Download all transaction evidence closure json | read-only | `app.py:8131` `download_all_transaction_evidence_closure_json` |
-| `GET` | `/api/v1/export/all-transaction-evidence-matrix.json` | Download all transaction evidence matrix json | read-only | `app.py:8119` `download_all_transaction_evidence_matrix_json` |
-| `GET` | `/api/v1/export/all-transaction-open-detail-review.json` | Download all transaction open detail review json | read-only | `app.py:8143` `download_all_transaction_open_detail_review_json` |
-| `POST` | `/api/v1/export/audit` | Export audit | kann Daten oder Artefakte schreiben | `app.py:7145` `export_audit` |
-| `GET` | `/api/v1/export/audit.json` | Download audit json | read-only | `app.py:7153` `download_audit_json` |
-| `GET` | `/api/v1/export/binance-fiat-deposits.csv` | Download binance fiat deposits csv | read-only | `app.py:7550` `download_binance_fiat_deposits_csv` |
-| `GET` | `/api/v1/export/derivative-lines.csv` | Download derivative lines csv | read-only | `app.py:7688` `download_derivative_lines_csv` |
-| `POST` | `/api/v1/export/elster-prep` | Export elster prep | kann Daten oder Artefakte schreiben | `app.py:7149` `export_elster_prep` |
-| `GET` | `/api/v1/export/evidence-manifest.json` | Download evidence manifest | read-only | `app.py:7057` `download_evidence_manifest` |
-| `GET` | `/api/v1/export/evidence-package-index.json` | Download evidence package index | read-only | `app.py:7068` `download_evidence_package_index` |
-| `GET` | `/api/v1/export/evidence-package.zip` | Download evidence package zip | read-only | `app.py:8643` `download_evidence_package_zip` |
-| `GET` | `/api/v1/export/hnt-provenance-events.csv` | Download hnt provenance events csv | read-only | `app.py:7486` `download_hnt_provenance_events_csv` |
-| `GET` | `/api/v1/export/hnt-provenance-timeline.csv` | Download hnt provenance timeline csv | read-only | `app.py:7426` `download_hnt_provenance_timeline_csv` |
-| `GET` | `/api/v1/export/packages` | List export packages | read-only | `app.py:7037` `list_export_packages` |
-| `DELETE` | `/api/v1/export/packages/{package_id}` | Delete export package | loescht | `app.py:7125` `delete_export_package` |
-| `GET` | `/api/v1/export/packages/{package_id}/download.pdf` | Download export package pdf | read-only | `app.py:7081` `download_export_package_pdf` |
-| `GET` | `/api/v1/export/parity-diagnostics.csv` | Download parity diagnostics csv | read-only | `app.py:7378` `download_parity_diagnostics_csv` |
-| `POST` | `/api/v1/export/pdf` | Create pdf export | kann Daten oder Artefakte schreiben | `app.py:7033` `create_pdf_export` |
-| `GET` | `/api/v1/export/price-gaps.csv` | Download price gaps csv | read-only | `app.py:7282` `download_price_gaps_csv` |
-| `GET` | `/api/v1/export/price-requirements.csv` | Download price requirements csv | read-only | `app.py:7332` `download_price_requirements_csv` |
-| `GET` | `/api/v1/export/readiness` | Export readiness | read-only | `app.py:7041` `export_readiness` |
-| `GET` | `/api/v1/export/review-decisions.csv` | Download review decisions csv | read-only | `app.py:7173` `download_review_decisions_csv` |
-| `GET` | `/api/v1/export/solana-failed-tx-tax-impact.json` | Download solana failed tx tax impact json | read-only | `app.py:8107` `download_solana_failed_tx_tax_impact_json` |
-| `GET` | `/api/v1/export/solana-tx-alchemy-audit.json` | Download solana tx alchemy audit json | read-only | `app.py:8095` `download_solana_tx_alchemy_audit_json` |
-| `GET` | `/api/v1/export/tax-external-inflows.csv` | Download tax external inflows csv | read-only | `app.py:7836` `download_tax_external_inflows_csv` |
-| `GET` | `/api/v1/export/tax-helium-swap-alchemy-audit.json` | Download tax helium swap alchemy audit json | read-only | `app.py:8232` `download_tax_helium_swap_alchemy_audit_json` |
-| `GET` | `/api/v1/export/tax-helium-swap-context.csv` | Download tax helium swap context csv | read-only | `app.py:8545` `download_tax_helium_swap_context_csv` |
-| `GET` | `/api/v1/export/tax-helium-swap-evidence-review.csv` | Download tax helium swap evidence review csv | read-only | `app.py:8626` `download_tax_helium_swap_evidence_review_csv` |
-| `GET` | `/api/v1/export/tax-income-guide.csv` | Download tax income guide csv | read-only | `app.py:7754` `download_tax_income_guide_csv` |
-| `GET` | `/api/v1/export/tax-lines.csv` | Download tax lines csv | read-only | `app.py:7645` `download_tax_lines_csv` |
-| `GET` | `/api/v1/export/tax-methodology/bmf-amendment-worklist.csv` | Download bmf amendment worklist csv | read-only | `app.py:5453` `download_bmf_amendment_worklist_csv` |
-| `GET` | `/api/v1/export/tax-payment-overview.json` | Download tax payment overview json | read-only | `app.py:7162` `download_tax_payment_overview_json` |
-| `GET` | `/api/v1/export/tax-solana-stablecoin-swap-evidence.csv` | Download tax solana stablecoin swap evidence csv | read-only | `app.py:8349` `download_tax_solana_stablecoin_swap_evidence_csv` |
-| `GET` | `/api/v1/export/tax-solana-stablecoin-swap-fifo-lines.csv` | Download tax solana stablecoin swap fifo lines csv | read-only | `app.py:8468` `download_tax_solana_stablecoin_swap_fifo_lines_csv` |
-| `GET` | `/api/v1/export/tax-years/correction-map.csv` | Download tax years correction map csv | read-only | `app.py:5977` `download_tax_years_correction_map_csv` |
-| `GET` | `/api/v1/export/tax-years/{year}/correction-map.csv` | Download tax year correction map csv | read-only | `app.py:5987` `download_tax_year_correction_map_csv` |
-| `GET` | `/api/v1/export/tax-years/{year}/evidence-package.zip` | Download tax year evidence package zip | read-only | `app.py:8922` `download_tax_year_evidence_package_zip` |
-| `GET` | `/api/v1/export/tax-years/{year}/filing-checklist.csv` | Download tax year filing checklist csv | read-only | `app.py:6037` `download_tax_year_filing_checklist_csv` |
-| `GET` | `/api/v1/export/tax-years/{year}/filing-snapshot-comparison.csv` | Liefert den Abgabestand-Delta je Einkunftsart als CSV | read-only | `app.py:10258` `tax_filing_snapshot_comparison_csv` |
-| `GET` | `/api/v1/export/token-risk-documentation.csv` | Download token risk documentation csv | read-only | `app.py:7221` `download_token_risk_documentation_csv` |
-| `GET` | `/api/v1/reports/center` | Report center | read-only | `app.py:7049` `report_center` |
+| `GET` | `/api/v1/export/all-transaction-decision-candidates.json` | Download all transaction decision candidates json | read-only | `app.py:8161` `download_all_transaction_decision_candidates_json` |
+| `GET` | `/api/v1/export/all-transaction-evidence-closure.json` | Download all transaction evidence closure json | read-only | `app.py:8135` `download_all_transaction_evidence_closure_json` |
+| `GET` | `/api/v1/export/all-transaction-evidence-matrix.json` | Download all transaction evidence matrix json | read-only | `app.py:8123` `download_all_transaction_evidence_matrix_json` |
+| `GET` | `/api/v1/export/all-transaction-open-detail-review.json` | Download all transaction open detail review json | read-only | `app.py:8147` `download_all_transaction_open_detail_review_json` |
+| `POST` | `/api/v1/export/audit` | Export audit | kann Daten oder Artefakte schreiben | `app.py:7149` `export_audit` |
+| `GET` | `/api/v1/export/audit.json` | Download audit json | read-only | `app.py:7157` `download_audit_json` |
+| `GET` | `/api/v1/export/binance-fiat-deposits.csv` | Download binance fiat deposits csv | read-only | `app.py:7554` `download_binance_fiat_deposits_csv` |
+| `GET` | `/api/v1/export/derivative-lines.csv` | Download derivative lines csv | read-only | `app.py:7692` `download_derivative_lines_csv` |
+| `POST` | `/api/v1/export/elster-prep` | Export elster prep | kann Daten oder Artefakte schreiben | `app.py:7153` `export_elster_prep` |
+| `GET` | `/api/v1/export/evidence-manifest.json` | Download evidence manifest | read-only | `app.py:7061` `download_evidence_manifest` |
+| `GET` | `/api/v1/export/evidence-package-index.json` | Download evidence package index | read-only | `app.py:7072` `download_evidence_package_index` |
+| `GET` | `/api/v1/export/evidence-package.zip` | Download evidence package zip | read-only | `app.py:8647` `download_evidence_package_zip` |
+| `GET` | `/api/v1/export/hnt-provenance-events.csv` | Download hnt provenance events csv | read-only | `app.py:7490` `download_hnt_provenance_events_csv` |
+| `GET` | `/api/v1/export/hnt-provenance-timeline.csv` | Download hnt provenance timeline csv | read-only | `app.py:7430` `download_hnt_provenance_timeline_csv` |
+| `GET` | `/api/v1/export/packages` | List export packages | read-only | `app.py:7041` `list_export_packages` |
+| `DELETE` | `/api/v1/export/packages/{package_id}` | Delete export package | loescht | `app.py:7129` `delete_export_package` |
+| `GET` | `/api/v1/export/packages/{package_id}/download.pdf` | Download export package pdf | read-only | `app.py:7085` `download_export_package_pdf` |
+| `GET` | `/api/v1/export/parity-diagnostics.csv` | Download parity diagnostics csv | read-only | `app.py:7382` `download_parity_diagnostics_csv` |
+| `POST` | `/api/v1/export/pdf` | Create pdf export | kann Daten oder Artefakte schreiben | `app.py:7037` `create_pdf_export` |
+| `GET` | `/api/v1/export/price-gaps.csv` | Download price gaps csv | read-only | `app.py:7286` `download_price_gaps_csv` |
+| `GET` | `/api/v1/export/price-requirements.csv` | Download price requirements csv | read-only | `app.py:7336` `download_price_requirements_csv` |
+| `GET` | `/api/v1/export/readiness` | Export readiness | read-only | `app.py:7045` `export_readiness` |
+| `GET` | `/api/v1/export/review-decisions.csv` | Download review decisions csv | read-only | `app.py:7177` `download_review_decisions_csv` |
+| `GET` | `/api/v1/export/solana-failed-tx-tax-impact.json` | Download solana failed tx tax impact json | read-only | `app.py:8111` `download_solana_failed_tx_tax_impact_json` |
+| `GET` | `/api/v1/export/solana-tx-alchemy-audit.json` | Download solana tx alchemy audit json | read-only | `app.py:8099` `download_solana_tx_alchemy_audit_json` |
+| `GET` | `/api/v1/export/tax-external-inflows.csv` | Download tax external inflows csv | read-only | `app.py:7840` `download_tax_external_inflows_csv` |
+| `GET` | `/api/v1/export/tax-helium-swap-alchemy-audit.json` | Download tax helium swap alchemy audit json | read-only | `app.py:8236` `download_tax_helium_swap_alchemy_audit_json` |
+| `GET` | `/api/v1/export/tax-helium-swap-context.csv` | Download tax helium swap context csv | read-only | `app.py:8549` `download_tax_helium_swap_context_csv` |
+| `GET` | `/api/v1/export/tax-helium-swap-evidence-review.csv` | Download tax helium swap evidence review csv | read-only | `app.py:8630` `download_tax_helium_swap_evidence_review_csv` |
+| `GET` | `/api/v1/export/tax-income-guide.csv` | Download tax income guide csv | read-only | `app.py:7758` `download_tax_income_guide_csv` |
+| `GET` | `/api/v1/export/tax-lines.csv` | Download tax lines csv | read-only | `app.py:7649` `download_tax_lines_csv` |
+| `GET` | `/api/v1/export/tax-methodology/bmf-amendment-worklist.csv` | Download bmf amendment worklist csv | read-only | `app.py:5457` `download_bmf_amendment_worklist_csv` |
+| `GET` | `/api/v1/export/tax-payment-overview.json` | Download tax payment overview json | read-only | `app.py:7166` `download_tax_payment_overview_json` |
+| `GET` | `/api/v1/export/tax-solana-stablecoin-swap-evidence.csv` | Download tax solana stablecoin swap evidence csv | read-only | `app.py:8353` `download_tax_solana_stablecoin_swap_evidence_csv` |
+| `GET` | `/api/v1/export/tax-solana-stablecoin-swap-fifo-lines.csv` | Download tax solana stablecoin swap fifo lines csv | read-only | `app.py:8472` `download_tax_solana_stablecoin_swap_fifo_lines_csv` |
+| `GET` | `/api/v1/export/tax-years/correction-map.csv` | Download tax years correction map csv | read-only | `app.py:5981` `download_tax_years_correction_map_csv` |
+| `GET` | `/api/v1/export/tax-years/{year}/correction-map.csv` | Download tax year correction map csv | read-only | `app.py:5991` `download_tax_year_correction_map_csv` |
+| `GET` | `/api/v1/export/tax-years/{year}/evidence-package.zip` | Download tax year evidence package zip | read-only | `app.py:8926` `download_tax_year_evidence_package_zip` |
+| `GET` | `/api/v1/export/tax-years/{year}/filing-checklist.csv` | Download tax year filing checklist csv | read-only | `app.py:6041` `download_tax_year_filing_checklist_csv` |
+| `GET` | `/api/v1/export/tax-years/{year}/filing-snapshot-comparison.csv` | Liefert den Abgabestand-Delta je Einkunftsart als CSV | read-only | `app.py:10262` `tax_filing_snapshot_comparison_csv` |
+| `GET` | `/api/v1/export/token-risk-documentation.csv` | Download token risk documentation csv | read-only | `app.py:7225` `download_token_risk_documentation_csv` |
+| `GET` | `/api/v1/reports/center` | Report center | read-only | `app.py:7053` `report_center` |
 
 ## Stichtag und Zugewinn
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/divorce/coinbase/connector` | Berechnet Coinbase-Historienabdeckung und Stichtagsbestand | read-only | `app.py:3229` `divorce_coinbase_connector` |
-| `GET` | `/api/v1/divorce/coinbase/connector.csv` | Liefert den Coinbase-Historien- und Stichtagsnachweis als CSV | read-only | `app.py:3239` `divorce_coinbase_connector_csv` |
-| `POST` | `/api/v1/divorce/coinbase/valuation-decisions` | Bindet den serverseitigen Coinbase-Stichtagswert an das Historienmanifest | kann Daten oder Artefakte schreiben | `app.py:3254` `divorce_coinbase_valuation_decision` |
-| `GET` | `/api/v1/divorce/equalization-summary` | Divorce equalization summary | read-only | `app.py:3448` `divorce_equalization_summary` |
-| `GET` | `/api/v1/divorce/equalization-summary/accounts.csv` | Divorce equalization accounts csv | read-only | `app.py:3498` `divorce_equalization_accounts_csv` |
-| `GET` | `/api/v1/divorce/equalization-summary/capital-flows.csv` | Divorce equalization capital flows csv | read-only | `app.py:3554` `divorce_equalization_capital_flows_csv` |
-| `GET` | `/api/v1/divorce/equalization-summary/evidence-package.zip` | Divorce equalization evidence package zip | read-only | `app.py:3582` `divorce_equalization_evidence_package_zip` |
-| `GET` | `/api/v1/divorce/equalization-summary/live-reconciliation.csv` | Divorce equalization live reconciliation csv | read-only | `app.py:3526` `divorce_equalization_live_reconciliation_csv` |
-| `GET` | `/api/v1/divorce/equalization-summary/valuation-tokens.csv` | Divorce equalization valuation tokens csv | read-only | `app.py:3470` `divorce_equalization_valuation_tokens_csv` |
-| `GET` | `/api/v1/divorce/inheritance-credit-candidates` | Liefert datensparsame CAMT-Gutschriften fuer die Erbmittelpruefung | read-only | `app.py:2948` `divorce_inheritance_credit_candidates` |
-| `POST` | `/api/v1/divorce/inheritance-credit-decisions` | Klassifiziert eine konkrete CAMT-Gutschrift hashgebunden als Erbmittel | kann Daten oder Artefakte schreiben | `app.py:2977` `divorce_inheritance_credit_decision` |
-| `GET` | `/api/v1/divorce/inheritance-credits.csv` | Liefert alle freigegebenen Erbmittelzufluesse als Beleg-CSV | read-only | `app.py:2960` `divorce_inheritance_credits_csv` |
-| `POST` | `/api/v1/divorce/inheritance-document-credit-decisions` | Bindet einen dokumentierten Netto-Erbmittelzufluss an Beleg und Betrag | kann Daten oder Artefakte schreiben | `app.py:3017` `divorce_inheritance_document_credit_decision` |
-| `GET` | `/api/v1/divorce/inheritance-documents` | Liefert den datensparsamen Erbnachweis- und Reviewstatus | read-only | `app.py:3107` `divorce_inheritance_documents` |
-| `POST` | `/api/v1/divorce/inheritance-documents` | Speichert einen validierten formalen Erbnachweis als Kandidat | kann Daten oder Artefakte schreiben | `app.py:3126` `divorce_inheritance_document_upload` |
-| `GET` | `/api/v1/divorce/inheritance-documents.csv` | Liefert den Erbnachweis-Hashindex als CSV | read-only | `app.py:3115` `divorce_inheritance_documents_csv` |
-| `POST` | `/api/v1/divorce/inheritance-documents/review-decisions` | Bindet einen gesichteten formalen Erbnachweis an SHA-256 | kann Daten oder Artefakte schreiben | `app.py:3166` `divorce_inheritance_document_review_decision` |
-| `GET` | `/api/v1/divorce/inheritance-origin` | Divorce inheritance origin | read-only | `app.py:2915` `divorce_inheritance_origin` |
-| `GET` | `/api/v1/divorce/inheritance-origin.csv` | Divorce inheritance origin csv | read-only | `app.py:3202` `divorce_inheritance_origin_csv` |
-| `POST` | `/api/v1/divorce/service-route-evidence/decisions` | Bindet eine vollstaendig liquidierte Serviceposition an den Vermoegensfluss | kann Daten oder Artefakte schreiben | `app.py:3412` `divorce_service_route_decision` |
-| `POST` | `/api/v1/divorce/service-route-evidence/refresh` | Erzeugt einen SHA-gebundenen Solana-RPC-Lebenszyklusbeleg fuer eine Serviceposition | kann Daten oder Artefakte schreiben | `app.py:3385` `divorce_service_route_evidence_refresh` |
-| `GET` | `/api/v1/divorce/service-route-evidence/{tx_id}` | Liefert den letzten validen Servicepositions-Lebenszyklusbeleg | read-only | `app.py:3398` `divorce_service_route_evidence` |
-| `GET` | `/api/v1/divorce/service-route-evidence/{tx_id}/artifacts/{filename}` | Liefert einen SHA-geprueften komprimierten Solana-RPC-Beleg | read-only | `app.py:3426` `divorce_service_route_evidence_artifact` |
-| `POST` | `/api/v1/divorce/sparkasse-camt` | Importiert validierte CAMT.052-XML- oder ZIP-Belege | kann Daten oder Artefakte schreiben | `app.py:3059` `divorce_sparkasse_camt_upload` |
-| `GET` | `/api/v1/divorce/sparkasse-statements` | Gleicht Sparkassen-PDF-Auszugbelege read-only gegen CAMT.052 ab | read-only | `app.py:2927` `divorce_sparkasse_statements` |
-| `GET` | `/api/v1/divorce/sparkasse-statements.csv` | Liefert den datensparsamen PDF-zu-CAMT-Belegabgleich als CSV | read-only | `app.py:2935` `divorce_sparkasse_statements_csv` |
-| `GET` | `/api/v1/divorce/trade-republic/documents` | Divorce trade republic documents | read-only | `app.py:3219` `divorce_trade_republic_documents` |
-| `POST` | `/api/v1/divorce/trade-republic/documents` | Divorce trade republic document upload | kann Daten oder Artefakte schreiben | `app.py:3305` `divorce_trade_republic_document_upload` |
-| `GET` | `/api/v1/divorce/trade-republic/documents.csv` | Divorce trade republic documents csv | read-only | `app.py:3290` `divorce_trade_republic_documents_csv` |
-| `POST` | `/api/v1/divorce/trade-republic/valuation-decisions` | Divorce trade republic valuation decision | kann Daten oder Artefakte schreiben | `app.py:3349` `divorce_trade_republic_valuation_decision` |
-| `POST` | `/api/v1/divorce/valuation-runs` | Divorce valuation run | kann Daten oder Artefakte schreiben | `app.py:3610` `divorce_valuation_run` |
-| `GET` | `/api/v1/divorce/valuation-runs/latest` | Divorce valuation run latest | read-only | `app.py:3620` `divorce_valuation_run_latest` |
-| `GET` | `/api/v1/divorce/valuation-runs/{run_id}` | Divorce valuation run by id | read-only | `app.py:3633` `divorce_valuation_run_by_id` |
-| `GET` | `/api/v1/divorce/valuation-runs/{run_id}/evidence/{filename}` | Divorce valuation run evidence | read-only | `app.py:3646` `divorce_valuation_run_evidence` |
+| `GET` | `/api/v1/divorce/coinbase/connector` | Berechnet Coinbase-Historienabdeckung und Stichtagsbestand | read-only | `app.py:3233` `divorce_coinbase_connector` |
+| `GET` | `/api/v1/divorce/coinbase/connector.csv` | Liefert den Coinbase-Historien- und Stichtagsnachweis als CSV | read-only | `app.py:3243` `divorce_coinbase_connector_csv` |
+| `POST` | `/api/v1/divorce/coinbase/valuation-decisions` | Bindet den serverseitigen Coinbase-Stichtagswert an das Historienmanifest | kann Daten oder Artefakte schreiben | `app.py:3258` `divorce_coinbase_valuation_decision` |
+| `GET` | `/api/v1/divorce/equalization-summary` | Divorce equalization summary | read-only | `app.py:3452` `divorce_equalization_summary` |
+| `GET` | `/api/v1/divorce/equalization-summary/accounts.csv` | Divorce equalization accounts csv | read-only | `app.py:3502` `divorce_equalization_accounts_csv` |
+| `GET` | `/api/v1/divorce/equalization-summary/capital-flows.csv` | Divorce equalization capital flows csv | read-only | `app.py:3558` `divorce_equalization_capital_flows_csv` |
+| `GET` | `/api/v1/divorce/equalization-summary/evidence-package.zip` | Divorce equalization evidence package zip | read-only | `app.py:3586` `divorce_equalization_evidence_package_zip` |
+| `GET` | `/api/v1/divorce/equalization-summary/live-reconciliation.csv` | Divorce equalization live reconciliation csv | read-only | `app.py:3530` `divorce_equalization_live_reconciliation_csv` |
+| `GET` | `/api/v1/divorce/equalization-summary/valuation-tokens.csv` | Divorce equalization valuation tokens csv | read-only | `app.py:3474` `divorce_equalization_valuation_tokens_csv` |
+| `GET` | `/api/v1/divorce/inheritance-credit-candidates` | Liefert datensparsame CAMT-Gutschriften fuer die Erbmittelpruefung | read-only | `app.py:2952` `divorce_inheritance_credit_candidates` |
+| `POST` | `/api/v1/divorce/inheritance-credit-decisions` | Klassifiziert eine konkrete CAMT-Gutschrift hashgebunden als Erbmittel | kann Daten oder Artefakte schreiben | `app.py:2981` `divorce_inheritance_credit_decision` |
+| `GET` | `/api/v1/divorce/inheritance-credits.csv` | Liefert alle freigegebenen Erbmittelzufluesse als Beleg-CSV | read-only | `app.py:2964` `divorce_inheritance_credits_csv` |
+| `POST` | `/api/v1/divorce/inheritance-document-credit-decisions` | Bindet einen dokumentierten Netto-Erbmittelzufluss an Beleg und Betrag | kann Daten oder Artefakte schreiben | `app.py:3021` `divorce_inheritance_document_credit_decision` |
+| `GET` | `/api/v1/divorce/inheritance-documents` | Liefert den datensparsamen Erbnachweis- und Reviewstatus | read-only | `app.py:3111` `divorce_inheritance_documents` |
+| `POST` | `/api/v1/divorce/inheritance-documents` | Speichert einen validierten formalen Erbnachweis als Kandidat | kann Daten oder Artefakte schreiben | `app.py:3130` `divorce_inheritance_document_upload` |
+| `GET` | `/api/v1/divorce/inheritance-documents.csv` | Liefert den Erbnachweis-Hashindex als CSV | read-only | `app.py:3119` `divorce_inheritance_documents_csv` |
+| `POST` | `/api/v1/divorce/inheritance-documents/review-decisions` | Bindet einen gesichteten formalen Erbnachweis an SHA-256 | kann Daten oder Artefakte schreiben | `app.py:3170` `divorce_inheritance_document_review_decision` |
+| `GET` | `/api/v1/divorce/inheritance-origin` | Divorce inheritance origin | read-only | `app.py:2919` `divorce_inheritance_origin` |
+| `GET` | `/api/v1/divorce/inheritance-origin.csv` | Divorce inheritance origin csv | read-only | `app.py:3206` `divorce_inheritance_origin_csv` |
+| `POST` | `/api/v1/divorce/service-route-evidence/decisions` | Bindet eine vollstaendig liquidierte Serviceposition an den Vermoegensfluss | kann Daten oder Artefakte schreiben | `app.py:3416` `divorce_service_route_decision` |
+| `POST` | `/api/v1/divorce/service-route-evidence/refresh` | Erzeugt einen SHA-gebundenen Solana-RPC-Lebenszyklusbeleg fuer eine Serviceposition | kann Daten oder Artefakte schreiben | `app.py:3389` `divorce_service_route_evidence_refresh` |
+| `GET` | `/api/v1/divorce/service-route-evidence/{tx_id}` | Liefert den letzten validen Servicepositions-Lebenszyklusbeleg | read-only | `app.py:3402` `divorce_service_route_evidence` |
+| `GET` | `/api/v1/divorce/service-route-evidence/{tx_id}/artifacts/{filename}` | Liefert einen SHA-geprueften komprimierten Solana-RPC-Beleg | read-only | `app.py:3430` `divorce_service_route_evidence_artifact` |
+| `POST` | `/api/v1/divorce/sparkasse-camt` | Importiert validierte CAMT.052-XML- oder ZIP-Belege | kann Daten oder Artefakte schreiben | `app.py:3063` `divorce_sparkasse_camt_upload` |
+| `GET` | `/api/v1/divorce/sparkasse-statements` | Gleicht Sparkassen-PDF-Auszugbelege read-only gegen CAMT.052 ab | read-only | `app.py:2931` `divorce_sparkasse_statements` |
+| `GET` | `/api/v1/divorce/sparkasse-statements.csv` | Liefert den datensparsamen PDF-zu-CAMT-Belegabgleich als CSV | read-only | `app.py:2939` `divorce_sparkasse_statements_csv` |
+| `GET` | `/api/v1/divorce/trade-republic/documents` | Divorce trade republic documents | read-only | `app.py:3223` `divorce_trade_republic_documents` |
+| `POST` | `/api/v1/divorce/trade-republic/documents` | Divorce trade republic document upload | kann Daten oder Artefakte schreiben | `app.py:3309` `divorce_trade_republic_document_upload` |
+| `GET` | `/api/v1/divorce/trade-republic/documents.csv` | Divorce trade republic documents csv | read-only | `app.py:3294` `divorce_trade_republic_documents_csv` |
+| `POST` | `/api/v1/divorce/trade-republic/valuation-decisions` | Divorce trade republic valuation decision | kann Daten oder Artefakte schreiben | `app.py:3353` `divorce_trade_republic_valuation_decision` |
+| `POST` | `/api/v1/divorce/valuation-runs` | Divorce valuation run | kann Daten oder Artefakte schreiben | `app.py:3614` `divorce_valuation_run` |
+| `GET` | `/api/v1/divorce/valuation-runs/latest` | Divorce valuation run latest | read-only | `app.py:3624` `divorce_valuation_run_latest` |
+| `GET` | `/api/v1/divorce/valuation-runs/{run_id}` | Divorce valuation run by id | read-only | `app.py:3637` `divorce_valuation_run_by_id` |
+| `GET` | `/api/v1/divorce/valuation-runs/{run_id}/evidence/{filename}` | Divorce valuation run evidence | read-only | `app.py:3650` `divorce_valuation_run_evidence` |
 
 ## KI-Aufgaben
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/ai/agents` | Ai agents | read-only | `app.py:10377` `ai_agents` |
-| `PUT` | `/api/v1/ai/agents` | Save ai agents | schreibt | `app.py:10381` `save_ai_agents` |
-| `GET` | `/api/v1/ai/changes` | Ai change sets | read-only | `app.py:10393` `ai_change_sets` |
-| `POST` | `/api/v1/ai/changes` | Create ai change set | kann Daten oder Artefakte schreiben | `app.py:10397` `create_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/generate` | Generate ai change set | kann Daten oder Artefakte schreiben | `app.py:10401` `generate_ai_change_set` |
-| `GET` | `/api/v1/ai/changes/{identifier}` | Ai change set | read-only | `app.py:10405` `ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/apply` | Apply ai change set | kann Daten oder Artefakte schreiben | `app.py:10421` `apply_ai_change_set` |
-| `GET` | `/api/v1/ai/changes/{identifier}/audit.json` | Ai change audit | read-only | `app.py:10435` `ai_change_audit` |
-| `POST` | `/api/v1/ai/changes/{identifier}/preview` | Preview ai change set | kann Daten oder Artefakte schreiben | `app.py:10417` `preview_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/rebase` | Rebase ai change set | kann Daten oder Artefakte schreiben | `app.py:10413` `rebase_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/reject` | Reject ai change set | kann Daten oder Artefakte schreiben | `app.py:10427` `reject_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/revert` | Revert ai change set | kann Daten oder Artefakte schreiben | `app.py:10431` `revert_ai_change_set` |
-| `POST` | `/api/v1/ai/changes/{identifier}/revise` | Revise ai change set | kann Daten oder Artefakte schreiben | `app.py:10409` `revise_ai_change_set` |
-| `POST` | `/api/v1/ai/data-context` | Ai data context | kann Daten oder Artefakte schreiben | `app.py:10385` `ai_data_context` |
-| `POST` | `/api/v1/ai/data-context/targets` | Ai data target context | kann Daten oder Artefakte schreiben | `app.py:10389` `ai_data_target_context` |
-| `GET` | `/api/v1/ai/local-asset-fifo-correction-review` | Local ai asset fifo correction review | read-only | `app.py:10496` `local_ai_asset_fifo_correction_review` |
-| `GET` | `/api/v1/ai/local-asset-fifo-correction-review/artifacts/{artifact}` | Download local ai asset fifo correction artifact | read-only | `app.py:10502` `download_local_ai_asset_fifo_correction_artifact` |
-| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review` | Local ai wallet fifo provenance review | read-only | `app.py:10529` `local_ai_wallet_fifo_provenance_review` |
-| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review/artifacts/{artifact}` | Download local ai wallet fifo provenance artifact | read-only | `app.py:10535` `download_local_ai_wallet_fifo_provenance_artifact` |
-| `GET` | `/api/v1/ai/local-year-package-qa` | Local ai year package qa | read-only | `app.py:10465` `local_ai_year_package_qa` |
-| `GET` | `/api/v1/ai/local-year-package-qa/artifacts/{artifact}` | Download local ai year package qa artifact | read-only | `app.py:10469` `download_local_ai_year_package_qa_artifact` |
-| `GET` | `/api/v1/ai/provider` | Ai provider status | read-only | `app.py:10355` `ai_provider_status` |
-| `PUT` | `/api/v1/ai/provider` | Save ai provider | schreibt | `app.py:10441` `save_ai_provider` |
-| `POST` | `/api/v1/ai/provider/models` | Ai provider models | kann Daten oder Artefakte schreiben | `app.py:10445` `ai_provider_models` |
-| `POST` | `/api/v1/ai/provider/test` | Test ai provider | kann Daten oder Artefakte schreiben | `app.py:10449` `test_ai_provider` |
-| `GET` | `/api/v1/ai/tasks` | List ai tasks | read-only | `app.py:10461` `list_ai_tasks` |
-| `POST` | `/api/v1/ai/tasks` | Create ai task | kann Daten oder Artefakte schreiben | `app.py:10457` `create_ai_task` |
-| `DELETE` | `/api/v1/ai/tasks/{task_id}` | Delete ai task | loescht | `app.py:10562` `delete_ai_task` |
-| `POST` | `/api/v1/ai/tasks/{task_id}/execute` | Execute ai task | kann Daten oder Artefakte schreiben | `app.py:10453` `execute_ai_task` |
+| `GET` | `/api/v1/ai/agents` | Ai agents | read-only | `app.py:10381` `ai_agents` |
+| `PUT` | `/api/v1/ai/agents` | Save ai agents | schreibt | `app.py:10385` `save_ai_agents` |
+| `GET` | `/api/v1/ai/changes` | Ai change sets | read-only | `app.py:10397` `ai_change_sets` |
+| `POST` | `/api/v1/ai/changes` | Create ai change set | kann Daten oder Artefakte schreiben | `app.py:10401` `create_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/generate` | Generate ai change set | kann Daten oder Artefakte schreiben | `app.py:10405` `generate_ai_change_set` |
+| `GET` | `/api/v1/ai/changes/{identifier}` | Ai change set | read-only | `app.py:10409` `ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/apply` | Apply ai change set | kann Daten oder Artefakte schreiben | `app.py:10425` `apply_ai_change_set` |
+| `GET` | `/api/v1/ai/changes/{identifier}/audit.json` | Ai change audit | read-only | `app.py:10439` `ai_change_audit` |
+| `POST` | `/api/v1/ai/changes/{identifier}/preview` | Preview ai change set | kann Daten oder Artefakte schreiben | `app.py:10421` `preview_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/rebase` | Rebase ai change set | kann Daten oder Artefakte schreiben | `app.py:10417` `rebase_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/reject` | Reject ai change set | kann Daten oder Artefakte schreiben | `app.py:10431` `reject_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/revert` | Revert ai change set | kann Daten oder Artefakte schreiben | `app.py:10435` `revert_ai_change_set` |
+| `POST` | `/api/v1/ai/changes/{identifier}/revise` | Revise ai change set | kann Daten oder Artefakte schreiben | `app.py:10413` `revise_ai_change_set` |
+| `POST` | `/api/v1/ai/data-context` | Ai data context | kann Daten oder Artefakte schreiben | `app.py:10389` `ai_data_context` |
+| `POST` | `/api/v1/ai/data-context/targets` | Ai data target context | kann Daten oder Artefakte schreiben | `app.py:10393` `ai_data_target_context` |
+| `GET` | `/api/v1/ai/local-asset-fifo-correction-review` | Local ai asset fifo correction review | read-only | `app.py:10500` `local_ai_asset_fifo_correction_review` |
+| `GET` | `/api/v1/ai/local-asset-fifo-correction-review/artifacts/{artifact}` | Download local ai asset fifo correction artifact | read-only | `app.py:10506` `download_local_ai_asset_fifo_correction_artifact` |
+| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review` | Local ai wallet fifo provenance review | read-only | `app.py:10533` `local_ai_wallet_fifo_provenance_review` |
+| `GET` | `/api/v1/ai/local-wallet-fifo-provenance-review/artifacts/{artifact}` | Download local ai wallet fifo provenance artifact | read-only | `app.py:10539` `download_local_ai_wallet_fifo_provenance_artifact` |
+| `GET` | `/api/v1/ai/local-year-package-qa` | Local ai year package qa | read-only | `app.py:10469` `local_ai_year_package_qa` |
+| `GET` | `/api/v1/ai/local-year-package-qa/artifacts/{artifact}` | Download local ai year package qa artifact | read-only | `app.py:10473` `download_local_ai_year_package_qa_artifact` |
+| `GET` | `/api/v1/ai/provider` | Ai provider status | read-only | `app.py:10359` `ai_provider_status` |
+| `PUT` | `/api/v1/ai/provider` | Save ai provider | schreibt | `app.py:10445` `save_ai_provider` |
+| `POST` | `/api/v1/ai/provider/models` | Ai provider models | kann Daten oder Artefakte schreiben | `app.py:10449` `ai_provider_models` |
+| `POST` | `/api/v1/ai/provider/test` | Test ai provider | kann Daten oder Artefakte schreiben | `app.py:10453` `test_ai_provider` |
+| `GET` | `/api/v1/ai/tasks` | List ai tasks | read-only | `app.py:10465` `list_ai_tasks` |
+| `POST` | `/api/v1/ai/tasks` | Create ai task | kann Daten oder Artefakte schreiben | `app.py:10461` `create_ai_task` |
+| `DELETE` | `/api/v1/ai/tasks/{task_id}` | Delete ai task | loescht | `app.py:10566` `delete_ai_task` |
+| `POST` | `/api/v1/ai/tasks/{task_id}/execute` | Execute ai task | kann Daten oder Artefakte schreiben | `app.py:10457` `execute_ai_task` |
 
 ## V1-Paritaet
 
 | Methode | Endpoint | Zweck | Schreibwirkung | Code |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/parity/compare` | Compare v1 v2 parity | read-only | `app.py:4209` `compare_v1_v2_parity` |
-| `POST` | `/api/v1/parity/decisions` | Add parity decision | kann Daten oder Artefakte schreiben | `app.py:4249` `add_parity_decision` |
-| `GET` | `/api/v1/parity/diagnostics` | Parity diagnostics | read-only | `app.py:4213` `parity_diagnostics` |
-| `GET` | `/api/v1/parity/group-detail` | Parity group detail | read-only | `app.py:4221` `parity_group_detail` |
-| `GET` | `/api/v1/parity/hnt-fifo-provenance` | Parity hnt fifo provenance | read-only | `app.py:4231` `parity_hnt_fifo_provenance` |
-| `GET` | `/api/v1/parity/hnt-wallet-bridge` | Parity hnt wallet bridge | read-only | `app.py:4225` `parity_hnt_wallet_bridge` |
-| `GET` | `/api/v1/parity/release-readiness` | Parity release readiness | read-only | `app.py:4217` `parity_release_readiness` |
-| `POST` | `/api/v1/parity/v1/import/wiso` | Import wiso v1 references | kann Daten oder Artefakte schreiben | `app.py:4175` `import_wiso_v1_references` |
-| `GET` | `/api/v1/parity/v1/references` | List v1 reference metrics | read-only | `app.py:4151` `list_v1_reference_metrics` |
-| `POST` | `/api/v1/parity/v1/references` | Add v1 reference metric | kann Daten oder Artefakte schreiben | `app.py:4145` `add_v1_reference_metric` |
-| `DELETE` | `/api/v1/parity/v1/references/{reference_id}` | Delete v1 reference metric | loescht | `app.py:4155` `delete_v1_reference_metric` |
+| `GET` | `/api/v1/parity/compare` | Compare v1 v2 parity | read-only | `app.py:4213` `compare_v1_v2_parity` |
+| `POST` | `/api/v1/parity/decisions` | Add parity decision | kann Daten oder Artefakte schreiben | `app.py:4253` `add_parity_decision` |
+| `GET` | `/api/v1/parity/diagnostics` | Parity diagnostics | read-only | `app.py:4217` `parity_diagnostics` |
+| `GET` | `/api/v1/parity/group-detail` | Parity group detail | read-only | `app.py:4225` `parity_group_detail` |
+| `GET` | `/api/v1/parity/hnt-fifo-provenance` | Parity hnt fifo provenance | read-only | `app.py:4235` `parity_hnt_fifo_provenance` |
+| `GET` | `/api/v1/parity/hnt-wallet-bridge` | Parity hnt wallet bridge | read-only | `app.py:4229` `parity_hnt_wallet_bridge` |
+| `GET` | `/api/v1/parity/release-readiness` | Parity release readiness | read-only | `app.py:4221` `parity_release_readiness` |
+| `POST` | `/api/v1/parity/v1/import/wiso` | Import wiso v1 references | kann Daten oder Artefakte schreiben | `app.py:4179` `import_wiso_v1_references` |
+| `GET` | `/api/v1/parity/v1/references` | List v1 reference metrics | read-only | `app.py:4155` `list_v1_reference_metrics` |
+| `POST` | `/api/v1/parity/v1/references` | Add v1 reference metric | kann Daten oder Artefakte schreiben | `app.py:4149` `add_v1_reference_metric` |
+| `DELETE` | `/api/v1/parity/v1/references/{reference_id}` | Delete v1 reference metric | loescht | `app.py:4159` `delete_v1_reference_metric` |
 
 ## Weitere Endpunkte
 
@@ -581,11 +581,11 @@ Diese Referenz wird mit `scripts/generate_api_endpoint_reference_v2.py` direkt a
 | `GET` | `/api/v1/activity/events/{event_id}/tax-valuation-evidence` | Activity tax valuation evidence | read-only | `app.py:1832` `activity_tax_valuation_evidence` |
 | `POST` | `/api/v1/activity/export.csv` | Activity export | kann Daten oder Artefakte schreiben | `app.py:1843` `activity_export` |
 | `POST` | `/api/v1/activity/query` | Activity query | kann Daten oder Artefakte schreiben | `app.py:1811` `activity_query` |
-| `POST` | `/api/v1/demo/seed` | Seed demo | kann Daten oder Artefakte schreiben | `app.py:7021` `seed_demo` |
-| `GET` | `/api/v1/derivatives/lines` | List derivative lines | read-only | `app.py:7002` `list_derivative_lines` |
-| `POST` | `/api/v1/derivatives/rebuild` | Rebuild derivatives | kann Daten oder Artefakte schreiben | `app.py:6998` `rebuild_derivatives` |
-| `GET` | `/api/v1/derivatives/summary` | Derivative summary | read-only | `app.py:7006` `derivative_summary` |
-| `POST` | `/api/v1/pipeline/rebuild` | Rebuild pipeline | kann Daten oder Artefakte schreiben | `app.py:7010` `rebuild_pipeline` |
+| `POST` | `/api/v1/demo/seed` | Seed demo | kann Daten oder Artefakte schreiben | `app.py:7025` `seed_demo` |
+| `GET` | `/api/v1/derivatives/lines` | List derivative lines | read-only | `app.py:7006` `list_derivative_lines` |
+| `POST` | `/api/v1/derivatives/rebuild` | Rebuild derivatives | kann Daten oder Artefakte schreiben | `app.py:7002` `rebuild_derivatives` |
+| `GET` | `/api/v1/derivatives/summary` | Derivative summary | read-only | `app.py:7010` `derivative_summary` |
+| `POST` | `/api/v1/pipeline/rebuild` | Rebuild pipeline | kann Daten oder Artefakte schreiben | `app.py:7014` `rebuild_pipeline` |
 | `GET` | `/api/v1/updates` | Status | read-only | `updates.py:50` `status` |
 | `POST` | `/api/v1/updates/check` | Check | kann Daten oder Artefakte schreiben | `updates.py:58` `check` |
 | `POST` | `/api/v1/updates/handoff` | Handoff | kann Daten oder Artefakte schreiben | `updates.py:62` `handoff` |
