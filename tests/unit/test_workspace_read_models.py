@@ -556,17 +556,30 @@ def test_dashboard_has_minimal_matching_sources_without_second_review(workspace,
     assert normal.get("dashboard_sources") is None
     before = fingerprint(store)
     monkeypatch.setattr(WorkspaceService, "_attach_review", lambda *_: pytest.fail("duplicate review"))
-    connects = []
-    connect = store.connect
+    from steuerreport_v2.domain.sources import SourceService
+    from steuerreport_v2.domain.review import ReviewService
 
-    def counted_connect():
-        connects.append(True)
-        return connect()
+    seen = []
+    assess = SourceService.assess
+    gate = ReviewService.gate
+
+    def observe_sources(self):
+        assert self.store is not store
+        seen.append(self.store)
+        return assess(self)
+
+    def observe_review(self, *args, **kwargs):
+        assert self.store is store
+        with pytest.raises(RuntimeError, match="read_snapshot_closed"):
+            seen[0].connect()
+        return gate(self, *args, **kwargs)
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(store, "connect", counted_connect)
+        scoped.setattr(SourceService, "assess", observe_sources)
+        scoped.setattr(ReviewService, "gate", observe_review)
         result = client.get(path + "&include_dashboard_sources=true").json()["data"]
-    assert len(connects) == 1
+    assert len(seen) == 1
+
     def comparable(value):
         if isinstance(value, dict):
             return {k: comparable(v) for k, v in value.items() if k != "generated_at"}
