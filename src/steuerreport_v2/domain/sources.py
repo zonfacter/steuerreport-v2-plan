@@ -80,6 +80,16 @@ class SourceService:
         portfolio = PortfolioService(self.store).source_overview()
         return SourceAssessment(portfolio, self._overview(portfolio), self._diagnostics(portfolio))
 
+    def assess_dashboard(self) -> SourceAssessment:
+        # Keep the expensive portfolio scan outside the short source transactions.
+        # Release the store between phases so parallel portfolio requests can run.
+        portfolio = PortfolioService(self.store).source_overview()
+        with self.store.read_snapshot() as snapshot:
+            overview = SourceService(snapshot)._overview(portfolio)
+        with self.store.read_snapshot() as snapshot:
+            diagnostics = SourceService(snapshot)._diagnostics(portfolio)
+        return SourceAssessment(portfolio, overview, diagnostics)
+
     def overview(self) -> SourceOverview:
         return self._overview(PortfolioService(self.store).source_overview())
 

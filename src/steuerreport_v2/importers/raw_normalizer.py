@@ -2559,7 +2559,8 @@ class RawNormalizer:
             return None
         return parts[0], parts[1]
 
-    def _parse_datetime(self, value: str, default_timezone: tzinfo = timezone.utc) -> datetime:
+    @staticmethod
+    def _parse_datetime(value: str, default_timezone: tzinfo = timezone.utc) -> datetime:
         normalized = value.strip().replace("\xa0", " ").replace("Z", "+00:00")
         normalized = normalized.replace(" at ", " ")
         for suffix in (" UTC", " GMT"):

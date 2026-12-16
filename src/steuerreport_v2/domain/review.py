@@ -225,7 +225,7 @@ class ReviewService:
                 issues.append(ReviewIssue(code="token_conversion_recalculation_required", severity="high",
                     scope=f"token_conversion:{conversion.mapping.mapping_id}", blocks_export=True,
                     message="Belegbindung ist vorhanden, aber gespeicherte Konvertierungslots sind nicht durch einen aktuellen Berechnungslauf nachgewiesen. Keine automatische Uebernahme oder Jahresfreigabe."))
-        for event in self.store.list_canonical_events():
+        for event in origin_events:
             fee = fee_service.trade_fee_accounting(event)
             if fee is None:
                 continue

@@ -526,7 +526,8 @@ class WorkspaceService:
             imports, last_import = con.execute("select count(*), max(created_at) from raw_import_batches").fetchone()
             balances = con.execute("select count(*) from balance_ledger").fetchone()[0]
             calculation = con.execute("select max(created_at) from tax_run_summaries").fetchone()[0]
-        assessment = ProductReadinessService(self.store).assess()
+        service = ProductReadinessService(self.store)
+        assessment = service.assess(snapshot_sources=True) if include_dashboard_sources else service.assess()
         readiness = assessment.report
         review = assessment.review
         scopes = self.source_scopes(assessment=assessment.sources)
