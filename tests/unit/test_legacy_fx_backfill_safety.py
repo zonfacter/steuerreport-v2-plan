@@ -131,8 +131,23 @@ def test_exact_current_prices_keep_existing_decimal_scale():
     assert module.checked_eur_price(value, Decimal("1"), preserve_exact_scale=True) == Decimal("1.000000000000000001")
 
 
+@pytest.fixture
+def portfolio_utc_day(monkeypatch):
+    # In Berlin ist schon der Folgetag. Für den Kursvergleich gilt UTC.
+    instant = datetime(2026, 10, 30, 23, 30, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz == timezone.utc
+            return instant
+
+    monkeypatch.setattr(module, "datetime", FrozenDateTime)
+    return instant.date()
+
+
 @pytest.mark.parametrize("source", ["usd", "eur"])
-def test_current_backfill_rejects_unrepresentable_price_without_write(tmp_path, monkeypatch, source):
+def test_current_backfill_rejects_unrepresentable_price_without_write(tmp_path, monkeypatch, source, portfolio_utc_day):
     store, config = synthetic_store(tmp_path, event_type="transfer")
     mock_client(monkeypatch)
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_defillama_current_prices_usd",
@@ -140,7 +155,7 @@ def test_current_backfill_rejects_unrepresentable_price_without_write(tmp_path, 
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_coingecko_simple_prices_eur",
                         lambda *args: {"synthetic-test": Decimal("1e-50")} if source == "eur" else {})
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_frankfurter_usd_eur",
-                        lambda *args: (Decimal("0.9"), (date.today() - timedelta(days=1)).isoformat()))
+                        lambda *args: (Decimal("0.9"), (portfolio_utc_day - timedelta(days=1)).isoformat()))
     result = ExternalPriceBackfillService(store).run_current_portfolio(
         config_path=str(config), provider="coingecko", assets_filter=["TEST"],
         max_requests=5, timeout_seconds=5, confidence=Decimal("1"), dry_run=False,
@@ -153,7 +168,7 @@ def test_current_backfill_rejects_unrepresentable_price_without_write(tmp_path, 
     assert not store.list_price_points()
 
 
-def test_current_backfill_warns_when_valid_fallback_replaces_out_of_range_usd(tmp_path, monkeypatch):
+def test_current_backfill_warns_when_valid_fallback_replaces_out_of_range_usd(tmp_path, monkeypatch, portfolio_utc_day):
     store, config = synthetic_store(tmp_path, event_type="transfer")
     mock_client(monkeypatch)
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_defillama_current_prices_usd",
@@ -161,7 +176,7 @@ def test_current_backfill_warns_when_valid_fallback_replaces_out_of_range_usd(tm
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_coingecko_simple_prices_eur",
                         lambda *args: {"synthetic-test": Decimal("42")})
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_frankfurter_usd_eur",
-                        lambda *args: (Decimal("0.9"), (date.today() - timedelta(days=1)).isoformat()))
+                        lambda *args: (Decimal("0.9"), (portfolio_utc_day - timedelta(days=1)).isoformat()))
     result = ExternalPriceBackfillService(store).run_current_portfolio(
         config_path=str(config), provider="coingecko", assets_filter=["TEST"],
         max_requests=5, timeout_seconds=5, confidence=Decimal("1"), dry_run=False,
@@ -293,18 +308,12 @@ def test_current_backfill_rejects_missing_stale_or_future_fx(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("age,accepted", [(0, False), (1, True), (7, True), (8, False), (-1, False)])
-def test_current_backfill_uses_existing_fx_reference_window(tmp_path, monkeypatch, age, accepted):
-    class FrozenDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2026, 10, 30, 12, tzinfo=tz)
-
+def test_current_backfill_uses_existing_fx_reference_window(tmp_path, monkeypatch, age, accepted, portfolio_utc_day):
     store, config = synthetic_store(tmp_path, event_type="transfer")
     mock_client(monkeypatch)
-    monkeypatch.setattr(module, "datetime", FrozenDateTime)
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_defillama_current_prices_usd", lambda *args: {"synthetic:token": Decimal("100")})
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_coingecko_simple_prices_eur", lambda *args: {})
-    fx_day = (date(2026, 10, 30) - timedelta(days=age)).isoformat()
+    fx_day = (portfolio_utc_day - timedelta(days=age)).isoformat()
     monkeypatch.setattr(ExternalPriceBackfillService, "_fetch_frankfurter_usd_eur", lambda *args: (Decimal("0.9"), fx_day))
     result = ExternalPriceBackfillService(store).run_current_portfolio(config_path=str(config), provider="coingecko", assets_filter=["TEST"],
         max_requests=5, timeout_seconds=5, confidence=Decimal("1"), dry_run=False)
@@ -336,7 +345,7 @@ def test_current_backfill_can_use_direct_eur_if_fx_is_invalid(tmp_path, monkeypa
 @pytest.mark.parametrize("base,amount", [("GBP", 1), (None, 1), ("USD", 100), ("USD", None)])
 def test_frankfurter_latest_requires_usd_base_and_unit_amount(tmp_path, base, amount):
     service = ExternalPriceBackfillService(DuckDbStore(tmp_path / "synthetic.duckdb"))
-    payload = {"base": base, "amount": amount, "date": date.today().isoformat(), "rates": {"EUR": "0.9"}}
+    payload = {"base": base, "amount": amount, "date": "2026-10-29", "rates": {"EUR": "0.9"}}
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))) as client:
         rate, _ = service._fetch_frankfurter_usd_eur(client)
     assert rate == 0
