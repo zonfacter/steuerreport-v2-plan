@@ -556,7 +556,25 @@ def test_dashboard_has_minimal_matching_sources_without_second_review(workspace,
     assert normal.get("dashboard_sources") is None
     before = fingerprint(store)
     monkeypatch.setattr(WorkspaceService, "_attach_review", lambda *_: pytest.fail("duplicate review"))
-    result = client.get(path + "&include_dashboard_sources=true").json()["data"]
+    connects = []
+    connect = store.connect
+
+    def counted_connect():
+        connects.append(True)
+        return connect()
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(store, "connect", counted_connect)
+        result = client.get(path + "&include_dashboard_sources=true").json()["data"]
+    assert len(connects) == 1
+    def comparable(value):
+        if isinstance(value, dict):
+            return {k: comparable(v) for k, v in value.items() if k != "generated_at"}
+        if isinstance(value, list):
+            return [comparable(v) for v in value]
+        return value
+
+    assert comparable({**result, "dashboard_sources": None}) == comparable({**normal, "dashboard_sources": None})
     fields = ("ref", "label", "events_count", "value_basis", "value_eur", "live_balance_status", "live_value_eur",
               "live_assets_count", "live_unpriced_assets_count", "last_success_at")
     assert result["dashboard_sources"] == [{k: row[k] for k in fields} for row in sources]

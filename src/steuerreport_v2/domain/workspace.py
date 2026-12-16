@@ -520,6 +520,13 @@ class WorkspaceService:
         return scope
 
     def status(self, year: int, *, include_dashboard_sources: bool = False) -> WorkspaceStatus:
+        if include_dashboard_sources:
+            # One request, one read-only view. Never reuse a previous filing decision.
+            with self.store.read_snapshot() as snapshot:
+                return WorkspaceService(snapshot)._status(year, include_dashboard_sources=True)
+        return self._status(year, include_dashboard_sources=False)
+
+    def _status(self, year: int, *, include_dashboard_sources: bool) -> WorkspaceStatus:
         with self.store.connect() as con:
             events = con.execute("select count(*) from canonical_events").fetchone()[0]
             year_events = con.execute("select count(*) from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id where " + event_reporting_year_sql("e", "r") + "=?", [year]).fetchone()[0]

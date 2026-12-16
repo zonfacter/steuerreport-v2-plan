@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc56 - 2026-12-16 (Releasekandidat)
+
+- Die Jahresprüfung im Dashboard verwendet eine gemeinsame Lesetransaktion. Die Gebührenprüfung nutzt die bereits eingelesenen Ereignisse. Eine frühere Freigabe wird nicht wiederverwendet.
+- Bei Binance-Einzahlungen gleicht die Kurszuordnung die Originalspalten mit Netzwerk, Betrag, Transaktionskennung und Buchungszeit ab. Bei Pionex führen widersprüchliche Münzangaben zur Prüfung.
+- Der Marktpreisabruf verändert weder historische Kurse noch steuerliche Buchungen. Für nicht native Token genügt das Netzwerk allein weiterhin nicht.
+
 ## 0.2.0rc55 - 2026-12-16 (Releasekandidat)
 
 - Die Bestandsansicht gibt gespeicherten Marktkursen bis zu zwei Sekunden Vorsprung vor der Jahresprüfung. Die Bestände bleiben auch bei verzögerten Kursantworten sichtbar.

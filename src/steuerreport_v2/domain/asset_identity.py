@@ -201,6 +201,45 @@ def _legacy_solscan_identity(payload: dict, *, asset: str, quantity: Decimal, ev
     return TokenIdentity("solana", _normalize_contract(original.get("token_address"), "solana"), decimals)
 
 
+_BINANCE_DEPOSIT_COLUMNS = {"Address", "Amount", "Coin", "Network", "Status", "TXID", "Time"}
+
+
+def _binance_deposit_evidence(payload: dict, symbol: str, quantity: Decimal, event_time: datetime,
+                              tx_id: str | None, event_type: str, filename: str | None) -> dict:
+    """Nur die Hauptrolle einer abgeschlossenen Einzahlung im bekannten CSV-Format."""
+    from steuerreport_v2.domain.solana_receipts import decode_base58
+    from steuerreport_v2.importers.raw_normalizer import RawNormalizer
+
+    invalid = "asset_identity_conflict"
+    if (event_type != "transfer" or quantity <= 0 or not tx_id
+            or any(not isinstance(value, str) or not value.strip() for value in payload.values())
+            or payload["Status"].strip().lower() != "completed" or payload["TXID"].strip() != tx_id
+            or payload["Coin"].strip().upper() != symbol):
+        raise ValueError(invalid)
+    try:
+        amount = Decimal(payload["Amount"].strip())
+        zone = RawNormalizer._timezone_from_text(filename or "") or timezone.utc
+        timestamp = RawNormalizer._parse_datetime(payload["Time"], default_timezone=zone)
+        if symbol == "SOL" and len(decode_base58(tx_id)) != 64:
+            raise ValueError(invalid)
+        if symbol in {"BTC", "DOGE", "BCH"} and not re.fullmatch(r"[a-fA-F0-9]{64}", tx_id):
+            raise ValueError(invalid)
+        if symbol == "ETH" and not re.fullmatch(r"0x[a-fA-F0-9]{64}", tx_id):
+            raise ValueError(invalid)
+    except (InvalidOperation, ValueError, OverflowError) as exc:
+        raise ValueError(invalid) from exc
+    if event_time.tzinfo is None:
+        event_time = event_time.replace(tzinfo=timezone.utc)
+    if not amount.is_finite() or amount != quantity or timestamp != event_time:
+        raise ValueError(invalid)
+    network = network_name(payload["Network"])
+    native = NATIVE_PRICE_IDENTITIES.get(symbol)
+    if native and network != native[0]:
+        raise ValueError(invalid)
+    # Das Netz allein belegt weder eine SPL-Mint noch eine Migration zwischen Netzen.
+    return {"asset": symbol, "network": network}
+
+
 _MARKET_COLUMNS = {
     "Coin": "coin", "Asset": "asset", "Symbol": "symbol", "Currency": "currency",
     "Network": "network", "Chain": "chain", "Chain ID": "chain_id",
@@ -217,6 +256,12 @@ def _market_exchange_evidence(payload: dict, prefix: str, symbol: str) -> dict:
     fields = {prefix + field: payload[title + column] for column, field in _MARKET_COLUMNS.items()
               if payload.get(title + column) not in (None, "")}
     if not fields:
+        # Im Pionex-Rohformat heißt das Asset „coin“. Ein Widerspruch zum
+        # kanonischen Asset darf dort ebenfalls keinen nativen Kurs zulassen.
+        coin = payload.get(prefix + "coin")
+        if (coin not in (None, "") and _field_values(payload, prefix, ("network", "chain", *_CONTRACT_FIELDS))
+                and (not isinstance(coin, str) or coin.strip().upper() != symbol)):
+            raise ValueError("asset_identity_conflict")
         return payload
     for key, value in fields.items():
         if key in (prefix + "is_native", prefix + "is_wrapped") and isinstance(value, str):
@@ -257,12 +302,14 @@ class AssetIdentityIndex:
                 asset_filter = " and (upper(e.asset)=? or upper(e.quote_asset)=? or upper(e.fee_asset)=?)"
                 params.extend([asset.upper()] * 3)
             query = """select e.asset,e.quantity,e.quote_asset,e.quote_quantity,
-                e.fee_asset,e.fee_quantity,e.source,r.payload_json,e.event_time,e.tx_id,e.account,b.source
+                e.fee_asset,e.fee_quantity,e.source,r.payload_json,e.event_time,e.tx_id,e.account,b.source,e.event_type,
+                case when e.source='binance' then b.filename end
                 from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id
                 left join raw_import_batches b on b.batch_id=r.batch_id
                 where (r.raw_object_id is not null or lower(e.source) in (select unnest(?)))"""
             rows = con.execute(query + asset_filter + " order by e.event_id", params).fetchall()
-        for asset, quantity, quote, quote_quantity, fee, fee_quantity, source, raw, event_time, tx_id, account, batch_source in rows:
+        for (asset, quantity, quote, quote_quantity, fee, fee_quantity, source, raw, event_time, tx_id,
+             account, batch_source, event_type, filename) in rows:
             is_exchange = source.lower() in _EXCHANGE_SOURCES
             try:
                 payload = json.loads(raw) if raw is not None else None
@@ -282,7 +329,14 @@ class AssetIdentityIndex:
                     prefix = "" if role == "asset" else "quote_" if role == "quote_asset" else "fee_"
                     evidence = payload
                     if market_exchange_columns and is_exchange and source == batch_source:
-                        evidence = _market_exchange_evidence(payload, prefix, symbol)
+                        if source == "binance" and role == "asset" and _BINANCE_DEPOSIT_COLUMNS <= payload.keys():
+                            if quote_quantity or fee_quantity or payload.keys() != _BINANCE_DEPOSIT_COLUMNS:
+                                raise ValueError("asset_identity_conflict")
+                            evidence = _binance_deposit_evidence(
+                                payload, symbol, amount, event_time, tx_id, event_type, filename,
+                            )
+                        else:
+                            evidence = _market_exchange_evidence(payload, prefix, symbol)
                     identity = identity_from_payload(evidence, role=role, source=source, quantity=amount)
                     native = NATIVE_PRICE_IDENTITIES.get(symbol)
                     if (native and identity is None and source == batch_source
