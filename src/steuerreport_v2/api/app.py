@@ -2783,10 +2783,9 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         )
 
     def current_portfolio() -> PortfolioSnapshot:
-        def load() -> PortfolioSnapshot:
-            with db.read_snapshot() as store:
-                return PortfolioService(store).snapshot()
-        return cached_response("portfolio:snapshot", 10, load)
+        # Die Verbindung vor der Rückgabe freigeben. Ein gleichzeitiger
+        # Preisimport invalidiert die laufende Cache-Generation.
+        return cached_response("portfolio:snapshot", 10, lambda: PortfolioService(db).snapshot())
 
     @app.get("/api/v1/portfolio/snapshot")
     def portfolio_snapshot() -> ApiResponse[PortfolioSnapshot]:
