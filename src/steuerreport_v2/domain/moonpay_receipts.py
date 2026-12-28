@@ -9,6 +9,7 @@ import base64
 import binascii
 import csv
 from dataclasses import dataclass
+from functools import cached_property
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -159,7 +160,12 @@ class MoonpayReceiptService:
             if use_instance_default
             else None
         )
-        self.price_lookup = HistoricalPriceLookup(store)
+
+    @cached_property
+    def price_lookup(self) -> HistoricalPriceLookup:
+        # Metadata, receipt and status queries need no price ledger. Scope the
+        # first actual price read to this service instance, never to the process.
+        return HistoricalPriceLookup(self.store)
 
     def _discover_bank_camt_dir(self) -> Path | None:
         if not self.DEFAULT_BANK_CAMT_ROOT.is_dir():
