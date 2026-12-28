@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc57 - 2026-12-29 (Releasekandidat)
+
+- Die Jahresprüfung baut den historischen Kursindex erst bei der ersten tatsächlichen Bewertung pro Dienstinstanz auf. Reine Auskünfte zu Losen, Berichten und Belegen lösen keinen vollständigen Preisabruf aus.
+- Die Marktansicht prüft archivierte Solana-Einzeltransfers gegen die exakte Mint-Adresse im mitgelieferten Katalog. Signatur, Zeitpunkt, Konto, Richtung, Menge und Dezimalstellen müssen zum RPC-Beleg passen.
+- Unklare Börsenbelege, abweichende Mint-Adressen und Spam-Hinweise bleiben offen. Die historischen Bewertungen, FIFO-Buchungen und Kriterien für die Freigabe bleiben unverändert.
+
 ## 0.2.0rc56 - 2026-12-16 (Releasekandidat)
 
 - Die Jahresprüfung im Dashboard bündelt die Quellenabfragen in zwei kurzen Lesetransaktionen. Die Gebührenprüfung nutzt die bereits eingelesenen Ereignisse. Eine frühere Freigabe wird nicht wiederverwendet.

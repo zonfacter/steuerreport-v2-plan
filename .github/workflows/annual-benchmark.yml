@@ -1,0 +1,58 @@
+name: CodSpeed Jahresstatus
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tests/benchmarks/bench_annual.py'
+      - '.github/workflows/annual-benchmark.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  annual:
+    name: Synthetischer Jahresstatus ohne Upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || '260c4671ff15132848ffd33970c22000d5a78e86' }}
+          persist-credentials: false
+          path: baseline
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Messwerkzeuge für den isolierten Runner
+        run: |
+          set -euo pipefail
+          python -m pip install -r candidate/requirements-runtime.lock pytest-codspeed==5.1.0
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 -o codspeed.tgz https://github.com/CodSpeedHQ/codspeed/releases/download/v5.8.3/codspeed-runner-x86_64-unknown-linux-musl.tar.gz
+          echo 'e0d80dd1e494946ad28fca1e028c54d7104ef2538258bdbb4671ebfcab79b137  codspeed.tgz' | sha256sum -c
+          tar -xzf codspeed.tgz --strip-components=1 codspeed-runner-x86_64-unknown-linux-musl/codspeed
+      - name: Beide Stände mit derselben Messung prüfen
+        env:
+          CODSPEED_PROFILER_ENABLED: 'false'
+          CODSPEED_PERF_ENABLED: 'false'
+          PYTHONDONTWRITEBYTECODE: '1'
+          TZ: Europe/Berlin
+        run: |
+          set -euo pipefail
+          mkdir -p baseline/tests/benchmarks
+          cp candidate/tests/benchmarks/bench_annual.py baseline/tests/benchmarks/
+          for directory in baseline candidate; do
+            echo "::group::$directory"
+            (
+              cd "$directory"
+              export PYTHONPATH="$PWD/src"
+              export STEUERREPORT_PRIVATE_PROFILE="$PWD/tests/fixture_profile.json"
+              export STEUERREPORT_STATE_DIR="$RUNNER_TEMP/synthetic-$directory"
+              "$RUNNER_TEMP/codspeed" run --mode walltime --skip-upload -- python -m pytest -q tests/benchmarks/bench_annual.py --codspeed --codspeed-max-rounds=6 --codspeed-max-time=20
+            )
+            echo "::endgroup::"
+          done

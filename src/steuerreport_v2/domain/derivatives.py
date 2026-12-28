@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import cached_property
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
@@ -24,7 +25,12 @@ from steuerreport_v2.domain.derivative_cash import derivative_cash, derivative_r
 class DerivativesManager:
     def __init__(self, store: DuckDbStore) -> None:
         self.store = store
-        self.price_lookup = HistoricalPriceLookup(store)
+
+    @cached_property
+    def price_lookup(self) -> HistoricalPriceLookup:
+        # Metadata, receipt and status queries need no price ledger. Scope the
+        # first actual price read to this service instance, never to the process.
+        return HistoricalPriceLookup(self.store)
 
     def rebuild(self) -> DerivativeRunResult:
         lines: list[DerivativeLine] = []

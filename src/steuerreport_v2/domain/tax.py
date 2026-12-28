@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from functools import cached_property
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -126,13 +127,18 @@ class TaxService:
         service_swap_evidence_dir: Path | None = None,
     ) -> None:
         self.store = store
-        self.price_lookup = HistoricalPriceLookup(store)
         self.valuation_recorder: TaxValuationRecorder | None = None
         self.service_swap_tax_mapping = ServiceSwapTaxMappingService(
             store,
             config_path=service_swap_tax_mapping_config_path,
             evidence_dir=service_swap_evidence_dir,
         )
+
+    @cached_property
+    def price_lookup(self) -> HistoricalPriceLookup:
+        # Metadata, receipt and status queries need no price ledger. Scope the
+        # first actual price read to this service instance, never to the process.
+        return HistoricalPriceLookup(self.store)
 
     def rebuild_fifo(self) -> TaxRunResult:
         with self.store.exclusive_access():

@@ -18,6 +18,7 @@ from steuerreport_v2.contracts.market_observations import (
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.asset_identity import AssetIdentityIndex, NATIVE_PRICE_IDENTITIES
+from steuerreport_v2.domain.market_solana_evidence import archived_market_identity
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.external_price_backfill import (
     COINGECKO_BASE_URL, DEFAULT_CONFIG, DEFILLAMA_COINS_BASE_URL, FRANKFURTER_BASE_URL,
@@ -159,8 +160,23 @@ class MarketObservationService:
                 for value in row if value
             }
             aliases = prices._alias_map(prices._load_assets(str(DEFAULT_CONFIG)))
+            risks = prices._token_risk_statuses()
+            for symbol in selected:
+                candidate = aliases.get(symbol)
+                if (not candidate or candidate.operator_mapping or symbol != candidate.symbol
+                        or symbol in NATIVE_PRICE_IDENTITIES or symbol == "WSOL"
+                        or symbol in identities.identities or symbol in identities.problems
+                        or symbol in identities.exchange_gaps or risks.get(symbol) == "spam_review"):
+                    continue
+                key = candidate.defillama_id or ""
+                if key.startswith("solana:") and PROVIDER_ID.fullmatch(key):
+                    mint = key.removeprefix("solana:")
+                    if mint.lower() not in private:
+                        proof = archived_market_identity(connection, symbol, mint)
+                        if proof is not None:
+                            identities.identities[symbol] = proof
             choices = prices._current_asset_plan(
-                aliases, selected, prices._token_risk_statuses(), connection=connection, identity_index=identities,
+                aliases, selected, risks, connection=connection, identity_index=identities,
             )
         plan = {}
         if reasons is None:
