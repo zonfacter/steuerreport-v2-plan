@@ -49,6 +49,17 @@ def insert(store, variant):
     payload = {"asset": "IOT", "source": "solana_rpc", "event_type": "token_transfer",
                "wallet_address": WALLET, "tx_id": SIGNATURE, "quantity": "1.25", "side": "in",
                "timestamp_utc": AT.isoformat(), "raw_row": repr(tx)}
+    if variant in ("legacy", "wrong_case"):
+        payload["asset"] = MINT.upper()
+    if variant == "wrong_case":
+        item["mint"] = MINT.upper()
+        payload["raw_row"] = repr(tx)
+    if variant == "wrong_network":
+        payload["network"] = "ethereum"
+    if variant == "wrong_scale":
+        payload["decimals"] = 9
+    if variant == "wrong_label":
+        payload["asset"] = "FOREIGN"
     batch = store.create_import_batch(ImportBatchCreate(source="solana_rpc", filename="synthetic.csv"))
     raw = store.add_raw_object(batch.batch_id, RawObjectCreate(payload_json=json.dumps(payload)))
     store.add_canonical_event(CanonicalEventCreate(
@@ -59,7 +70,10 @@ def insert(store, variant):
     BalanceLedgerBuilder(store).rebuild()
 
 
-@pytest.mark.parametrize("variant", ["valid", "mint", "owner", "error", "time", "quantity", "signature", "ambiguous"])
+@pytest.mark.parametrize("variant", [
+    "valid", "legacy", "wrong_case", "wrong_label", "wrong_network", "wrong_scale",
+    "mint", "owner", "error", "time", "quantity", "signature", "ambiguous",
+])
 def test_market_requires_unambiguous_archived_movement(tmp_path, variant):
     store = DuckDbStore(tmp_path / "synthetic.duckdb")
     insert(store, variant)
@@ -67,7 +81,7 @@ def test_market_requires_unambiguous_archived_movement(tmp_path, variant):
     service = MarketObservationService(store)
     with store.read_snapshot() as snapshot:
         plan, _ = service._plan(["IOT"], snapshot)
-    if variant == "valid":
+    if variant in ("valid", "legacy"):
         assert plan["IOT"].key("defillama", "daily") == "solana:" + MINT
     else:
         assert "IOT" not in plan

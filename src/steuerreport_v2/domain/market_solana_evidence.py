@@ -3,14 +3,16 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import json
 
-from steuerreport_v2.domain.asset_identity import TokenIdentity
+from steuerreport_v2.domain.asset_identity import TokenIdentity, identity_from_payload
 from steuerreport_v2.domain.solana_receipts import decode_base58, receipt_transaction
 from steuerreport_v2.importers.solana_history_mapper import transaction_rows
 
 
 def _match(payload, *, symbol, mint, quantity, event_time, signature, account, wallet):
+    # Legacy rows can carry an uppercased mint as their label. Never reverse
+    # that label into an address. The RPC balance must match the exact mint.
     if (payload.get("source") != "solana_rpc" or payload.get("event_type") != "token_transfer"
-            or payload.get("asset") != symbol or payload.get("tx_id") != signature
+            or payload.get("asset") not in (symbol, mint, mint.upper()) or payload.get("tx_id") != signature
             or payload.get("wallet_address") != account or (wallet and wallet != account)
             or len(decode_base58(account)) != 32 or len(decode_base58(signature)) != 64):
         raise ValueError("rpc_transfer_identity")
@@ -45,7 +47,13 @@ def _match(payload, *, symbol, mint, quantity, event_time, signature, account, w
                 scales.add(ui["decimals"])
     if len(scales) != 1:
         raise ValueError("rpc_transfer_scale")
-    return TokenIdentity("solana", mint, scales.pop())
+    decimals = scales.pop()
+    evidence = {"mint": mint, "decimals": decimals, **payload}
+    mapped = identity_from_payload(evidence, role="asset", source="solana_rpc", quantity=quantity)
+    actual = TokenIdentity("solana", mint, decimals)
+    if mapped != actual or payload.get("assetAddress") not in (None, "", mint):
+        raise ValueError("rpc_transfer_conflict")
+    return actual
 
 
 def archived_market_identity(con, symbol: str, mint: str) -> TokenIdentity | None:
