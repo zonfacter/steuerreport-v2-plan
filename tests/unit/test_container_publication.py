@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import urllib.error
 import tomllib
@@ -33,6 +34,22 @@ def test_release_versions_match_runtime_package_frontend_and_container_defaults(
     published = "0.2.0rc32" if ".dev" in version else version
     assert "steuerreport-v2:" + published in (root / "compose.ghcr.yml").read_text()
     assert "default: v" + published in (root / ".github/workflows/publish-image.yml").read_text()
+
+
+def test_release_build_and_pull_label_only_isolated_test_containers():
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/publish-image.yml").read_text(encoding="utf-8")
+    commands = [shlex.split(line) for line in workflow.splitlines()
+                if line.strip().startswith("docker run ") and "$CHECK_CONTAINER" in line]
+    assert [cmd[-1] for cmd in commands] == ["$LOCAL_IMAGE", "$IMAGE@$DIGEST"]
+    for cmd in commands:
+        assert cmd[cmd.index("--name") + 1] == "$CHECK_CONTAINER"
+        assert cmd[cmd.index("--label") + 1] == "steuerreport.ci.synthetic=$GITHUB_RUN_ID"
+        assert cmd[cmd.index("--network") + 1] == "none"
+        assert cmd[cmd.index("--mount") + 1] == "type=volume,destination=/state"
+        assert cmd.count("--mount") == 1 and "--read-only" in cmd
+        assert not ({"--publish", "-p", "-P", "--volume", "-v", "--privileged"} & set(cmd))
+    assert "steuerreport.ci.synthetic" not in (root / "Dockerfile").read_text(encoding="utf-8")
 
 
 def test_release_smoke_template_sources_match_generated_workbook():
