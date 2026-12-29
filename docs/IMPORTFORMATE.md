@@ -1,8 +1,10 @@
-# Importformate und Spaltenlayouts (0.2.0rc59)
+# Importformate und Spaltenlayouts (0.2.0rc60)
 
 Generiert aus den tatsaechlichen Importprofilen. Keine Zusage fuer beliebige Exporte eines Anbieters.
 
 ## Allgemeine Regeln
+
+- Crypto.com-Detailbelege für die MXC/BTC-Route erfordern den separaten lokalen Paketimport gemäß docs/CRYPTO_COM_BELEGE.md. Fotos gehören nicht in den CSV-Dialog.
 
 - Unterstuetzte Dateitypen: .csv, .xlsx und .xls. CSV: UTF-8 mit oder ohne BOM, Komma oder Semikolon als Trennzeichen. Bei Komma als Trennzeichen muessen Felder mit Kommas in doppelte Anfuehrungszeichen eingeschlossen sein. Keine PDF-, ZIP-, JSON-, ODS-, Bild- oder Wallet-Backup-Dateien; Umbenennen aendert das Format nicht.
 

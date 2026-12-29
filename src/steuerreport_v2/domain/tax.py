@@ -128,6 +128,7 @@ class TaxService:
     ) -> None:
         self.store = store
         self.valuation_recorder: TaxValuationRecorder | None = None
+        self.receipt_prices: dict[tuple[str, str], PricePoint] = {}
         self.service_swap_tax_mapping = ServiceSwapTaxMappingService(
             store,
             config_path=service_swap_tax_mapping_config_path,
@@ -158,6 +159,11 @@ class TaxService:
             "prices": [point.model_dump(mode="json") for asset in sorted(self.price_lookup._points)
                        for point in self.price_lookup._points[asset]],
             "fifo_scope": active_fifo_scope(self.store), "conversion_inputs": config_binding()}
+        if any(e["source"] == "crypto_com_receipts" for e in payload["events"]):
+            from steuerreport_v2.importers.cryptocom import records
+
+            with self.store.connect() as con:
+                payload["crypto_com_proof_sha256"] = [r.fingerprint() for _, _, r in records(con)]
         approved = bitget_spot_fifo_decisions(self.store)
         if approved:
             payload["bitget_spot_fifo_evidence_sha256"] = [item.evidence_sha256 for item in approved]
@@ -221,6 +227,10 @@ class TaxService:
         received_asset_first: bool = False,
         split_swap_values: bool = False,
     ) -> TaxRunResult:
+        from steuerreport_v2.domain.cryptocom_fifo import ReceiptFifo
+
+        routes = self.bind_receipt_prices(events)
+        receipts = ReceiptFifo(routes, events) if routes else None
         lots_by_asset: defaultdict[str, deque[TaxLot]] = defaultdict(deque)
         all_lots: list[TaxLot] = []
         tax_lines: list[TaxLine] = []
@@ -304,6 +314,8 @@ class TaxService:
                 unmatched.extend(missing)
                 continue
             event = operation
+            if receipts and receipts.process(self, event, lots_by_asset, all_lots, tax_lines):
+                continue
             deposit = escrow_deposits.pop(event.event_id, None)
             if deposit is not None:
                 # Globale Lose behalten bei internen Transfers ihren Kaufbeleg.
@@ -517,6 +529,8 @@ class TaxService:
         )
         tax_lines.extend(scoped_lines)
         unmatched.extend(scoped_unmatched)
+        if receipts:
+            receipts.finish(tax_lines, all_lots)
         return TaxRunResult(
             lots=all_lots,
             tax_lines=tax_lines,
@@ -1505,7 +1519,36 @@ class TaxService:
     def _asset_value_eur(self, asset: str, quantity: Decimal, at: datetime) -> Decimal | None:
         return self._valued_asset(asset, quantity, at)
 
+    def bind_receipt_prices(self, events: list[CanonicalEvent]):
+        from steuerreport_v2.domain.price_evidence import price_point_fingerprint
+        from steuerreport_v2.importers.cryptocom import active_routes
+
+        routes = active_routes(self.store, events)
+        self.receipt_prices = {}
+        for route in routes:
+            for event, observation in route.observations():
+                point, origin = observation.snapshot()
+                self.receipt_prices[event.event_id, point.asset] = point
+                if self.valuation_recorder is not None:
+                    self.valuation_recorder.origins[point.price_id] = (
+                        price_point_fingerprint(point), origin.model_dump_json(),
+                    )
+        return routes
+
+    def receipt_transfer_fee(self, event: CanonicalEvent) -> tuple[CanonicalEvent, Decimal]:
+        point = self.receipt_prices.get((event.event_id, event.asset))
+        fee = event.fee_quantity
+        if not point or not fee or fee <= 0 or event.fee_asset != event.asset:
+            raise ValueError("Crypto.com: Transfergebühr oder Kursnachweis fehlt.")
+        value = fee * point.price_eur
+        self._record_valuation(event, "fee", event.asset, fee, value, "historical_price",
+                               allocation="transfer_service", unit_price=point.price_eur, point=point)
+        return event.model_copy(update={"event_type": "fee", "quantity": -fee,
+                                         "fee_asset": None, "fee_quantity": None}), value
+
     def _swap_market_price(self, event: CanonicalEvent, asset: str) -> PricePoint | None:
+        if point := self.receipt_prices.get((event.event_id, asset)):
+            return point
         return self.price_lookup.at_or_before(
             asset, event.event_time, allow_derived=event.source.strip().lower() != "solana_rpc",
         )

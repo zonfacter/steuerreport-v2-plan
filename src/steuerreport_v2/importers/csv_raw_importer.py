@@ -89,6 +89,8 @@ class CsvRawImporter:
         allow_binance_history_overlap: bool = False,
     ) -> ImportBatch:
         source = self.canonical_source(source)
+        if source.strip().lower() == "crypto_com_receipts":
+            raise ValueError("Crypto.com benötigt das geprüfte Belegpaket.")
         if source.strip().lower() == "binance":
             with BINANCE_SPOT_IMPORT_LOCK:
                 return self._import_rows_locked(

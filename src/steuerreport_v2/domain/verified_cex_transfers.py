@@ -240,13 +240,25 @@ def verified_cex_transfers(
     require_approved_originals: bool = False,
 ) -> dict[str, VerifiedCexTransfer]:
     """Return pairs indexed by both existing event IDs; ignore incomplete or competing evidence."""
+    from steuerreport_v2.importers.cryptocom import active_routes
+
+    pairs = {}
+    for route in active_routes(store, events):
+        proof = route.record
+        for source, target, tx, sha in (
+            (route.funding, route.deposit, proof.chain.eth_tx, proof.chain.eth_sha256),
+            (route.withdrawal, route.credit, proof.chain.btc_tx, proof.chain.btc_sha256),
+        ):
+            pair = VerifiedCexTransfer(source, target, tx, (proof.fingerprint(), sha))
+            pairs[source.event_id] = pairs[target.event_id] = pair
+
     eligible: defaultdict[str, list[CanonicalEvent]] = defaultdict(list)
     for event in events:
         if (event.source in _ENDPOINTS and event.asset == "USDT" and event.raw_object_id
                 and event.event_type in {"transfer", "unknown"} and (event.account or "").startswith("connection:")):
             eligible[event.raw_object_id].append(event)
     if not eligible:
-        return _add_legacy_transfers(store, events, {}, require_approved_originals)
+        return _add_legacy_transfers(store, events, pairs, require_approved_originals)
     with store.connect() as con:
         rows = con.execute(
             """select r.raw_object_id, b.connection_id, b.import_context_json, b.source, b.filename, b.batch_id,
@@ -306,7 +318,6 @@ def verified_cex_transfers(
         except (HistoryFetchError, ValueError, TypeError, KeyError, AttributeError):
             continue
         groups[(fact.network, fact.tx_id)].append((event, fact, original_sha256))
-    pairs = {}
     for group in groups.values():
         if len(group) != 2:
             continue

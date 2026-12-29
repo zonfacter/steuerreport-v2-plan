@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.2.0rc60 - 2026-12-29 (Releasekandidat / Release candidate)
+
+### Deutsch
+
+- Der [lokale Belegimport](docs/CRYPTO_COM_BELEGE.md) führt die historische MXC-Auszahlung bei Pionex, den Tausch in BTC bei Crypto.com und die Binance-Gutschrift zusammen. Die Regel gleicht die Originalzeilen und beide Blockchain-Auszüge vor der Übernahme erneut ab.
+- Die Gutschrift zählt einmal. Der zusätzliche Kontoauszug und das bisherige EUR-Ersatzlos bleiben als Belege erhalten. Eine erneute Verarbeitung derselben Eingaben erzeugt keine weiteren Lose.
+- Die FIFO-Berechnung führt die Anschaffungshistorie fort und ordnet beide Auszahlungsgebühren dem jeweiligen Quellkonto zu. Die Kursdetails zeigen getrennte Marktwerte für Erlös und Anschaffung, abgeschlossene Minutenkurse und die verwendete EUR-Umrechnung.
+- Die Regel gilt für die dokumentierte Route mit historischem ERC-20-MXC. Eine spätere Tokenmigration, der allgemeine Crypto.com-CSV-Import und eine automatische steuerliche Freigabe sind nicht enthalten.
+
+### English
+
+- The [offline receipt importer](docs/CRYPTO_COM_BELEGE.md) reconciles the historical MXC withdrawal from Pionex, the BTC swap on Crypto.com and the Binance credit. It rechecks the original rows and both blockchain records before applying the import.
+- The credit is counted once. The additional account statement and the temporary EUR opening lot remain available as evidence. Reprocessing the same inputs creates no additional lots.
+- FIFO carries the acquisition history across accounts and charges each withdrawal fee to its source account. Valuation details show separate proceeds and acquisition values, completed one-minute candles and the EUR conversion.
+- The rule covers the documented legacy ERC-20 MXC route. Later token migrations, a general Crypto.com CSV importer and automatic tax approval are outside this release.
+
+[Versionshinweise und Überblick seit rc47 / Release notes and summary since rc47](docs/RELEASE_0.2.0rc60.md)
+
 ## 0.2.0rc59 - 2026-12-29 (Releasekandidat)
 
 - Im Dashboard zeigt die aufklappbare Übersicht „Börsenprodukte“ auch Produkte aus der Marktprüfung, die in der bewerteten Bestandsliste fehlen. Die Suche filtert bestätigte Produkte und offene Nachweise gemeinsam.
