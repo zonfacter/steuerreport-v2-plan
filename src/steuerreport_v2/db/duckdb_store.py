@@ -1245,6 +1245,18 @@ class DuckDbStore:
             ).fetchone()
             if existing is None:
                 return False
+            if existing[0] in {"crypto_com_receipts", "pionex", "binance", "manual-csv"}:
+                from steuerreport_v2.importers.cryptocom import before_delete
+
+                con.execute("begin transaction")
+                try:
+                    before_delete(self, con, batch_id)
+                    self._delete_import_batch(con, batch_id)
+                    con.execute("commit")
+                except Exception:
+                    con.execute("rollback")
+                    raise
+                return True
             if existing[0] != "helium":
                 self._delete_import_batch(con, batch_id)
                 return True

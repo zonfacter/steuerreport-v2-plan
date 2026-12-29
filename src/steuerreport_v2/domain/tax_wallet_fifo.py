@@ -937,6 +937,10 @@ class WalletFifoPreviewService:
         spending = {eid: s.reserve_pool for s in settled for eid in s.execution_ids}
         events = order_by_reserve(self._events_with_source_timezone_utc(canonical_events), settled)
         verified_transfers = verified_cex_transfers(self.store, events)
+        receipt_fees = {
+            event.event_id for route in self.tax_service.bind_receipt_prices(events)
+            for event in (route.funding, route.withdrawal)
+        }
         withdrawal_times = {
             pair.source.event_id: pair.replay_source_at for pair in verified_transfers.values()
             if pair.replay_source_at is not None
@@ -1155,6 +1159,15 @@ class WalletFifoPreviewService:
                         source_event=source, target_event=target, asset=asset, quantity=target.quantity,
                         source_lots=lots_by_pool_asset[(source_pool, asset)], target_lots=deque(),
                     )
+                    if source.event_id in receipt_fees:
+                        fee, value = self.tax_service.receipt_transfer_fee(source)
+                        fee_lines, fee_missing = self._consume(
+                            event=fee, pool_id=source_pool, asset=asset, quantity=-fee.quantity,
+                            proceeds_total=value, lots=lots_by_pool_asset[(source_pool, asset)],
+                            reason="cross_cex_transfer_fee_without_lot",
+                        )
+                        tax_lines.extend(fee_lines)
+                        missing.extend(fee_missing)
                     reserved_cex_lots[target.event_id] = (moved, bool(missing))
                     unmatched.extend(missing)
                 else:
@@ -1167,7 +1180,8 @@ class WalletFifoPreviewService:
                     transfers.append(WalletFifoTransferTrace(
                         tx_id=verified_transfer.tx_id, asset=asset, event_time=target.event_time,
                         source_pool_id=source_pool, target_pool_id=target_pool, quantity=target.quantity,
-                        fee_quantity=Decimal("0"), lots_moved=len(moved),
+                        fee_quantity=source.fee_quantity if source.event_id in receipt_fees else Decimal("0"),
+                        lots_moved=len(moved),
                         carried_cost_basis_eur=sum((lot.cost_basis_eur_total for lot in moved), Decimal("0")),
                         status=("cross_cex_transfer_evidence_partial_with_lot_gap" if incomplete
                                 else "cross_cex_transfer_evidence_complete"),

@@ -112,6 +112,11 @@ class RawNormalizer:
         batch = self.store.get_import_batch(batch_id)
         if batch is None:
             raise ValueError(f"unknown import batch: {batch_id}")
+        if batch.source == "crypto_com_receipts":
+            from steuerreport_v2.importers.cryptocom import replay_bundle
+
+            events = replay_bundle(self.store, batch_id)
+            return events, NormalizationReport(batch_id, batch.raw_object_count, len(events), 0)
         is_cross_margin = (
             batch.source == "bitget" and batch.import_context.get("product_scope") == "cross_margin"
             and bitget_scoped_account(batch.connection_id, batch.import_context) is not None
@@ -143,15 +148,20 @@ class RawNormalizer:
         batch_id = batch.batch_id
         anchors = helium_fifo_replay_anchors(self.store, batch_id) if batch.source == "solana_rpc" else {}
         previous = self._previous_solana_exclusions(batch_id) if batch.source == "solana_rpc" else set()
+        receipt_rules = {}
         if batch.source != "helium" and not anchors:
             with self.store.connect() as con:
+                if batch.source in {"pionex", "binance", "manual-csv"}:
+                    from steuerreport_v2.importers.cryptocom import replay_rules
+
+                    receipt_rules = replay_rules(con, batch_id)
                 con.execute(
                     "update raw_import_batches set status = 'loaded' where batch_id = ? and status = 'normalized'",
                     [batch_id],
                 )
             # Invalidate success before parsing. Only a batch that actually
             # carries historical evidence needs a transactional replacement.
-            if not keep_cross_margin_ids and not previous and not support:
+            if not keep_cross_margin_ids and not previous and not support and not receipt_rules:
                 self.store.delete_canonical_events_for_batch(batch_id)
         existing_raw_ids = (
             {event.raw_object_id for event in self.store.list_canonical_events(batch_id)}
@@ -259,6 +269,10 @@ class RawNormalizer:
             events = reconcile_support_spot(
                 self.store, batch_id, str(batch.connection_id), bound_account, payloads, self._canonical_asset,
             )
+        elif receipt_rules:
+            from steuerreport_v2.importers.cryptocom import replay_originals
+
+            events = replay_originals(self.store, batch_id, payloads, receipt_rules)
         elif batch.source == "helium":
             events = self._replace_helium_batch(batch_id, event_rows)
         elif anchors or previous:

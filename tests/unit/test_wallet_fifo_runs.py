@@ -1197,11 +1197,11 @@ def test_wallet_fifo_normalizes_naive_source_event_times_to_utc(tmp_path):
 
 def test_wallet_fifo_uses_manual_cex_deposit_as_cost_evidence_not_second_pool(tmp_path):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
-    txid = "dcbc4efebeba49a324702c4c557fcfa375e7edc1ce824c849b2bc82ef9088d5e"
+    txid = "ab" * 32
     binance_batch = store.create_import_batch(
         ImportBatchCreate(
             source="binance",
-            filename="Binance-Deposit-History-202605061836(UTC+2)_test.xlsx",
+            filename="Binance-Deposit-History-demo(UTC+2)_test.xlsx",
             file_hash="binance-btc-deposit",
         )
     )
@@ -1214,13 +1214,13 @@ def test_wallet_fifo_uses_manual_cex_deposit_as_cost_evidence_not_second_pool(tm
             row_number=1,
             payload_json=json.dumps(
                 {
-                    "Address": "1KsYCTB1KgzLUz752NkEj9tnXUguaxaWox",
-                    "Amount": "0.01036997",
+                    "Address": "synthetic-btc-recipient",
+                    "Amount": "0.00876543",
                     "Coin": "BTC",
                     "Network": "BTC",
                     "Status": "Completed",
                     "TXID": txid,
-                    "Time": "23-06-09 20:30:41",
+                    "Time": "23-08-03 14:28:15",
                 }
             ),
         ),
@@ -1232,10 +1232,10 @@ def test_wallet_fifo_uses_manual_cex_deposit_as_cost_evidence_not_second_pool(tm
             payload_json=json.dumps(
                 {
                     "Account": "Spot",
-                    "Change": "0.01036997",
+                    "Change": "0.00876543",
                     "Coin": "BTC",
                     "Operation": "Deposit",
-                    "Time": "23-06-09 20:31:04",
+                    "Time": "23-08-03 14:28:38",
                 }
             ),
         ),
@@ -1247,10 +1247,10 @@ def test_wallet_fifo_uses_manual_cex_deposit_as_cost_evidence_not_second_pool(tm
             payload_json=json.dumps(
                 {
                     "account": "binance",
-                    "amount": "0.01036997",
+                    "amount": "0.00876543",
                     "asset": "BTC",
                     "quote_asset": "EUR",
-                    "quote_quantity": "254.942392828916",
+                    "quote_quantity": "222.123456789012",
                     "source_ref": txid,
                     "type": "deposit",
                 }
@@ -1262,41 +1262,41 @@ def test_wallet_fifo_uses_manual_cex_deposit_as_cost_evidence_not_second_pool(tm
             CanonicalEventCreate(
                 source="binance",
                 source_ref=txid,
-                event_time=datetime(2023, 6, 9, 20, 30, 41, tzinfo=timezone.utc),
+                event_time=datetime(2023, 8, 3, 14, 28, 15, tzinfo=timezone.utc),
                 event_type="transfer",
                 asset="BTC",
-                quantity=Decimal("0.01036997"),
+                quantity=Decimal("0.00876543"),
                 tx_id=txid,
                 account="binance",
                 raw_object_id=deposit_raw.raw_object_id,
             ),
             CanonicalEventCreate(
                 source="binance",
-                event_time=datetime(2023, 6, 9, 20, 31, 4, tzinfo=timezone.utc),
+                event_time=datetime(2023, 8, 3, 14, 28, 38, tzinfo=timezone.utc),
                 event_type="transfer",
                 asset="BTC",
-                quantity=Decimal("0.01036997"),
+                quantity=Decimal("0.00876543"),
                 account="Spot",
                 raw_object_id=internal_raw.raw_object_id,
             ),
             CanonicalEventCreate(
                 source="manual-csv",
-                event_time=datetime(2023, 6, 9, 20, 30, 41, tzinfo=timezone.utc),
+                event_time=datetime(2023, 8, 3, 14, 28, 15, tzinfo=timezone.utc),
                 event_type="transfer",
                 asset="BTC",
-                quantity=Decimal("0.01036997"),
+                quantity=Decimal("0.00876543"),
                 quote_asset="EUR",
-                quote_quantity=Decimal("254.942392828916"),
-                tx_id="manual-opening:binance-btc-deposit-2023-06-09",
+                quote_quantity=Decimal("222.123456789012"),
+                tx_id="manual-opening:binance-btc-deposit-2023-08-03",
                 account="binance",
                 raw_object_id=manual_raw.raw_object_id,
             ),
             CanonicalEventCreate(
                 source="binance",
-                event_time=datetime(2023, 6, 10, 18, 45, 4, tzinfo=timezone.utc),
+                event_time=datetime(2023, 8, 4, 12, 20, 3, tzinfo=timezone.utc),
                 event_type="trade",
                 asset="BTC",
-                quantity=Decimal("-0.01036997"),
+                quantity=Decimal("-0.00876543"),
                 quote_asset="EUR",
                 quote_quantity=Decimal("300"),
                 account="Spot",
@@ -1314,7 +1314,7 @@ def test_wallet_fifo_uses_manual_cex_deposit_as_cost_evidence_not_second_pool(tm
     )
     assert any(trace.status == "evidence_mirror_excluded" for trace in state.transfer_traces)
     assert len(state.tax_lines) == 1
-    assert state.tax_lines[0].acquisition_cost_eur == Decimal("254.942392828916")
+    assert state.tax_lines[0].acquisition_cost_eur == Decimal("222.123456789012")
     assert all(lot.pool_id != "manual-csv:binance" for lot in state.open_lots)
 
 

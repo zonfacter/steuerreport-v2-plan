@@ -55,6 +55,9 @@ class BalanceLedgerBuilder:
         entries: list[BalanceLedgerEntry] = []
 
         for event in events:
+            if (event.event_type == "unknown" and not event.quantity and not event.fee_quantity
+                    and (event.source_ref or "").startswith("crypto-com-erc20-btc-v1:")):
+                continue
             transfer = verified_transfers.get(event.event_id)
             if transfer and transfer.source.event_id == event.event_id:
                 event = transfer.source

@@ -238,7 +238,8 @@ class PriceCoverageService:
         result: dict[tuple[str, int, str, str, str], _MissingAccumulator] = {}
         with self.store.connect() as con:
             rows = con.execute(
-                self._missing_price_query(
+                *self._missing_price_query(
+                    con,
                     """
                     req.asset,
                     date_part('year', req.event_time)::integer as year,
@@ -291,7 +292,8 @@ class PriceCoverageService:
         result: dict[tuple[str, date, str, str, str], _RequirementAccumulator] = {}
         with self.store.connect() as con:
             rows = con.execute(
-                self._missing_price_query(
+                *self._missing_price_query(
+                    con,
                     """
                     req.asset,
                     cast(req.event_time as date) as price_date,
@@ -340,10 +342,26 @@ class PriceCoverageService:
 
     def _missing_price_query(
         self,
+        con,
         select_clause: str,
         group_by_clause: str,
         order_by_clause: str,
-    ) -> str:
+    ) -> tuple[str, list[list[str]]]:
+        from steuerreport_v2.importers.cryptocom import receipt_price_bindings
+
+        # A receipt is proof only for its own event. Never turn it into a
+        # shared ticker/day price, even for a second trade in the same minute.
+        bindings = receipt_price_bindings(con)
+        params: list[list[str]] = []
+        receipt_filter = ""
+        if bindings:
+            params = [[key for key, _ in bindings], [asset for _, asset in bindings]]
+            receipt_filter = """
+                and not exists (
+                    select 1 from (select unnest(?::varchar[]) as event_id, unnest(?::varchar[]) as asset) p
+                    where p.event_id = req.event_id and p.asset = req.asset
+                )
+            """
         eligible = eligible_price_sql(
             price="price",
             event_time="req.event_time",
@@ -410,9 +428,10 @@ class PriceCoverageService:
                 where upper(price.asset) = req.asset
                   and {eligible}
             )
+            {receipt_filter}
             group by {group_by_clause}
             order by {order_by_clause}
-            """
+            """, params
 
     @staticmethod
     def _tax_value_event_types_sql() -> str:
@@ -420,9 +439,14 @@ class PriceCoverageService:
         return f"({values})"
 
     def _has_acceptable_price(self, asset: str, event: CanonicalEvent) -> bool:
-        return self.lookup.at_or_before(
+        if self.lookup.at_or_before(
             asset, event.event_time, allow_derived=event.source.strip().lower() != "solana_rpc",
-        ) is not None
+        ) is not None:
+            return True
+        from steuerreport_v2.importers.cryptocom import receipt_price_bindings
+
+        with self.store.connect() as con:
+            return (event.event_id, asset.upper()) in receipt_price_bindings(con)
 
     @staticmethod
     def issue_scope(
