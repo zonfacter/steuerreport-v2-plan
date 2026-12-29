@@ -12,12 +12,34 @@ import type { SourceList, Status } from "./types";
 type Portfolio = { total_value_eur: string; positions: { asset: string; balance_source?: string }[]; unpriced_live_assets?: Record<string, string[]>; asset_summary: DashboardAsset[]; missing_price_assets: string[]; valuation_coverage_status?: "complete" | "partial" | "empty"; price_selection_diagnostics?: DashboardPriceDiagnostic[] };
 type Cockpit = { generated_at: string; portfolio_performance: { live_value_eur: string | null; calculated_value_eur: string }; live_reconciliation: { latest_live_snapshot_at: string | null; stored_live_connectors: number; missing_wallets: string[] }; price_coverage: { total_assets: number; priced_assets: number; coverage_pct: string; missing_assets: string[] }; methodology: string };
 type History = { points: { date: string; as_of: string; total_value_eur: string; positions_count: number; valued_positions_count?: number | null; missing_price_assets: string[] }[]; methodology: string };
+function ExchangeProducts({ data, query }: { data?: MarketObservations; query: string }) {
+  // Das Kursjournal kann Produkte außerhalb der Portfolio-Bewertung enthalten.
+  const matches = (symbol: string) => symbol.toLocaleLowerCase("de").includes(query);
+  const confirmed = Object.entries(data?.exchange_products ?? {}).filter(([key]) => matches(key)).sort(byAsset);
+  const pending = Object.entries(data?.exchange_gaps ?? {}).filter(([key]) => matches(key)).sort(byAsset);
+  function byAsset([a]: [string, unknown], [b]: [string, unknown]) { return a.localeCompare(b, "de"); }
+  if (!confirmed.length && !pending.length) return null;
+  return <details className="wsTechnical">
+    <summary>Börsenprodukte · {confirmed.length} bestätigt · {pending.length} offen</summary>
+    <p>Die Prüfung umfasst auch Produkte außerhalb der Bestandsliste. Sie belegt die Zuordnung für den Kursabruf. Ein aktueller Kurs oder ein zusätzlicher Bestand folgt daraus nicht.</p>
+    {pending.length > 0 && <ul>{pending.map(([asset, gaps]) =>
+      <li key={asset}><strong>{asset}</strong> · {marketGapText(gaps)}</li>)}</ul>}
+    {confirmed.length > 0 && <div className="wsTableScroll"><table aria-label="Bestätigte Börsenprodukte">
+      <thead><tr><th>Asset</th><th>Geprüfte Quellen</th><th>Marktkennung</th><th>Regel</th></tr></thead>
+      <tbody>{confirmed.map(([asset, product]) => <tr key={asset}>
+        <th scope="row">{asset}</th><td>{product.sources.join(" · ")}</td>
+        <td style={{ overflowWrap: "anywhere" }}>{product.provider_id}</td><td>{product.rule}</td>
+      </tr>)}</tbody>
+    </table></div>}
+  </details>;
+}
+
 export function DashboardWorkspace() {
   const { view, set, search, setSearch, reset } = useViewState("dashboard");
   const q = useDebounced(search).toLocaleLowerCase("de");
   const portfolio = useResource<Portfolio>("dashboard-portfolio", (signal) => readApi("/api/v1/portfolio/snapshot", signal));
   const holdings = view.tab === "holdings";
-  const market = useResource<MarketObservations>(holdings && portfolio.data?.asset_summary.length ? "dashboard-market-observations" : null,
+  const market = useResource<MarketObservations>(holdings && portfolio.data ? "dashboard-market-observations" : null,
     (signal) => readApi("/api/v1/prices/market-observations", signal));
   // Give stored quotes a head start on first paint. Never pause a running annual review on refresh.
   const [started, setStarted] = useState(!holdings);
@@ -115,6 +137,7 @@ export function DashboardWorkspace() {
         <summary>Marktkurse aktualisieren und Tagesabruf einstellen</summary>
         {openedMarket && <ManualMarketRefresh />}
       </details>
+      {!market.stale && <ExchangeProducts data={market.data} query={q} />}
       {portfolio.data?.asset_summary.length ? <><div className="wsSummaryLine"><span>Marktbeobachtungen sind Kurse je Einheit und werden separat vom gespeicherten Bewertungswert angezeigt.</span><button type="button" onClick={() => navigateView("portfolio", { tab: "prices" })}>Zum manuellen Kursabruf</button></div><ResourceNotice resource={market} label="Marktbeobachtungen" /></> : null}
       {portfolio.data && (assets.length ? <div className="wsTableScroll"><table><thead><tr><th>Asset</th><th>Gespeicherte Menge</th><th>Gespeicherter Bewertungswert</th><th>Gespeicherter Kursstand</th><th>Marktbeobachtung</th></tr></thead><tbody>{assets.slice((page - 1) * view.size, page * view.size).map((row) => {
       const diagnostic = diagnosticsByAsset.get(row.asset);

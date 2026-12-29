@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.0rc59 - 2026-12-29 (Releasekandidat)
+
+- Im Dashboard zeigt die aufklappbare Übersicht „Börsenprodukte“ auch Produkte aus der Marktprüfung, die in der bewerteten Bestandsliste fehlen. Die Suche filtert bestätigte Produkte und offene Nachweise gemeinsam.
+- Angezeigt werden die Marktkennung, die geprüften Quellen und die Regelversion. Bei einer offenen Migration nennt die Übersicht den fehlenden Nachweis. Die Ansicht ändert weder Bestände noch Steuerwerte.
+
 ## 0.2.0rc58 - 2026-12-29 (Releasekandidat)
 
 - Die Marktansicht prüft Börsenprodukte aus Originalen von Binance, Binance Simple Earn, Bitget und Pionex. Sie zeigt die Quellen, die Regelversion und die Marktkennung an.
