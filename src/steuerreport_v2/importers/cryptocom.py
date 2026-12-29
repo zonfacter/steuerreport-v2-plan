@@ -224,6 +224,10 @@ def active_routes(store: DuckDbStore, events: list[CanonicalEvent]) -> list[Acti
         return []
     with store.connect() as con:
         stored = records(con)
+    return _match_routes(stored, events)
+
+
+def _match_routes(stored: list[tuple[str, str, Route]], events: list[CanonicalEvent]) -> list[ActiveRoute]:
     wanted = {a.event.raw_object_id for _, _, route in stored for a in route.anchors()}
     wanted.update(raw_id for _, raw_id, _ in stored)
     found: dict[str, list[CanonicalEvent]] = {}
@@ -246,7 +250,7 @@ def active_routes(store: DuckDbStore, events: list[CanonicalEvent]) -> list[Acti
     return result
 
 
-def _require_current(con, expected: list[CanonicalEventCreate]) -> None:
+def _require_current(con, expected: list[CanonicalEventCreate]) -> list[CanonicalEvent]:
     raw_ids = [item.raw_object_id for item in expected]
     rows = con.execute("""
         select e.* from canonical_events e where e.raw_object_id in (select unnest(?))
@@ -258,6 +262,21 @@ def _require_current(con, expected: list[CanonicalEventCreate]) -> None:
     require(not con.execute("""
         select 1 from ai_correction_overrides where kind='event' and target_id in (select unnest(?)) limit 1
     """, [[event.event_id for event in events]]).fetchone(), "Vorhandene Korrektur zuerst prüfen.")
+    return events
+
+
+def receipt_price_bindings(con) -> list[tuple[str, str]]:
+    """Nur die im selben Datenstand geprüften Paare aus Buchung und Kurs zulassen."""
+    stored = records(con)
+    if not stored:
+        return []
+    expected = [entry for _, raw_id, route in stored for entry in (*route.projected(), *route.events(raw_id))]
+    events = _require_current(con, expected)
+    return [
+        (event.event_id, observation.snapshot()[0].asset)
+        for route in _match_routes(stored, events)
+        for event, observation in route.observations()
+    ]
 
 
 def _prepare(store: DuckDbStore, con, directory: Path) -> tuple[Route, str | None]:

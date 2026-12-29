@@ -8,7 +8,7 @@
 
 Der neue [lokale Belegimport](CRYPTO_COM_BELEGE.md) verarbeitet den Weg von historischem MXC auf Ethereum über Crypto.com zu einem Binance-Spotkonto. Er führt die Pionex-Auszahlung, die drei Crypto.com-Detailbelege und die Binance-Originale zusammen. Die Vorschau zeigt Mengen, Gebühren, Zeitpunkte und Kurse. Die Übernahme liest die Originale erneut und erzeugt eine eigene berechnete Datenbankkopie.
 
-Der Tausch erzeugt ein BTC-Los mit dem tatsächlichen Anschaffungszeitpunkt. Die nachgewiesene Einzahlung ersetzt den vorläufigen EUR-Ansatz. Der parallele Kontoauszug hat keine zweite Bestandswirkung. Beide Auszahlungsgebühren verbrauchen getrennt Einheiten aus den zugehörigen Quelllosen. Der Kursnachweis verknüpft die letzte vollständig abgeschlossene Handelsminute und bei USD-Kursen den Tagesreferenzkurs der EZB mit der konkreten Buchung.
+Der Tausch erzeugt ein BTC-Los mit dem tatsächlichen Anschaffungszeitpunkt. Die nachgewiesene Einzahlung ersetzt den vorläufigen EUR-Ansatz. Der parallele Kontoauszug hat keine zweite Bestandswirkung. Beide Auszahlungsgebühren verbrauchen getrennt Einheiten aus den zugehörigen Quelllosen. Der Kursnachweis verknüpft die letzte vollständig abgeschlossene Handelsminute und bei USD-Kursen den Tagesreferenzkurs der EZB mit der konkreten Buchung. Jahresprüfung und Kursabruf berücksichtigen diesen Nachweis nur für die zugehörige Buchung.
 
 ### Seit der letzten öffentlichen Version rc47
 
@@ -28,7 +28,7 @@ Das Paket setzt transkribierte Detailbelege und passende Altimporte voraus. Prü
 
 The new [offline receipt importer](CRYPTO_COM_BELEGE.md) handles legacy MXC on Ethereum routed through Crypto.com to a Binance Spot account. It reconciles the Pionex withdrawal, three Crypto.com transaction details and the Binance records. The preview shows amounts, fees, timestamps and prices. Applying it checks the original files again and produces a separate recalculated database copy.
 
-The swap creates a BTC lot at its actual acquisition time. The verified credit replaces the provisional EUR cost basis. The second account statement has no additional balance impact. Each withdrawal fee consumes units from the corresponding source lots. Each valuation links to the last fully completed trading minute and, for USD quotes, the daily ECB reference rate.
+The swap creates a BTC lot at its actual acquisition time. The verified credit replaces the provisional EUR cost basis. The second account statement has no additional balance impact. Each withdrawal fee consumes units from the corresponding source lots. Each valuation links to the last fully completed trading minute and, for USD quotes, the daily ECB reference rate. Annual checks and price requests apply this evidence only to the matching transaction.
 
 ### Since the last public version rc47
 

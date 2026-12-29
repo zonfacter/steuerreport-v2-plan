@@ -210,12 +210,13 @@ class HistoricalPriceService:
                   and nullif(trim(json_extract_string(r.payload_json, '$."Period Start (UTC)"')), '') is not null
             )
         """
-        sql = PriceCoverageService(self.store)._missing_price_query(
-            f"req.asset, cast(req.event_time as date), req.source, req.event_type, req.role, "
-            f"{year} as reporting_year, count(*), bool_and({issuer_monthly_requirement})",
-            "1,2,3,4,5,6", "1,2,3,4,5,6")
         with self.store.connect() as con:
-            rows = con.execute(sql).fetchall()
+            sql, params = PriceCoverageService(self.store)._missing_price_query(
+                con,
+                f"req.asset, cast(req.event_time as date), req.source, req.event_type, req.role, "
+                f"{year} as reporting_year, count(*), bool_and({issuer_monthly_requirement})",
+                "1,2,3,4,5,6", "1,2,3,4,5,6")
+            rows = con.execute(sql, params).fetchall()
         result = {}
         issuer_days = {}
         for asset, day, source, event_type, role, reporting_year, count, issuer_monthly in rows:

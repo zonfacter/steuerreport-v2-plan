@@ -484,37 +484,39 @@ class TaxYearService:
     def _payment_missing_price_groups_by_year(self) -> dict[int, int]:
         if self._payment_missing_price_groups_cache is not None:
             return self._payment_missing_price_groups_cache
-        query = PriceCoverageService(self.store)._missing_price_query(
-            f"""
-            {reporting_year_sql("req.event_time")} as year,
-            req.asset,
-            req.source,
-            req.event_type,
-            req.role
-            """,
-            f"""
-            {reporting_year_sql("req.event_time")},
-            req.asset,
-            req.source,
-            req.event_type,
-            req.role
-            """,
-            """
-            year,
-            req.asset,
-            req.source,
-            req.event_type,
-            req.role
-            """,
-        )
         with self.store.connect() as con:
+            query, params = PriceCoverageService(self.store)._missing_price_query(
+                con,
+                f"""
+                {reporting_year_sql("req.event_time")} as year,
+                req.asset,
+                req.source,
+                req.event_type,
+                req.role
+                """,
+                f"""
+                {reporting_year_sql("req.event_time")},
+                req.asset,
+                req.source,
+                req.event_type,
+                req.role
+                """,
+                """
+                year,
+                req.asset,
+                req.source,
+                req.event_type,
+                req.role
+                """,
+            )
             rows = con.execute(
                 f"""
                 select year, count(*)::integer as groups_count
                 from ({query}) missing_groups
                 group by year
                 order by year
-                """
+                """,
+                params,
             ).fetchall()
         self._payment_missing_price_groups_cache = {
             int(year): int(groups_count or 0) for year, groups_count in rows

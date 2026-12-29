@@ -2635,13 +2635,13 @@ def test_wallet_fifo_provenance_closure_documents_manual_cex_deposit_history(tmp
             payload_json=json.dumps(
                 {
                     "account": "binance",
-                    "amount": "0.01036997",
+                    "amount": "0.00876543",
                     "asset": "BTC",
                     "quote_asset": "EUR",
-                    "quote_quantity": "254.942392828916",
+                    "quote_quantity": "222.123456789012",
                     "source_ref": "btc-chain-tx",
-                    "time": "2023-06-09T20:30:41Z",
-                    "tx_id": "manual-opening:binance-btc-deposit-2023-06-09",
+                    "time": "2023-08-03T14:28:15Z",
+                    "tx_id": "manual-opening:binance-btc-deposit-2023-08-03",
                     "type": "deposit",
                 }
             ),
@@ -2660,13 +2660,13 @@ def test_wallet_fifo_provenance_closure_documents_manual_cex_deposit_history(tmp
             row_number=1,
             payload_json=json.dumps(
                 {
-                    "Address": "1KsYCTB1KgzLUz752NkEj9tnXUguaxaWox",
-                    "Amount": "0.01036997",
+                    "Address": "synthetic-btc-recipient",
+                    "Amount": "0.00876543",
                     "Coin": "BTC",
                     "Network": "BTC",
                     "Status": "Completed",
                     "TXID": "btc-chain-tx",
-                    "Time": "23-06-09 20:30:41",
+                    "Time": "23-08-03 14:28:15",
                 }
             ),
         ),
@@ -2676,34 +2676,34 @@ def test_wallet_fifo_provenance_closure_documents_manual_cex_deposit_history(tmp
             CanonicalEventCreate(
                 source="binance",
                 source_ref="btc-chain-tx",
-                event_time=datetime(2023, 6, 9, 20, 30, 41, tzinfo=timezone.utc),
+                event_time=datetime(2023, 8, 3, 14, 28, 15, tzinfo=timezone.utc),
                 event_type="transfer",
                 asset="BTC",
-                quantity=Decimal("0.01036997"),
+                quantity=Decimal("0.00876543"),
                 account="binance",
                 tx_id="btc-chain-tx",
                 raw_object_id=deposit_raw.raw_object_id,
             ),
             CanonicalEventCreate(
                 source="manual-csv",
-                event_time=datetime(2023, 6, 9, 20, 30, 41, tzinfo=timezone.utc),
+                event_time=datetime(2023, 8, 3, 14, 28, 15, tzinfo=timezone.utc),
                 event_type="transfer",
                 asset="BTC",
-                quantity=Decimal("0.01036997"),
+                quantity=Decimal("0.00876543"),
                 quote_asset="EUR",
-                quote_quantity=Decimal("254.942392828916"),
+                quote_quantity=Decimal("222.123456789012"),
                 account="binance",
-                tx_id="manual-opening:binance-btc-deposit-2023-06-09",
+                tx_id="manual-opening:binance-btc-deposit-2023-08-03",
                 raw_object_id=manual_raw.raw_object_id,
             ),
             CanonicalEventCreate(
                 source="manual-csv",
-                event_time=datetime(2023, 6, 10, tzinfo=timezone.utc),
+                event_time=datetime(2023, 8, 4, tzinfo=timezone.utc),
                 event_type="trade",
                 asset="USDT",
                 quantity=Decimal("300"),
                 quote_asset="BTC",
-                quote_quantity=Decimal("0.01036997"),
+                quote_quantity=Decimal("0.00876543"),
                 account="binance",
             ),
         ]
@@ -2723,7 +2723,7 @@ def test_wallet_fifo_provenance_closure_documents_manual_cex_deposit_history(tmp
     assert not any(
         item.blocker_type == "review_required"
         and item.asset == "BTC"
-        and item.quantity_total == Decimal("0.01036997")
+        and item.quantity_total == Decimal("0.00876543")
         for year in backlog.years
         for item in year.items
     )

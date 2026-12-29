@@ -165,6 +165,43 @@ def test_projection_reimport_rebuild_restore_and_delete(tmp_path):
     assert s.list_canonical_events() == before
 
 
+def test_receipt_prices_cover_only_the_bound_event_in_all_reports(tmp_path):
+    from steuerreport_v2.domain.historical_prices import HistoricalPriceService
+    from steuerreport_v2.domain.tax_years import TaxYearService
+    from steuerreport_v2.domain.valuation import PriceCoverageService
+
+    s, p = seed(tmp_path)
+    record, _ = preview(s, p)
+    apply(s, p, record.fingerprint())
+    route, = active_routes(s, s.list_canonical_events())
+    coverage = PriceCoverageService(s)
+    for event, price in route.observations():
+        assert coverage._has_acceptable_price(price.asset, event)
+    assert not coverage.report().missing
+    assert not coverage.requirements().requirements
+    assert not TaxYearService(s)._payment_missing_price_groups_by_year()
+    assert not HistoricalPriceService(s)._required_year_context()[0]
+    with s.connect() as con:
+        assert con.execute("select count(*) from price_ledger").fetchone()[0] == 0
+
+    other = s.add_canonical_event(CanonicalEventCreate(
+        source="other", event_type="trade", event_time=route.trade.event_time, asset="BTC",
+        quantity="0.001", quote_asset="MXC", quote_quantity="20",
+    ))
+    assert not coverage._has_acceptable_price("MXC", other)
+    missing, = coverage.report().missing
+    requirement, = coverage.requirements().requirements
+    assert missing.sample_event_ids == requirement.sample_event_ids == [other.event_id]
+    assert TaxYearService(s)._payment_missing_price_groups_by_year() == {2022: 1}
+    context, _ = HistoricalPriceService(s)._required_year_context()
+    assert list(context.values()) == [{2022: 1}]
+
+    with s.connect() as con:
+        con.execute("update canonical_events set quote_quantity = 5 where event_id = ?", [route.trade.event_id])
+    with pytest.raises(ValueError, match="Aktive Buchungen"):
+        coverage.report()
+
+
 def test_wallet_fee_is_paid_from_the_acquired_lot(tmp_path):
     s, p = seed(tmp_path)
     record, _ = preview(s, p)
