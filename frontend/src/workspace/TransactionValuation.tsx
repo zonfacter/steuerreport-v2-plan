@@ -57,6 +57,7 @@ const methods: Record<string, string> = {
 };
 const allocations: Record<string, string> = {
   acquisition_cost: "Anschaffungskosten",
+  transfer_service: "Auszahlungsgebühr in Kryptowerten. Separat zum Marktwert bewertet.",
   disposal_cost: "Veräußerungskosten",
   net_quote_deduction: "Abzug vom erhaltenen Gegenwert",
   included_in_net_quantity: "In der Nettomenge berücksichtigt",
@@ -101,6 +102,7 @@ export function TransactionValuation({ eventId }: { eventId: string }) {
     {data?.status === "recorded" && <>
       {data.recorded_at && <p>Steuerlauf vom {timestamp(data.recorded_at)}.</p>}
       {data.entries.map((entry, index) => {
+        const receipt = entry.price_id?.startsWith("receipt:") && entry.price_source?.startsWith("crypto.com:exchange:");
         const quantityOnly = entry.method === "quantity_only";
         const feeReference = quantityOnly ? exact(entry.reference_amount_eur ?? null, "EUR", "") : "";
         return <details key={index} open={index === 0}>
@@ -125,7 +127,10 @@ export function TransactionValuation({ eventId }: { eventId: string }) {
               <Fact label="Preis-ID" value={entry.price_id} />
               <Fact label="Referenzzeit des Kurspunkts" value={entry.price_reference_at && timestamp(entry.price_reference_at)} />
               <Fact label="Beobachtungszeit laut Kursimport" value={entry.price_observed_at && timestamp(entry.price_observed_at)} />
-              <Fact label="Herkunft der Kursangaben" value={entry.price_origin && origins[entry.price_origin]} />
+              <Fact label="Herkunft der Kursangaben" value={
+                receipt && entry.price_origin === "import_snapshot" ? "Im Crypto.com-Belegpaket gespeichert"
+                  : entry.price_origin && origins[entry.price_origin]
+              } />
               {entry.price_original_currency && <Fact
                 label="Originalkurs"
                 value={exact(entry.price_original_value, `${entry.price_original_currency} / ${entry.asset}`)}
@@ -136,6 +141,12 @@ export function TransactionValuation({ eventId }: { eventId: string }) {
                 <Fact label="FX-Quelle" value={entry.fx_source} />
                 <Fact label="FX-Referenztag" value={entry.fx_date} />
               </>}
+              {receipt && !entry.import_preview_id && entry.source_sha256.length > 0 && <Fact
+                label="Kursnachweise (SHA-256)"
+                value={<ul>{entry.source_sha256.map((hash, index) => <li key={hash}>
+                  {index === 0 ? "Kursdatei" : "EZB-Wechselkurs"}<br /><code>{hash}</code>
+                </li>)}</ul>}
+              />}
               {entry.import_preview_id && <Fact label="Preisimport-ID" value={entry.import_preview_id} />}
               {entry.import_preview_id && entry.source_sha256.length > 0 && <Fact label="Originalbelege" value={
                 <ul>{entry.source_sha256.map((hash, index) => <li key={hash}>

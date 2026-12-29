@@ -1,10 +1,10 @@
 # Steuerreport V2
 
-Der Quellstand in `main` trägt Version 0.2.0rc60, den aktuellen Releasekandidaten.
+Der Quellstand in `main` trägt Version 0.2.0rc61, den aktuellen Releasekandidaten.
 Steuerreport erstellt nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und
 Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
-[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc60](docs/RELEASE_0.2.0rc60.md) ·
+[Changelog](CHANGELOG.md) · [Release-Hinweise 0.2.0rc61](docs/RELEASE_0.2.0rc61.md) ·
 [Inbetriebnahme](docs/INBETRIEBNAHME.md) ·
 [Crypto.com-Belegimport](docs/CRYPTO_COM_BELEGE.md) ·
 [Bedienung und Nachweise](docs/PRODUKTABNAHME.md) ·
@@ -17,7 +17,7 @@ Belegauswertungen mit DuckDB, FastAPI und React/TypeScript.
 
 | Bezug | Stand | Verwendung |
 | --- | --- | --- |
-| Quellstand und Release-Hinweise | `0.2.0rc60`, Releasekandidat | Aus `main` bauen oder den veröffentlichten Stand im [Release-Verzeichnis](https://github.com/zonfacter/steuerreport-v2-plan/releases) prüfen. |
+| Quellstand und Release-Hinweise | `0.2.0rc61`, Releasekandidat | Aus `main` bauen oder den veröffentlichten Stand im [Release-Verzeichnis](https://github.com/zonfacter/steuerreport-v2-plan/releases) prüfen. |
 | Öffentliches GitHub-Label **Latest** | [`v0.2.0rc47`](https://github.com/zonfacter/steuerreport-v2-plan/releases/tag/v0.2.0rc47) | Veröffentlichter Releasekandidat für bestehende Nutzer des Latest-Links. Die Versionskennung `rc` kennzeichnet seinen Reifegrad. |
 | Veröffentlichte Vorabversionen | [GitHub Releases](https://github.com/zonfacter/steuerreport-v2-plan/releases) | Die Release-Liste zeigt die verfügbaren Vorabversionen und ihre Versionshinweise. |
 
@@ -40,9 +40,9 @@ eigenen privaten Paketbereitstellung ein GitHub Personal Access Token (classic) 
 `read:packages` verwenden. Token nur lokal beim Docker-Login eingeben,
 nicht in Dateien dieses Repositorys oder in Chats hinterlegen.
 
-Der Pull setzt voraus, dass rc60 durch den separaten Releaseworkflow gebaut
+Der Pull setzt voraus, dass rc61 durch den separaten Releaseworkflow gebaut
 und veröffentlicht wurde. Die Inbetriebnahme beschreibt den Download mit
-Speichervorprüfung für `docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc60`.
+Speichervorprüfung für `docker pull ghcr.io/zonfacter/steuerreport-v2:0.2.0rc61`.
 [Inbetriebnahme](docs/INBETRIEBNAHME.md#installation-starten)
 
 Die GHCR-Compose-Datei baut nicht selbst. Mit
