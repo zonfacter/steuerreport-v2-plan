@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0rc58 - 2026-12-29 (Releasekandidat)
+
+- Die Marktansicht prüft Börsenprodukte aus Originalen von Binance, Binance Simple Earn, Bitget und Pionex. Sie zeigt die Quellen, die Regelversion und die Marktkennung an.
+- Bei unvollständigen Belegen, unklarer Migration, abweichenden Verträgen oder Spamverdacht bleibt der automatische Abruf für die betroffene Position aus.
+- Die Zuordnung gilt nur für die Marktansicht. Sie ändert keine Importdaten, historischen Preise, FIFO-Lose oder Steuerberechnungen.
+
 ## 0.2.0rc57 - 2026-12-29 (Releasekandidat)
 
 - Die Jahresprüfung baut den historischen Kursindex erst bei der ersten tatsächlichen Bewertung pro Dienstinstanz auf. Reine Auskünfte zu Losen, Berichten und Belegen lösen keinen vollständigen Preisabruf aus.

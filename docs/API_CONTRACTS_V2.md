@@ -4382,7 +4382,13 @@ keine Anbieteranfrage. `POST /api/v1/prices/market-observations/refresh` nimmt
 `coingecko`), `assets` (bis 50 Symbole) und `max_requests`
 (1 bis 12, Standard 4) entgegen. Ohne Assetfilter plant er bis zu 100 positive
 Bestandspositionen. Die JSON-Antwort enthält `observations`, `attempted_requests`,
-`skipped_assets`, `status`, `request_id` und `reason`.
+`skipped_assets`, `skipped_reasons`, `exchange_gaps`, `exchange_products`, `status`,
+`request_id` und `reason`. Für im Journal geprüfte Positionen weist
+`exchange_products` je Kürzel die Regelversion (`rule`), Quelltypen (`sources`)
+und die öffentliche DeFiLlama-Marktkennung (`provider_id`) aus. Das ist eine
+aktuelle Prüfung für die Marktansicht ohne Aussage zu einem erfolgreichen Abruf.
+Bei einer nicht bestätigten Produktmigration lautet der Problemcode der
+betroffenen Börsenrollen in `exchange_gaps` nun `migration_unverified`.
 
 Beobachtungen unterscheiden Kurszeit beim Anbieter und Abrufzeit in UTC und
 enthalten Anbieter-ID, `provider`, `source`, `trigger` (`manual` oder `daily`),

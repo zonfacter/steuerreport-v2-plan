@@ -41742,7 +41742,8 @@
             "enum": [
               "original_missing",
               "source_mismatch",
-              "identity_missing"
+              "identity_missing",
+              "migration_unverified"
             ],
             "title": "Problem",
             "type": "string"
@@ -41768,6 +41769,32 @@
           "count"
         ],
         "title": "MarketExchangeGap",
+        "type": "object"
+      },
+      "MarketExchangeProduct": {
+        "properties": {
+          "provider_id": {
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rule",
+          "sources",
+          "provider_id"
+        ],
+        "title": "MarketExchangeProduct",
         "type": "object"
       },
       "MarketObservation": {
@@ -41939,6 +41966,13 @@
               "type": "array"
             },
             "title": "Exchange Gaps",
+            "type": "object"
+          },
+          "exchange_products": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MarketExchangeProduct"
+            },
+            "title": "Exchange Products",
             "type": "object"
           },
           "observations": {
@@ -89274,7 +89308,7 @@
     "description": "Versionierte V2-API fuer das Web-Cockpit und kuenftige Android-/iOS-Clients. Decimal-Werte werden verlustfrei als JSON-Strings transportiert. Die API ist ohne vorgeschaltete Authentifizierung ausschliesslich fuer ein vertrauenswuerdiges LAN bestimmt und darf nicht direkt im Internet exponiert werden.",
     "summary": "Nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und Beleg-API",
     "title": "Steuerreport V2 API",
-    "version": "0.2.0rc57"
+    "version": "0.2.0rc58"
   },
   "openapi": "3.1.0",
   "paths": {

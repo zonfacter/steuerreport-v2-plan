@@ -13,6 +13,9 @@ from typing import get_args
 
 from steuerreport_v2.contracts.connections import Provider
 from steuerreport_v2.db.duckdb_store import DuckDbStore
+from steuerreport_v2.domain.market_exchange_products import (
+    MIGRATION_REVIEW, PRODUCTS, compatible_contract, product_for, replay_products,
+)
 
 
 _MINT = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
@@ -287,13 +290,18 @@ def _market_exchange_evidence(payload: dict, prefix: str, symbol: str) -> dict:
 
 class AssetIdentityIndex:
     def __init__(self, store: DuckDbStore, *, connection=None, asset: str | None = None,
-                 market_exchange_columns: bool = False) -> None:
+                 market_exchange_columns: bool = False, market_catalog: dict[str, str] | None = None) -> None:
         self.identities: dict[str, TokenIdentity] = {}
         self.problems: dict[str, str] = {}
         self.verified_legacy_solscan_assets: set[str] = set()
         self._unidentified_exchange_assets: set[str] = set()
         self.exchange_gaps: dict[str, Counter[tuple[str, str, str]]] = {}
         self.native_assets: set[str] = set()
+        self.market_products: dict[str, str] = {}
+        self.market_sources: dict[str, set[str]] = {}
+        confirmed = set()
+        secondary = Counter()
+        catalog = market_catalog if market_exchange_columns and market_catalog else {}
         candidates: dict[str, list[TokenIdentity]] = {}
         with (nullcontext(connection) if connection is not None else store.connect()) as con:
             params = [list(_EXCHANGE_SOURCES)]
@@ -303,13 +311,19 @@ class AssetIdentityIndex:
                 params.extend([asset.upper()] * 3)
             query = """select e.asset,e.quantity,e.quote_asset,e.quote_quantity,
                 e.fee_asset,e.fee_quantity,e.source,r.payload_json,e.event_time,e.tx_id,e.account,b.source,e.event_type,
-                case when e.source='binance' then b.filename end
+                case when e.source='binance' then b.filename end, e.raw_object_id, e.source_ref
                 from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id
                 left join raw_import_batches b on b.batch_id=r.batch_id
                 where (r.raw_object_id is not null or lower(e.source) in (select unnest(?)))"""
             rows = con.execute(query + asset_filter + " order by e.event_id", params).fetchall()
+            candidates_by_source = {source: catalog.keys() & products.keys() for source, products in PRODUCTS.items()}
+            sources = {row[6] for row in rows if catalog and row[6] in candidates_by_source
+                       and candidates_by_source[row[6]].intersection((row[0], row[2], row[4]))}
+            replay = replay_products(store, con, sources)
         for (asset, quantity, quote, quote_quantity, fee, fee_quantity, source, raw, event_time, tx_id,
-             account, batch_source, event_type, filename) in rows:
+             account, batch_source, event_type, filename, raw_id, source_ref) in rows:
+            match = replay.get((raw_id, (asset, quantity, quote, quote_quantity, fee, fee_quantity,
+                                         event_time, tx_id, account, event_type, source_ref))) if replay else None
             is_exchange = source.lower() in _EXCHANGE_SOURCES
             try:
                 payload = json.loads(raw) if raw is not None else None
@@ -342,11 +356,21 @@ class AssetIdentityIndex:
                     if (native and identity is None and source == batch_source
                             and native_role_evidence(evidence, prefix, symbol, native[0])):
                         self.native_assets.add(symbol)
+                    elif (is_exchange and identity is None and match is not None and batch_source == source
+                          and (product := product_for(source, symbol, event_time, catalog.get(symbol)))):
+                        self.market_products[symbol] = product
+                        self.market_sources.setdefault(symbol, set()).add(source)
+                        if match or (source == "bitget" and role == "asset"):
+                            confirmed.add((source, symbol))
+                        else:
+                            secondary[source, symbol, role] += 1
                     elif is_exchange and (identity is None or batch_source != source):
                         self._unidentified_exchange_assets.add(symbol)
                         if market_exchange_columns:
                             problem = ("original_missing" if original_missing else
                                        "source_mismatch" if batch_source != source else "identity_missing")
+                            if problem == "identity_missing" and (source, symbol) in MIGRATION_REVIEW:
+                                problem = "migration_unverified"
                             counts = self.exchange_gaps.setdefault(symbol, Counter())
                             counts[source.lower(), role, problem] += 1
                     elif (native and identity is None and _field_values(payload, prefix, (
@@ -373,6 +397,12 @@ class AssetIdentityIndex:
                 except ValueError as exc:
                     if self.problems.get(symbol) != "asset_identity_conflict":
                         self.problems[symbol] = str(exc)
+        for (source, symbol, role), count in secondary.items():
+            if (source, symbol) not in confirmed:
+                self._unidentified_exchange_assets.add(symbol)
+                self.exchange_gaps.setdefault(symbol, Counter())[source, role, "identity_missing"] += count
+        for symbol in self._unidentified_exchange_assets:
+            self.market_products.pop(symbol, None)
         for symbol, identities in candidates.items():
             if self.problems.get(symbol) == "asset_identity_conflict":
                 continue
@@ -382,6 +412,10 @@ class AssetIdentityIndex:
                 self.problems[symbol] = "asset_decimals_conflict"
             else:
                 self.identities[symbol] = max(identities, key=lambda row: row.decimals is not None)
+
+        for symbol, product in self.market_products.items():
+            if symbol in self.identities and not compatible_contract(product, self.identities[symbol]):
+                self.problems[symbol] = "asset_identity_conflict"
 
     def _identity_mapping_problems(self, mappings: dict) -> dict[str, str]:
         problems = dict(self.problems)
