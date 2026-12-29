@@ -13,12 +13,13 @@ from uuid import UUID, uuid4
 import httpx
 
 from steuerreport_v2.contracts.market_observations import (
-    MarketExchangeGap, MarketObservation, MarketObservationHistory, MarketObservationRefresh, MarketObservationSnapshot,
+    MarketExchangeGap, MarketExchangeProduct, MarketObservation, MarketObservationHistory, MarketObservationRefresh, MarketObservationSnapshot,
     MarketProvider, MarketReason, MarketRunStatus, MarketScheduleStatus, MarketScheduleUpdate, MarketSkipReason, MarketTrigger,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.asset_identity import AssetIdentityIndex, NATIVE_PRICE_IDENTITIES
 from steuerreport_v2.domain.market_solana_evidence import archived_market_identity
+from steuerreport_v2.domain.market_exchange_products import RULE_VERSION
 from steuerreport_v2.domain.external_http import managed_client, outbound_scope
 from steuerreport_v2.domain.external_price_backfill import (
     COINGECKO_BASE_URL, DEFAULT_CONFIG, DEFILLAMA_COINS_BASE_URL, FRANKFURTER_BASE_URL,
@@ -146,6 +147,7 @@ class MarketObservationService:
 
     def _plan(self, requested: list[str], snapshot: DuckDbStore, *, limit=MAX_ASSETS,
               reasons: dict[str, MarketSkipReason] | None = None,
+              products: dict[str, MarketExchangeProduct] | None = None,
               gaps: dict[str, list[MarketExchangeGap]] | None = None) -> tuple[dict[str, _Instrument], set[str]]:
         prices = ExternalPriceBackfillService(snapshot)
         positions = {
@@ -154,19 +156,25 @@ class MarketObservationService:
         }
         selected = sorted(positions & set(requested) if requested else positions)[:limit]
         with snapshot.connect() as connection:
-            identities = AssetIdentityIndex(snapshot, connection=connection, market_exchange_columns=True)
+            aliases = prices._alias_map(prices._load_assets(str(DEFAULT_CONFIG)))
+            catalog = {k: a.coingecko_id for k, a in aliases.items()
+                       if k in selected and k == a.symbol and a.coingecko_id and not a.operator_mapping}
+            if catalog.get("SOL") == "wrapped-solana":
+                catalog["SOL"] = "solana"  # Der historische SOL-Proxy ist kein Spot-Produkt.
+            identities = AssetIdentityIndex(snapshot, connection=connection, market_exchange_columns=True,
+                                            market_catalog=catalog)
             private = {
                 value.lower() for row in connection.execute("select distinct wallet, account from canonical_events").fetchall()
                 for value in row if value
             }
-            aliases = prices._alias_map(prices._load_assets(str(DEFAULT_CONFIG)))
             risks = prices._token_risk_statuses()
             for symbol in selected:
                 candidate = aliases.get(symbol)
                 if (not candidate or candidate.operator_mapping or symbol != candidate.symbol
                         or symbol in NATIVE_PRICE_IDENTITIES or symbol == "WSOL"
                         or symbol in identities.identities or symbol in identities.problems
-                        or symbol in identities.exchange_gaps or risks.get(symbol) == "spam_review"):
+                        or symbol in identities.exchange_gaps or symbol in identities.market_products
+                        or risks.get(symbol) == "spam_review"):
                     continue
                 key = candidate.defillama_id or ""
                 if key.startswith("solana:") and PROVIDER_ID.fullmatch(key):
@@ -203,8 +211,11 @@ class MarketObservationService:
             if not provider_id or not PROVIDER_ID.fullmatch(provider_id):
                 continue
             # Keep bundled public listings for pre-existing manual DeFiLlama users.
-            # Daily dispatches require original native or contract evidence.
+            # Market-only exchange products never imply a blockchain or a tax price.
             identity = identities.identities.get(asset)
+            product = identities.market_products.get(asset)
+            if product and not identity:
+                provider_id = "coingecko:" + product
             if identity is not None:
                 if provider_id != identity.provider_id or identity.contract.lower() in private:
                     continue
@@ -215,7 +226,11 @@ class MarketObservationService:
                          and configured.coingecko_id == native[1] else None)
             if configured.operator_mapping is not None and not (identity or native_id):
                 continue
-            plan[asset] = _Instrument(provider_id, native_id, identity is not None or native_id is not None)
+            plan[asset] = _Instrument(provider_id, native_id, bool(identity or native_id or product))
+            if product and products is not None:
+                products[asset] = MarketExchangeProduct(
+                    rule=RULE_VERSION, sources=sorted(identities.market_sources[asset]), provider_id=provider_id,
+                )
         return plan, set(requested or positions)
 
     @staticmethod
@@ -225,7 +240,8 @@ class MarketObservationService:
 
     def _visible_observations(self, state: MarketState, run: MarketRun | None = None,
                               skipped_reasons: dict[str, MarketSkipReason] | None = None,
-                              gaps: dict[str, list[MarketExchangeGap]] | None = None) -> list[MarketObservation]:
+                              gaps: dict[str, list[MarketExchangeGap]] | None = None,
+                              products: dict[str, MarketExchangeProduct] | None = None) -> list[MarketObservation]:
         skipped = set(run.skipped_assets) if run else set()
         if not state.observations and not skipped:
             return []
@@ -233,7 +249,8 @@ class MarketObservationService:
         # Aktuelle Diagnose auch für ältere Journale. Keine Rohdaten oder Fehlermeldungen ausgeben.
         reasons: dict[str, MarketSkipReason] = {}
         with self.store.read_existing_snapshot() as snapshot:
-            plan, _ = self._plan(assets, snapshot, limit=MAX_OBSERVATIONS + MAX_ASSETS, reasons=reasons, gaps=gaps)
+            plan, _ = self._plan(assets, snapshot, limit=MAX_OBSERVATIONS + MAX_ASSETS,
+                                 reasons=reasons, gaps=gaps, products=products)
         if run and skipped_reasons is not None:
             for asset in run.skipped_assets:
                 if asset in reasons:
@@ -250,7 +267,8 @@ class MarketObservationService:
         latest = {}
         reasons: dict[str, MarketSkipReason] = {}
         gaps: dict[str, list[MarketExchangeGap]] = {}
-        for item in self._visible_observations(state, run, reasons, gaps):
+        products: dict[str, MarketExchangeProduct] = {}
+        for item in self._visible_observations(state, run, reasons, gaps, products):
             current = latest.get(item.asset)
             if current is None or (item.observed_at, item.fetched_at) > (current.observed_at, current.fetched_at):
                 latest[item.asset] = item
@@ -261,6 +279,7 @@ class MarketObservationService:
         return MarketObservationSnapshot(observations=values, request_id=run.request_id, status=status.status,
                                          reason=status.reason, attempted_requests=run.attempted_requests,
                                          skipped_assets=run.skipped_assets, skipped_reasons=reasons,
+                                         exchange_products=products,
                                          exchange_gaps={key: gaps[key] for key in reasons if key in gaps})
 
     def _run_status(self, run: MarketRun) -> MarketRunStatus:

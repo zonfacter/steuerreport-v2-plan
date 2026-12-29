@@ -229,17 +229,10 @@ class RawNormalizer:
                 event_rows.append((event, row))
             else:
                 skipped += 1
-        event_rows = self._merge_binance_small_assets_exchange_bnb(batch.source, event_rows)
-        event_rows = self._merge_binance_sol_staking_purchase_quotes(batch.source, event_rows)
-        event_rows = self._add_binance_simple_earn_internal_mirrors(
-            batch.source,
-            event_rows,
-        )
-        event_rows = self._split_binance_simple_earn_flexible_redemption_yield(batch.source, event_rows)
-        event_rows = self._merge_binance_transaction_related_quotes(batch.source, event_rows)
-        event_rows = self._merge_binance_same_asset_trade_fees(batch.source, event_rows)
-        event_rows = self._merge_binance_transaction_spend_quotes(batch.source, event_rows)
-        event_rows = self._merge_binance_same_asset_trade_fees(batch.source, event_rows)
+        if batch.source == "binance":
+            event_rows = self.replay_binance_statement(event_rows)
+        elif batch.source == "binance_simple_earn_api":
+            event_rows = self._add_binance_simple_earn_internal_mirrors(batch.source, event_rows)
         event_rows = self._split_documented_fairspot_staking_reward(
             batch.source,
             batch.file_hash,
@@ -284,6 +277,17 @@ class RawNormalizer:
             created_events=len(events),
             skipped_raw_objects=len(raw_objects) - len(events) if keep_cross_margin_ids else skipped,
         )
+
+    def replay_binance_statement(self, event_rows):
+        """Gleiche Zusammenführung für Import und lesende Produktprüfung."""
+        event_rows = self._merge_binance_small_assets_exchange_bnb("binance", event_rows)
+        event_rows = self._merge_binance_sol_staking_purchase_quotes("binance", event_rows)
+        event_rows = self._split_binance_simple_earn_flexible_redemption_yield("binance", event_rows)
+        event_rows = self._merge_binance_transaction_related_quotes("binance", event_rows)
+        event_rows = self._merge_binance_same_asset_trade_fees("binance", event_rows)
+        event_rows = self._merge_binance_transaction_spend_quotes("binance", event_rows)
+        event_rows = self._merge_binance_same_asset_trade_fees("binance", event_rows)
+        return event_rows
 
     def _add_binance_simple_earn_internal_mirrors(
         self,

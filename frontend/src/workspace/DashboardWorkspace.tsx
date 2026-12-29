@@ -126,7 +126,10 @@ export function DashboardWorkspace() {
       const savedAt = priceState === "fiat" ? null : row.priced_at_latest;
       const observed = observedByAsset.get(row.asset.toUpperCase());
       const marketState = marketPriceState(observed, now);
-      const skipText = marketSkipText(market.data?.skipped_reasons?.[row.asset.toUpperCase()]);
+      const symbol = row.asset.toUpperCase();
+      const product = market.data?.exchange_products?.[symbol];
+      const gaps = market.data?.exchange_gaps?.[symbol];
+      const skipText = marketSkipText(market.data?.skipped_reasons?.[symbol]);
       return <tr key={row.asset}>
         <td><button className="wsTextButton" type="button" onClick={() => navigateView("flows", { asset: row.asset, tab: "transactions", page: 1 })}>{row.asset}</button></td>
         <td><ExactQuantity value={row.quantity} />
@@ -157,7 +160,13 @@ export function DashboardWorkspace() {
           </details>
         </> : market.status === "ready" ? marketPriceLabels.missing
           : market.status === "error" ? "Marktbeobachtungen nicht verfügbar" : "Marktbeobachtungen werden geladen"}
-          {skipText && <small>Letzter Abruf offen · Aktuelle Prüfung: {skipText} {marketGapText(market.data?.exchange_gaps?.[row.asset.toUpperCase()])}</small>}</td>
+          {product && <details><summary>Börsenprodukt geprüft</summary>
+            <p>{product.sources.join(" · ")}</p>
+            <p>Marktkennung {product.provider_id}</p>
+            <p>Regel {product.rule} · Nur für Marktkurse</p>
+          </details>}
+          {skipText && <small>Letzter Abruf offen · Aktuelle Prüfung: {skipText} {marketGapText(gaps)}</small>}
+        </td>
       </tr>;
     })}</tbody></table></div> : <Empty title={search ? "Keine passenden Bestände" : !status.data?.owned_sources_count ? "Erste Quelle hinzufügen" : !status.data?.events_count ? "Historie noch nicht importiert" : "Keine bewertbaren Positionen in diesem Datenstand"} filtered={!!search} onReset={reset}>{!search && <button type="button" onClick={() => navigateView(status.data?.owned_sources_count ? "import" : "sources")}>Quellen und Originaldaten prüfen</button>}</Empty>)}{portfolio.data && <Pager total={assets.length} page={page} pages={pages} size={view.size} onPage={(page) => set({ page })} onSize={(size) => set({ size })} />}</>}
     {view.tab === "sources" && <>{rows && (rows.length ? <div className="wsSimpleList">{rows.map((source) => <div key={source.ref}><div><strong>{source.label}</strong><small>{label(source.value_basis)} · {source.events_count} {source.events_count === 1 ? "Ereignis" : "Ereignisse"}</small></div><span>Gespeicherter Referenzwert, Kursstand nicht ausgewiesen: {money(source.value_eur)}</span><button type="button" onClick={() => navigateView("sources", { detail: source.ref, detailTab: "overview" })}><ArrowRight size={16} /> Details</button></div>)}</div> : <Empty title="Noch keine eigene Quelle eingerichtet"><button type="button" onClick={() => navigateView("sources")}>Quelle hinzufügen</button></Empty>)}</>}
