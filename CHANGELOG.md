@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.2.0rc61 - 2026-12-29 (Releasekandidat / Release candidate)
+
+### Deutsch
+
+- Die Transaktionsliste und die Details kennzeichnen beim [Crypto.com-Import](docs/CRYPTO_COM_BELEGE.md) den abgeglichenen Kontoauszug und das abgelöste BTC-Ersatzlos. Die Belege bleiben sichtbar, ohne den Bestand zu erhöhen.
+- Der historische EUR-Kursnachweis erklärt die Auszahlungsgebühr und zeigt die Prüfsummen der lokalen Kursdatei und gegebenenfalls des EZB-Belegs. Die Links aus regulären Kursvorschauen bleiben erhalten.
+- Der Docker-Workflow kennzeichnet die beiden isolierten Testcontainer für den Build und die Gegenprüfung nach dem Download. Die Schutzprüfung für Betriebsdaten bleibt aktiv.
+- Die steuerliche Berechnung ist gegenüber rc60 unverändert. Bereits zugeordnete Belege müssen für die Anzeige nicht erneut eingelesen werden.
+
+### English
+
+- The transaction list and details identify the matched account statement and the superseded BTC opening lot for the [Crypto.com import](docs/CRYPTO_COM_BELEGE.md). Both supporting records remain visible without increasing the balance.
+- The historical EUR valuation explains the withdrawal fee and displays the checksums of the local price file and any ECB exchange-rate record. Existing links to price preview evidence remain available.
+- The Docker workflow labels its isolated test containers during the build and after a fresh pull. Production data safeguards stay in place.
+- This update preserves the rc60 calculation. Existing users can view matched records without reimporting the evidence.
+
+[Versionshinweise / Release notes](docs/RELEASE_0.2.0rc61.md)
+
 ## 0.2.0rc60 - 2026-12-29 (Releasekandidat / Release candidate)
 
 ### Deutsch

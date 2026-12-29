@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Vorhandener Release-Tag (z.B. v0.2.0rc60)"
+        description: "Vorhandener Release-Tag (z.B. v0.2.0rc61)"
         required: true
-        default: v0.2.0rc60
+        default: v0.2.0rc61
         type: string
       cache_release_tag:
         description: "Optionaler bereits veröffentlichter Release-Tag als Build-Cache"
@@ -143,7 +143,7 @@ jobs:
           VERSION: ${{ steps.resolve.outputs.version }}
           SOURCE_SHA: ${{ steps.resolve.outputs.source_sha }}
         run: |
-          docker run --detach --name "$CHECK_CONTAINER" --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,mode=1777 --mount type=volume,destination=/state "$LOCAL_IMAGE"
+          docker run --detach --name "$CHECK_CONTAINER" --label "steuerreport.ci.synthetic=$GITHUB_RUN_ID" --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,mode=1777 --mount type=volume,destination=/state "$LOCAL_IMAGE"
           python automation/scripts/container_release_v2.py smoke --container "$CHECK_CONTAINER" --version "$VERSION" --output "$RUNNER_TEMP/build-smoke.json"
           python automation/scripts/check_container_user_path_v2.py --container "$CHECK_CONTAINER" --version "$VERSION" --source-sha "$SOURCE_SHA" --output "$RUNNER_TEMP/build-user-path.json"
       - name: Neue Version und Commit-Tag veroeffentlichen
@@ -221,7 +221,7 @@ jobs:
           docker pull "$IMAGE@$DIGEST"
           docker image inspect "$IMAGE@$DIGEST" > "$RUNNER_TEMP/pulled.inspect.json"
           python scripts/container_release_v2.py verify --inspect "$RUNNER_TEMP/pulled.inspect.json" --image "$IMAGE" --version "$VERSION" --sha "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/pull-metadata.json"
-          docker run --detach --name "$CHECK_CONTAINER" --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,mode=1777 --mount type=volume,destination=/state "$IMAGE@$DIGEST"
+          docker run --detach --name "$CHECK_CONTAINER" --label "steuerreport.ci.synthetic=$GITHUB_RUN_ID" --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,mode=1777 --mount type=volume,destination=/state "$IMAGE@$DIGEST"
           python scripts/container_release_v2.py smoke --container "$CHECK_CONTAINER" --version "$VERSION" --output "$RUNNER_TEMP/pull-smoke.json"
           python scripts/check_container_user_path_v2.py --container "$CHECK_CONTAINER" --version "$VERSION" --source-sha "$SOURCE_SHA" --output "$RUNNER_TEMP/pull-user-path.json"
       - name: Pull-Pruefung archivieren

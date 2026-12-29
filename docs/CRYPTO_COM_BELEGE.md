@@ -71,6 +71,12 @@ python -m steuerreport_v2.importers.cryptocom_cli \
 
 Die Ausgabe muss neu sein und im selben Datenverzeichnis liegen. Bei geänderten Dateien, uneindeutigen Treffern oder fehlenden Quelllosen wird keine neue Datenbank veröffentlicht. Die Quelldatei bleibt bestehen. Ein identisches Paket wird als bereits importiert erkannt. Das Modul überschreibt keine aktive Installation und bestätigt keine Steuererklärung.
 
+## Zuordnung in der Oberfläche nachvollziehen
+
+Öffnen Sie unter **Transaktionen** die Buchung und wählen Sie **Steuerzuordnung**. Im Abschnitt **Historischer EUR-Kursnachweis** lassen sich die beiden Tauschseiten einzeln aufklappen. Die Auszahlungen zeigen die Gebühren jeweils beim Quellkonto. Vergleichen Sie die Prüfsummen im Kursnachweis mit den unveränderten Dateien des privaten Belegpakets. Beim MXC-Kurs gehört der zweite Wert zur EZB-Datei.
+
+„Kontoauszug abgeglichen“ und „Ersatzlos abgelöst“ bezeichnen die beiden erhaltenen Belege zur selben Binance-Gutschrift. Die Gutschrift erscheint mit der tatsächlichen Menge im Spotkonto. Beide Belege haben die Menge null. Der interne Ereignistyp dieser Zeilen bleibt für bestehende Exporte erhalten.
+
 ## Prüfergebnis verstehen
 
 - Die Altdateien bleiben erhalten. Die belegte Binance-Einzahlung trägt die Gutschrift im Spotkonto. Der parallele Kontoauszug und das vorläufige Los bleiben Belegzeilen ohne Saldo- oder Steuerwirkung.
