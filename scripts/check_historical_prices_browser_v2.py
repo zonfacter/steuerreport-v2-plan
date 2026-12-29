@@ -145,6 +145,11 @@ def main():
                 calls.append({"method": request.method, "path": parsed.path, "body": body})
                 outcome = {"observations": [], "attempted_requests": 0, "skipped_assets": [],
                            "status": "idle", "request_id": None, "reason": None}
+                if request.method == "GET":
+                    outcome.update(exchange_products={"BUSD": {"rule": "exchange-products/1",
+                                   "sources": ["binance"], "provider_id": "coingecko:binance-usd"}},
+                                   exchange_gaps={"MXC": [{"source": "pionex", "role": "asset", "count": 1,
+                                                          "problem": "migration_unverified"}]})
                 if request.method == "POST":
                     assert parsed.path.endswith("/refresh")
                     assert body["max_requests"] == 1 and body["assets"] == ["BTC"]
@@ -164,6 +169,15 @@ def main():
             context.route("**/*", respond)
             page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(origin + "/#dashboard?tab=holdings", wait_until="domcontentloaded")
+            page.get_by_text("Börsenprodukte · 1 bestätigt · 1 offen", exact=True).click()
+            products = page.get_by_role("table", name="Bestätigte Börsenprodukte")
+            expect(products.get_by_role("rowheader", name="BUSD")).to_be_visible()
+            expect(products.get_by_text("coingecko:binance-usd")).to_be_visible()
+            expect(page.get_by_text("Wechsel zum neuen Token-Vertrag nicht belegt", exact=False)).to_be_visible()
+            page.get_by_role("searchbox", name="Liste durchsuchen").fill("MXC")
+            expect(page.get_by_text("Börsenprodukte · 0 bestätigt · 1 offen", exact=True)).to_be_visible()
+            expect(products).to_have_count(0)
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 1000})
                 page.goto(origin + "/#portfolio?tab=expert", wait_until="domcontentloaded")
