@@ -246,8 +246,8 @@ def verified_cex_transfers(
     for route in active_routes(store, events):
         proof = route.record
         for source, target, tx, sha in (
-            (route.funding, route.deposit, proof.chain.eth_tx, proof.chain.eth_sha256),
-            (route.withdrawal, route.credit, proof.chain.btc_tx, proof.chain.btc_sha256),
+            (route.funding, route.deposit, proof.chain_proof.eth_tx, proof.chain_proof.eth_sha256),
+            (route.withdrawal, route.credit, proof.chain_proof.btc_tx, proof.chain_proof.btc_sha256),
         ):
             pair = VerifiedCexTransfer(source, target, tx, (proof.fingerprint(), sha))
             pairs[source.event_id] = pairs[target.event_id] = pair

@@ -43,7 +43,8 @@ class Route(BaseModel):
     model_config = ConfigDict(extra="forbid")
     receipt: Receipt
     receipt_sha256: SHA
-    chain: ChainProof
+    # „chain“ bezeichnet in der Token-Zuordnung ausschließlich ein einzelnes Netzwerk.
+    chain_proof: ChainProof
     funding: Anchor
     credit: Anchor
     mirror: Anchor
@@ -85,7 +86,7 @@ class Route(BaseModel):
             item.event.model_copy(update={
                 "event_type": "unknown", "quantity": Decimal(0), "quote_asset": None,
                 "quote_quantity": None, "tx_id": None,
-                "source_ref": f"{FORMAT}:{role}:{self.chain.btc_tx}",
+                "source_ref": f"{FORMAT}:{role}:{self.chain_proof.btc_tx}",
             }) for item, role in ((self.mirror, "mirror"), (self.opening, "superseded"))
         ]
         return outgoing, incoming, *evidence
@@ -95,13 +96,13 @@ class Route(BaseModel):
         shared = dict(source=SOURCE, account=f"crypto.com:{r.account}", raw_object_id=raw_id)
         return [
             CanonicalEventCreate(**shared, event_type="transfer", asset=r.token, quantity=r.deposited,
-                                 event_time=utc(r.deposit_at), tx_id=self.chain.eth_tx, source_ref=r.deposit_image),
+                                 event_time=utc(r.deposit_at), tx_id=self.chain_proof.eth_tx, source_ref=r.deposit_image),
             CanonicalEventCreate(**shared, event_type="trade", asset="BTC", quantity=r.received_btc,
                                  quote_asset=r.token, quote_quantity=r.spent, event_time=utc(r.swap_at),
                                  source_ref=r.swap_image),
             CanonicalEventCreate(**shared, event_type="transfer", asset="BTC", quantity=-r.sent_btc,
                                  fee_asset="BTC", fee_quantity=r.fee_btc, event_time=utc(r.withdrawal_at),
-                                 tx_id=self.chain.btc_tx, source_ref=r.withdrawal_image),
+                                 tx_id=self.chain_proof.btc_tx, source_ref=r.withdrawal_image),
         ]
 
 
@@ -284,7 +285,7 @@ def _prepare(store: DuckDbStore, con, directory: Path) -> tuple[Route, str | Non
     chain = read_chains(directory, r)
     funding, credit, mirror, opening = _anchors(store, con, r, chain)
     route = Route(
-        receipt=r, receipt_sha256=digest(original(directory, "receipt.json")), chain=chain,
+        receipt=r, receipt_sha256=digest(original(directory, "receipt.json")), chain_proof=chain,
         funding=funding, credit=credit, mirror=mirror, opening=opening,
         funding_price=quote(directory, r.token, funding.event.event_time),
         spent_price=quote(directory, r.token, r.swap_at), received_price=quote(directory, "BTC", r.swap_at),
@@ -299,8 +300,8 @@ def _prepare(store: DuckDbStore, con, directory: Path) -> tuple[Route, str | Non
             current = batch_id
         else:
             require(not ids.intersection(a.event.raw_object_id for a in other.anchors())
-                    and r.swap_image != other.receipt.swap_image and chain.btc_tx != other.chain.btc_tx
-                    and chain.eth_tx != other.chain.eth_tx, "Widerspruch zu einem bereits importierten Paket.")
+                    and r.swap_image != other.receipt.swap_image and chain.btc_tx != other.chain_proof.btc_tx
+                    and chain.eth_tx != other.chain_proof.eth_tx, "Widerspruch zu einem bereits importierten Paket.")
     if not current:
         _require_current(con, [a.event for a in route.anchors()])
     # Ein weiteres Konto oder ein zweiter Import mit derselben Transaktion

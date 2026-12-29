@@ -110,7 +110,7 @@ def check_state(store):
     route, = active_routes(store, events)
     assert len(verified_cex_transfers(store, events)) == 4
     evidence = WalletFifoPreviewService(store)._raw_evidence(route.trade.raw_object_id)
-    assert evidence.payload["token"] == "MXC" and json.loads(evidence.payload["chain"])["btc_output"] == 0
+    assert evidence.payload["token"] == "MXC" and json.loads(evidence.payload["chain_proof"])["btc_output"] == 0
     assert all(isinstance(value, str) for value in evidence.payload.values())
     assert route.funding.quantity == D("-81.5") and route.funding.fee_quantity == 2
     assert route.trade.event_time == at(9, 12, 34).replace(tzinfo=None)
@@ -163,6 +163,26 @@ def test_projection_reimport_rebuild_restore_and_delete(tmp_path):
         s.delete_import_batch(route.credit.batch_id)
     assert s.delete_import_batch(batch)
     assert s.list_canonical_events() == before
+
+
+def test_blockchain_proof_is_not_a_network_label_or_global_price_mapping(tmp_path):
+    from steuerreport_v2.domain.asset_identity import AssetIdentityIndex
+    from steuerreport_v2.domain.historical_prices import HistoricalPriceService
+
+    s, p = seed(tmp_path)
+    mappings = HistoricalPriceService(s).mappings()
+    before = AssetIdentityIndex(s)
+    route, _ = preview(s, p)
+    apply(s, p, route.fingerprint())
+    after = AssetIdentityIndex(s)
+    assert "BTC" not in after.problems_for_mappings(mappings)
+    assert before.native_assets == after.native_assets
+    market = AssetIdentityIndex(s, market_exchange_columns=True)
+    assert "BTC" in market.native_assets and "BTC" not in market.problems
+    assert before.problems_for_mappings(mappings) == after.problems_for_mappings(mappings)
+    assert "MXC" not in after.identities
+    assert "MXC" not in after.market_products
+    assert not any(key in json.loads(route.raw_payload()) for key in ("network", "chain", "chain_id"))
 
 
 def test_receipt_prices_cover_only_the_bound_event_in_all_reports(tmp_path):
