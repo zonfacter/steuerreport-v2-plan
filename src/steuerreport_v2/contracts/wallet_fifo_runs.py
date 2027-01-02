@@ -10,7 +10,10 @@ from steuerreport_v2.contracts.tax_wallet_fifo import WalletFifoYearDelta
 
 
 class WalletFifoParallelRunRequest(BaseModel):
-    years: list[int] = Field(default_factory=lambda: [2021, 2022, 2023, 2024, 2025], min_length=1)
+    years: list[int] | None = Field(
+        default=None, min_length=1,
+        description="Ohne Auswahl ab 2021 bis zum Berliner Steuerjahr des Stichtags, davor nur das Stichtagsjahr.",
+    )
     as_of: datetime | None = None
     material_delta_threshold_eur: Decimal = Field(default=Decimal("0.01"), ge=0)
 
@@ -42,6 +45,7 @@ class WalletFifoEvidenceFile(BaseModel):
 
 
 class WalletFifoAssetReconciliation(BaseModel):
+    valuation_pending: bool = False
     year: int
     asset: str
     global_quantity: Decimal = Decimal("0")
@@ -84,6 +88,7 @@ WalletFifoMethodDeltaDriver = Literal[
 
 
 class WalletFifoMethodDeltaEvent(BaseModel):
+    valuation_pending: bool = False
     year: int
     asset: str
     source_event_id: str
@@ -129,6 +134,7 @@ class WalletFifoMethodDeltaEvent(BaseModel):
 
 
 class WalletFifoMethodDeltaGroup(BaseModel):
+    valuation_pending: bool = False
     year: int
     asset: str
     global_event_ids_count: int = 0
@@ -222,6 +228,7 @@ class WalletFifoRunYearResult(BaseModel):
     global_tax_lines_count: int = 0
     wallet_tax_lines_count: int = 0
     unmatched_count: int = 0
+    fifo_valuation_pending: int = 0
     provider_basis_gap_count: int = 0
     unexplained_unmatched_count: int = 0
     transfer_traces_count: int = 0
@@ -258,6 +265,7 @@ class WalletFifoParallelRunReport(BaseModel):
     open_lots_count: int = 0
     wallet_tax_lines_count: int = 0
     unmatched_count: int = 0
+    fifo_valuation_pending: int = 0
     provider_basis_gap_count: int = 0
     unexplained_unmatched_count: int = 0
     transfer_traces_count: int = 0

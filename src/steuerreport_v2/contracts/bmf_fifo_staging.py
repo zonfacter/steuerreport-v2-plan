@@ -17,9 +17,9 @@ BmfFifoStagingStatus = Literal[
 
 
 class BmfFifoStagingRunRequest(BaseModel):
-    years: list[int] = Field(
-        default_factory=lambda: [2021, 2022, 2023, 2024, 2025, 2026],
-        min_length=1,
+    years: list[int] | None = Field(
+        default=None, min_length=1,
+        description="Ohne Auswahl ab 2021 bis zum Berliner Steuerjahr des Stichtags, davor nur das Stichtagsjahr.",
     )
     as_of: datetime | None = None
     limit: int = Field(default=200, ge=1, le=5000)

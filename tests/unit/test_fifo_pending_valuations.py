@@ -357,7 +357,42 @@ def test_pending_wallet_review_is_reproducible_before_and_after_sale(tmp_path):
     )
     report = service.run(request)
     assert report.acquisition_cost_evidence_review_count == 1
+    assert report.unmatched_count == 0 and report.fifo_valuation_pending == 2
+    assert report.provider_basis_gap_count == report.unexplained_unmatched_count == 0
     assert all(year.status == "blocked" for year in report.year_results)
     assert report.year_results[1].wallet_tax_lines_count == 0
+    [asset] = report.year_results[1].asset_reconciliations
+    assert asset.global_quantity == asset.wallet_quantity == 6 and asset.quantity_parity
+    assert asset.valuation_pending and not asset.proceeds_parity
+    delta = service.method_delta_explanation(run_id=report.run_id)
+    group = next(row for row in delta.groups if row.asset == "SOL")
+    assert group.event_set_parity and group.quantity_parity
+    assert group.valuation_pending and not group.proceeds_reconciliation_ready
+    assert group.top_events[0].global_tax_lines_count == group.top_events[0].wallet_tax_lines_count == 0
     repeated = service.run(request)
     assert repeated.semantic_sha256 == report.semantic_sha256
+
+
+def test_wallet_comparison_counts_only_matched_lots_not_the_remaining_gap_summary(tmp_path):
+    store = DuckDbStore(tmp_path / "partial.duckdb")
+    store.add_canonical_events([CanonicalEventCreate(
+        source="pionex", account="Independent", event_type="trade",
+        event_time=datetime(2023, 12, 1, tzinfo=timezone.utc),
+        asset="HNT", quantity=D("10"), quote_asset="EUR", quote_quantity=D("10"),
+    )])
+    _trade(store, "2024-01-01", "HNT", 4, "EUR", 20)
+    _trade(store, "2024-02-02", "HNT", 1, "EUR", 5)
+    _trade(store, "2024-03-01", "HNT", "-10.999", "USDT", 60)
+    assert TaxService(store).rebuild_fifo().tax_lines == []
+    service = WalletFifoParallelRunService(store, artifact_root=tmp_path / "wallet-runs")
+    report = service.run(WalletFifoParallelRunRequest(
+        years=[2024], as_of=datetime(2024, 4, 1, tzinfo=timezone.utc),
+    ))
+    assert report.unmatched_count == report.fifo_valuation_pending == 1
+    [asset] = report.year_results[0].asset_reconciliations
+    assert asset.valuation_pending and not asset.quantity_parity
+    assert asset.global_quantity == D("10.999") and asset.wallet_quantity == 5
+    [group] = service.method_delta_explanation(run_id=report.run_id).groups
+    assert group.event_set_parity and group.valuation_pending
+    assert group.quantity_delta == D("-5.999") and group.quantity_gap_events_count == 1
+    assert group.top_events[0].global_tax_lines_count == group.top_events[0].wallet_tax_lines_count == 0

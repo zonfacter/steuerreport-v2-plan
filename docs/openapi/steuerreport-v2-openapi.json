@@ -25647,12 +25647,20 @@
             "type": "integer"
           },
           "years": {
-            "items": {
-              "type": "integer"
-            },
-            "minItems": 1,
-            "title": "Years",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ohne Auswahl ab 2021 bis zum Berliner Steuerjahr des Stichtags, davor nur das Stichtagsjahr.",
+            "title": "Years"
           }
         },
         "title": "BmfFifoStagingRunRequest",
@@ -77864,14 +77872,28 @@
             "title": "Account"
           },
           "acquisition_cost_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Acquisition Cost Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Cost Eur"
           },
           "disposal_proceeds_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Disposal Proceeds Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposal Proceeds Eur"
           },
           "event_time": {
             "format": "date-time",
@@ -77890,9 +77912,16 @@
             "title": "Filename"
           },
           "gain_loss_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Gain Loss Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Loss Eur"
           },
           "payload": {
             "additionalProperties": true,
@@ -77952,6 +77981,11 @@
               }
             ],
             "title": "Source Ref"
+          },
+          "valuation_pending": {
+            "default": false,
+            "title": "Valuation Pending",
+            "type": "boolean"
           }
         },
         "required": [
@@ -77979,14 +78013,28 @@
             "title": "Account"
           },
           "acquisition_cost_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Acquisition Cost Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Cost Eur"
           },
           "disposal_proceeds_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Disposal Proceeds Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposal Proceeds Eur"
           },
           "event_count": {
             "title": "Event Count",
@@ -78016,9 +78064,16 @@
             "title": "First Disposed At"
           },
           "gain_loss_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Gain Loss Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Loss Eur"
           },
           "last_disposed_at": {
             "anyOf": [
@@ -78044,6 +78099,11 @@
           "tax_lines": {
             "title": "Tax Lines",
             "type": "integer"
+          },
+          "valuation_pending": {
+            "default": false,
+            "title": "Valuation Pending",
+            "type": "boolean"
           }
         },
         "required": [
@@ -78446,6 +78506,11 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Reconciled Wallet Quantity",
             "type": "string"
+          },
+          "valuation_pending": {
+            "default": false,
+            "title": "Valuation Pending",
+            "type": "boolean"
           },
           "wallet_cost_basis_eur": {
             "default": "0",
@@ -80956,6 +81021,11 @@
             "title": "Unexplained Proceeds Delta Eur",
             "type": "string"
           },
+          "valuation_pending": {
+            "default": false,
+            "title": "Valuation Pending",
+            "type": "boolean"
+          },
           "wallet_acquired_at_max": {
             "anyOf": [
               {
@@ -81470,6 +81540,11 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Unexplained Proceeds Delta Eur",
             "type": "string"
+          },
+          "valuation_pending": {
+            "default": false,
+            "title": "Valuation Pending",
+            "type": "boolean"
           },
           "wallet_cost_basis_eur": {
             "default": "0",
@@ -82866,6 +82941,11 @@
             "title": "Evidence Files",
             "type": "array"
           },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
+          },
           "findings": {
             "items": {
               "type": "string"
@@ -83169,12 +83249,20 @@
             "title": "Material Delta Threshold Eur"
           },
           "years": {
-            "items": {
-              "type": "integer"
-            },
-            "minItems": 1,
-            "title": "Years",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ohne Auswahl ab 2021 bis zum Berliner Steuerjahr des Stichtags, davor nur das Stichtagsjahr.",
+            "title": "Years"
           }
         },
         "title": "WalletFifoParallelRunRequest",
@@ -84821,6 +84909,11 @@
             },
             "title": "Explicit Fee Assets",
             "type": "array"
+          },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
           },
           "global_gain_loss_eur": {
             "default": "0",

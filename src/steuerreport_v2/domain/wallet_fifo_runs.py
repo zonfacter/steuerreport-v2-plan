@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from steuerreport_v2.contracts.bitget_strategy_fifo import (
     BitgetStrategyLinkedDisposal,
 )
+from steuerreport_v2.contracts.tax import TaxUnmatchedDisposal
 from steuerreport_v2.contracts.tax_wallet_fifo import (
     WalletFifoPreviewLine,
     WalletFifoPreviewLot,
@@ -44,8 +45,11 @@ from steuerreport_v2.domain.bitget_strategy_reconstruction import (
 )
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
 from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService, WalletFifoReplayState
-from steuerreport_v2.domain.tax_time import reporting_tax_year
+from steuerreport_v2.domain.tax_time import as_utc, default_fifo_run_scope, reporting_tax_year
 from steuerreport_v2.domain.update_keys import UPDATE_METADATA_KEYS
+
+
+_PendingMatch = tuple[str, TaxUnmatchedDisposal | WalletFifoPreviewUnmatched]
 
 
 class WalletFifoParallelRunService:
@@ -73,8 +77,7 @@ class WalletFifoParallelRunService:
         request: WalletFifoParallelRunRequest,
     ) -> WalletFifoParallelRunReport | None:
         now = datetime.now(timezone.utc)
-        years = self._validated_years(request.years, now.year)
-        as_of = self._resolve_as_of(request.as_of, years, now)
+        years, as_of = self._request_scope(request, now)
         try:
             candidates = sorted(
                 self.artifact_root.glob(
@@ -129,8 +132,7 @@ class WalletFifoParallelRunService:
         publish_latest: bool = True,
     ) -> WalletFifoParallelRunReport:
         generated_at = datetime.now(timezone.utc)
-        years = self._validated_years(request.years, generated_at.year)
-        as_of = self._resolve_as_of(request.as_of, years, generated_at)
+        years, as_of = self._request_scope(request, generated_at)
         threshold = request.material_delta_threshold_eur
         fingerprint = self._input_fingerprint(as_of)
         state = self.preview_service.replay(as_of=as_of, split_swap_values=True)
@@ -144,7 +146,20 @@ class WalletFifoParallelRunService:
             as_of=as_of,
             cache_latest=cache_latest,
         )
-        year_results = [self._year_result(state, year, threshold) for year in years]
+        # Nur einzelne, tatsächlich verbrauchte Lose ergänzen die belegten
+        # Mengen. Eine Restzeile enthält die bereits zugeordneten Anteile
+        # nochmals als Zwischensumme und darf dafür nicht herangezogen werden.
+        pending: dict[int, list[_PendingMatch]] = defaultdict(list)
+        for method, rows in (
+            ("global", self.preview_service.tax_service.list_unmatched_disposals()),
+            ("wallet", state.unmatched),
+        ):
+            for row in rows:
+                if (row.reason and row.lot_id and row.missing_quantity == 0
+                        and row.matched_quantity > 0 and as_utc(row.event_time) <= as_of):
+                    pending[reporting_tax_year(row.event_time)].append((method, row))
+        year_results = [self._year_result(state, year, threshold, pending[year]) for year in years]
+        valuation_count = sum(item.fifo_valuation_pending for item in year_results)
         asset_reconciliations = [
             item
             for year_result in year_results
@@ -159,6 +174,7 @@ class WalletFifoParallelRunService:
         run_dir.mkdir(parents=True, exist_ok=False)
         method_delta_report, method_delta_events = self._build_method_delta_explanation(
             state=state,
+            pending=pending,
             run_id=run_id,
             generated_at=generated_at,
             as_of=as_of,
@@ -262,7 +278,7 @@ class WalletFifoParallelRunService:
         selected_unmatched = [
             item
             for item in state.unmatched
-            if reporting_tax_year(item.event_time) in years
+            if item.missing_quantity > 0 and reporting_tax_year(item.event_time) in years
         ]
         selected_transfers = [
             item
@@ -355,6 +371,7 @@ class WalletFifoParallelRunService:
             open_lots_count=len(state.open_lots),
             wallet_tax_lines_count=len(selected_lines),
             unmatched_count=len(selected_unmatched),
+            fifo_valuation_pending=valuation_count,
             provider_basis_gap_count=len(provider_basis_gaps),
             unexplained_unmatched_count=len(unexplained_unmatched),
             transfer_traces_count=len(selected_transfers),
@@ -457,6 +474,7 @@ class WalletFifoParallelRunService:
                 "fachlichen Delta-Erklaerung und expliziten Methodenabnahme false. Mengen- und "
                 "Mengenparitaet, Bewertungserloese, Cost-Basis-Deltas und explizite "
                 "Netzwerkgebuehr-Veraeusserungen werden je Jahr/Asset getrennt nachgewiesen. "
+                "Offene Bewertungen zählen nicht als Fehlmengen. Die EUR-Beträge sind dann Teilsummen. "
                 "Mengenreconciliierte Provider-Settlements ohne exportierte Bot-Fill-Kostenbasis "
                 "werden separat von tatsaechlich unerklaerten Abgaengen ausgewiesen; beide "
                 "bleiben bis zur belastbaren Kostenbasis beziehungsweise Herkunft blockierend."
@@ -576,6 +594,15 @@ class WalletFifoParallelRunService:
         if self.store.path.resolve() == self.DEFAULT_DB.resolve():
             return self.DEFAULT_ARTIFACT_ROOT
         return self.store.path.parent / "var/wallet_fifo_runs"
+
+    @classmethod
+    def _request_scope(
+        cls, request: WalletFifoParallelRunRequest, now: datetime
+    ) -> tuple[list[int], datetime]:
+        if request.years is None:
+            return default_fifo_run_scope(request.as_of, now)
+        years = cls._validated_years(request.years, now.year)
+        return years, cls._resolve_as_of(request.as_of, years, now)
 
     @staticmethod
     def _validated_years(years: list[int], current_year: int) -> list[int]:
@@ -810,6 +837,7 @@ class WalletFifoParallelRunService:
         state: WalletFifoReplayState,
         year: int,
         threshold: Decimal,
+        pending: list[_PendingMatch],
     ) -> WalletFifoRunYearResult:
         global_lines = [
             line
@@ -824,7 +852,7 @@ class WalletFifoParallelRunService:
         unmatched = [
             item
             for item in state.unmatched
-            if reporting_tax_year(item.event_time) == year
+            if item.missing_quantity > 0 and reporting_tax_year(item.event_time) == year
         ]
         transfers = [
             item
@@ -846,13 +874,20 @@ class WalletFifoParallelRunService:
         )
         # Auch vor dem ersten Verkauf ist ein unbewerteter Zugang offen.
         # Teilübertragungen desselben Zugangs zählen nur einmal.
-        acquisition_cost_evidence_review_count += len({
+        pending_acquisitions = {
             lot.source_event_id for lot in state.all_lots
             if lot.cost_basis_eur_total is None and reporting_tax_year(lot.acquired_at) == year
-        })
+        }
+        acquisition_cost_evidence_review_count += len(pending_acquisitions)
+        pending_events = pending_acquisitions | {row.source_event_id for _, row in pending}
+        pending_events.update(
+            item.source_event_id for item in state.unmatched
+            if item.missing_quantity == 0 and reporting_tax_year(item.event_time) == year
+        )
         reconciliations = WalletFifoParallelRunService._asset_reconciliations(
             global_lines=global_lines,
             wallet_lines=wallet_lines,
+            pending=pending,
             year=year,
             material_threshold=threshold,
         )
@@ -871,7 +906,7 @@ class WalletFifoParallelRunService:
         material = abs(delta) > threshold
         status = (
             "blocked"
-            if unmatched or unresolved or acquisition_cost_evidence_review_count or event_set_mismatch_assets
+            if unmatched or pending_events or unresolved or acquisition_cost_evidence_review_count or event_set_mismatch_assets
             else "review"
             if material or transfer_evidence_review_count or valuation_review_assets
             else "ready_for_method_review"
@@ -887,6 +922,7 @@ class WalletFifoParallelRunService:
             global_tax_lines_count=len(global_lines),
             wallet_tax_lines_count=len(wallet_lines),
             unmatched_count=len(unmatched),
+            fifo_valuation_pending=len(pending_events),
             transfer_traces_count=len(transfers),
             unresolved_inbound_provenance_count=unresolved,
             transfer_evidence_review_count=transfer_evidence_review_count,
@@ -909,6 +945,7 @@ class WalletFifoParallelRunService:
         wallet_lines: list[WalletFifoPreviewLine],
         year: int,
         material_threshold: Decimal,
+        pending: Iterable[_PendingMatch] = (),
     ) -> list[WalletFifoAssetReconciliation]:
         quantity_tolerance = Decimal("0.000000000001")
         proceeds_tolerance = Decimal("0.01")
@@ -945,6 +982,14 @@ class WalletFifoParallelRunService:
             if line.source_event_id.startswith(("external:", "solana-program-escrow:", "cross-cex:")) and line.source_event_id.endswith(":fee"):
                 item["explicit_fee_quantity"] += line.quantity
 
+        pending_assets: set[str] = set()
+        for method, row in pending:
+            item = values(row.asset)
+            item[f"{method}_quantity"] += row.matched_quantity
+            if method == "wallet" and WalletFifoParallelRunService._is_explicit_fee_line(row):
+                item["explicit_fee_quantity"] += row.matched_quantity
+            pending_assets.add(row.asset.upper())
+
         reconciliations: list[WalletFifoAssetReconciliation] = []
         for asset, item in sorted(totals.items()):
             reconciled_wallet_quantity = item["wallet_quantity"] - item["explicit_fee_quantity"]
@@ -953,9 +998,9 @@ class WalletFifoParallelRunService:
             cost_basis_delta = item["wallet_basis"] - item["global_basis"]
             gain_delta = item["wallet_gain"] - item["global_gain"]
             quantity_parity = abs(quantity_delta) <= quantity_tolerance
-            proceeds_parity = abs(proceeds_delta) <= proceeds_tolerance
+            proceeds_parity = asset not in pending_assets and abs(proceeds_delta) <= proceeds_tolerance
             event_set_parity = quantity_parity
-            material_basis_delta = abs(cost_basis_delta) > material_threshold
+            material_basis_delta = asset not in pending_assets and abs(cost_basis_delta) > material_threshold
             has_fee = item["explicit_fee_quantity"] > 0
             if not quantity_parity:
                 classification = "event_set_mismatch"
@@ -971,6 +1016,7 @@ class WalletFifoParallelRunService:
                 classification = "exact_match"
             reconciliations.append(
                 WalletFifoAssetReconciliation(
+                    valuation_pending=asset in pending_assets,
                     year=year,
                     asset=asset,
                     global_quantity=item["global_quantity"],
@@ -998,6 +1044,7 @@ class WalletFifoParallelRunService:
         self,
         *,
         state: WalletFifoReplayState,
+        pending: dict[int, list[_PendingMatch]],
         run_id: str,
         generated_at: datetime,
         as_of: datetime,
@@ -1052,6 +1099,18 @@ class WalletFifoParallelRunService:
                 pool_id=line.pool_id,
                 explicit_fee=self._is_explicit_fee_line(line),
             )
+
+        for year in years:
+            for method, row in pending[year]:
+                item = totals[(year, row.asset.upper(), row.source_event_id)]
+                item[f"{method}_quantity"] += row.matched_quantity
+                item["valuation_pending"] = True
+                item["disposed_at"].append(as_utc(row.event_time))
+                if row.acquisition_source_event_id:
+                    item[f"{method}_acquisition_sources"].add(row.acquisition_source_event_id)
+                if isinstance(row, WalletFifoPreviewUnmatched):
+                    item["wallet_pools"].add(row.pool_id)
+                    item["explicit_fee"] = item["explicit_fee"] or self._is_explicit_fee_line(row)
 
         event_rows: list[WalletFifoMethodDeltaEvent] = []
         grouped_events: defaultdict[tuple[int, str], list[WalletFifoMethodDeltaEvent]] = (
@@ -1115,6 +1174,7 @@ class WalletFifoParallelRunService:
             "wallet_pools": set(),
             "disposed_at": [],
             "explicit_fee": False,
+            "valuation_pending": False,
         }
 
     @staticmethod
@@ -1220,7 +1280,8 @@ class WalletFifoParallelRunService:
             if is_quote_asset_fee
             else Decimal("0")
         ) or Decimal("0")
-        comparable = bool(event_quantity) and gross_event_value is not None
+        valuation_pending = bool(item["valuation_pending"]) or gross_event_value is None
+        comparable = bool(event_quantity) and not valuation_pending
         global_gross_expected = (
             gross_event_value * global_quantity / event_quantity
             if comparable
@@ -1264,16 +1325,16 @@ class WalletFifoParallelRunService:
         expected_proceeds_delta = expected_wallet_proceeds - expected_global_proceeds
         unexplained_proceeds_delta = proceeds_delta - expected_proceeds_delta
         proceeds_delta_reconciled = bool(
-            gross_event_value is not None and abs(unexplained_proceeds_delta)
+            not valuation_pending and abs(unexplained_proceeds_delta)
             <= self.PROCEEDS_RECONCILIATION_TOLERANCE_EUR
         )
         drivers: list[str] = []
-        if gross_event_value is None:
+        if valuation_pending:
             drivers.append("proceeds_valuation_delta")
         if explicit_fee:
             drivers.append("explicit_fee_treatment")
         else:
-            if not global_lines or not wallet_lines:
+            if not global_quantity or not wallet_quantity:
                 drivers.append("event_set_gap")
             if abs(quantity_delta) > self.QUANTITY_TOLERANCE:
                 drivers.append("quantity_gap")
@@ -1290,7 +1351,8 @@ class WalletFifoParallelRunService:
             ):
                 drivers.append("proceeds_valuation_delta")
             if (
-                global_lines
+                not valuation_pending
+                and global_lines
                 and wallet_lines
                 and abs(quantity_delta) <= self.QUANTITY_TOLERANCE
                 and abs(basis_delta) > material_threshold
@@ -1313,6 +1375,7 @@ class WalletFifoParallelRunService:
         assert isinstance(wallet_acquired, list)
         assert isinstance(disposed_values, list)
         return WalletFifoMethodDeltaEvent(
+            valuation_pending=valuation_pending,
             year=year,
             asset=asset,
             source_event_id=source_event_id,
@@ -1355,8 +1418,8 @@ class WalletFifoParallelRunService:
             wallet_acquisition_source_event_ids=wallet_sources[:25],
             drivers=drivers,
             explanation=(
-                self._method_delta_explanation_text(drivers) if gross_event_value is not None
-                else "Der historische Erlös ist offen. Der Betragsabgleich ist vorläufig."
+                self._method_delta_explanation_text(drivers) if not valuation_pending
+                else "Die Bewertung ist offen. EUR-Beträge sind Teilsummen der bewerteten Lose."
             ),
         )
 
@@ -1371,12 +1434,12 @@ class WalletFifoParallelRunService:
         global_event_ids = {
             event.source_event_id
             for event in events
-            if event.global_tax_lines_count and not event.explicit_fee_event
+            if event.global_quantity and not event.explicit_fee_event
         }
         wallet_event_ids = {
             event.source_event_id
             for event in events
-            if event.wallet_tax_lines_count and not event.explicit_fee_event
+            if event.wallet_quantity and not event.explicit_fee_event
         }
         global_quantity = sum((event.global_quantity for event in events), Decimal("0"))
         wallet_quantity = sum((event.wallet_quantity for event in events), Decimal("0"))
@@ -1395,13 +1458,14 @@ class WalletFifoParallelRunService:
         event_set_parity = global_event_ids == wallet_event_ids
         quantity_parity = abs(quantity_delta) <= self.QUANTITY_TOLERANCE
         proceeds_delta = wallet_proceeds - global_proceeds
-        proceeds_parity = abs(proceeds_delta) <= self.PROCEEDS_TOLERANCE_EUR
+        valuation_pending = any(event.valuation_pending for event in events)
+        proceeds_parity = not valuation_pending and abs(proceeds_delta) <= self.PROCEEDS_TOLERANCE_EUR
         expected_proceeds_delta = sum(
             (event.expected_proceeds_delta_eur for event in events), Decimal("0")
         )
         unexplained_proceeds_delta = proceeds_delta - expected_proceeds_delta
         proceeds_reconciliation_ready = bool(
-            abs(unexplained_proceeds_delta) <= self.PROCEEDS_TOLERANCE_EUR
+            not valuation_pending and abs(unexplained_proceeds_delta) <= self.PROCEEDS_TOLERANCE_EUR
         )
         basis_delta = wallet_basis - global_basis
         drivers: list[str] = []
@@ -1419,7 +1483,8 @@ class WalletFifoParallelRunService:
             "pool_fifo_cost_basis_reordering" in event.drivers for event in events
         )
         if (
-            event_set_parity
+            not valuation_pending
+            and event_set_parity
             and abs(basis_delta) > material_threshold
             and (quantity_parity or has_pool_reordering_events)
         ):
@@ -1450,6 +1515,7 @@ class WalletFifoParallelRunService:
             ),
         )
         return WalletFifoMethodDeltaGroup(
+            valuation_pending=valuation_pending,
             year=year,
             asset=asset,
             global_event_ids_count=len(global_event_ids),
@@ -1500,7 +1566,10 @@ class WalletFifoParallelRunService:
             proceeds_parity=proceeds_parity,
             drivers=drivers,
             top_events=ranked_events[: self.METHOD_DELTA_TOP_EVENTS_PER_GROUP],
-            explanation=self._method_delta_explanation_text(drivers),
+            explanation=(
+                self._method_delta_explanation_text(drivers)
+                + (" EUR-Beträge sind Teilsummen der bewerteten Lose." if valuation_pending else "")
+            ),
         )
 
     def _method_delta_report_from_groups(
@@ -1785,7 +1854,7 @@ class WalletFifoParallelRunService:
         return findings
 
     @staticmethod
-    def _is_explicit_fee_line(line: WalletFifoPreviewLine) -> bool:
+    def _is_explicit_fee_line(line: WalletFifoPreviewLine | WalletFifoPreviewUnmatched | TaxUnmatchedDisposal) -> bool:
         return line.source_event_id.startswith(
             ("external:", "solana-program-escrow:", "cross-cex:")
         ) and line.source_event_id.endswith(":fee")

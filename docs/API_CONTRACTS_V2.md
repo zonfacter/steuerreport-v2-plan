@@ -17,6 +17,15 @@ Die Standardauswahl für `tax-years/reward-trading-separation`,
 beginnt mit 2021. Bei den beiden Methodenberichten bleibt `?year=...` eine
 Einzelabfrage. Ein gespeicherter Prüfstand behält seinen tatsächlichen Umfang.
 
+Bei `POST /api/v1/tax/wallet-fifo-runs` und
+`POST /api/v1/tax/bmf-combined-fifo-staging/run` reicht der Standardzeitraum
+ohne `years` von 2021 bis zum Berliner Kalenderjahr von `as_of` oder dem
+aktuellen Zeitpunkt. Vor 2021 gilt das jeweilige Stichtagsjahr allein.
+Der genaue Stichtag bleibt erhalten. Explizite Jahre werden wie bisher geprüft.
+Das Formular für frühere Erklärungen übernimmt auch gespeicherte Jahre
+außerhalb des angezeigten Vergleichs. Der Schreibaufruf ersetzt den vollständigen
+Satz und wird im Formular erst bei vorliegenden Daten angeboten.
+
 1. `GET /api/v1/tax-methodology/bmf-filing-readiness-inputs` liefert
    `input_binding_sha256` und `latest_tax_run_id` für den aktuellen Bestand.
 2. Für eine ausdrückliche Aktualisierung beide Werte unverändert als
@@ -61,7 +70,18 @@ und im neuen PDF-Manifest. Ältere Manifeste können das Feld auslassen. Die
 Wallet-Vorschau enthält zusätzlich die Stichproben `pending_lots` und
 `pending_valuations`. `basis_valuation_pending` unterscheidet bei einem Transfer
 die offene EUR-Bewertung von fehlender Menge. Zähler von Vorschau und aktivem
-Lauf dürfen nicht addiert werden.
+Lauf dürfen nicht addiert werden. Der Wallet-Parallellauf meldet
+`fifo_valuation_pending` für den ganzen Lauf und je Jahr. In den Vergleichen
+nach Asset, Gruppe und Vorgang steht `valuation_pending` für die offene
+Bewertung. Eine fehlende Teilmenge und eine fehlende Bewertung können bei
+derselben Buchung auftreten.
+
+Der V1-Abgleich zählt einen belegten Losanteil auch bei offener Bewertung zur
+veräußerten Menge. Eine zusätzliche Restzeile ohne Los zählt ihn kein zweites
+Mal. In `tax_source_summaries` und `tax_event_samples` kennzeichnet
+`valuation_pending` offene EUR-Beträge. Unvollständige Summen bleiben dort
+`null`, auch wenn die V1-Referenz mit null angegeben ist. Die Anzahl
+`tax_lines` umfasst weiterhin nur berechnete Steuerzeilen.
 
 Ein bewusster FIFO-Neulauf kann die Nullbarkeit der abgeleiteten Tabellen
 innerhalb der Transaktion anpassen. Die Originaldaten bleiben erhalten. Vor

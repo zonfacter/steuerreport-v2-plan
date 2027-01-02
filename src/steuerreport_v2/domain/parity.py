@@ -32,8 +32,7 @@ from steuerreport_v2.contracts.parity import (
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.flows import FlowService
 from steuerreport_v2.domain.portfolio import PortfolioService
-from steuerreport_v2.domain.tax import TaxService
-from steuerreport_v2.domain.tax_time import reporting_tax_year, reporting_year_sql
+from steuerreport_v2.domain.tax_time import reporting_year_sql
 
 MetricKey = tuple[str, str, str, int | None, str | None, str | None]
 DEFAULT_PRICE_CONFIG = Path(str(PROJECT_ROOT / "configs/crypto_price_sources.json"))
@@ -253,64 +252,70 @@ class V1ParityService:
         v2_values = None
         rows: list[V1ParityRow] = []
         for reference in references:
-            if reference.scope.strip().lower() == "portfolio":
+            if reference.scope.strip().lower() == "tax":
+                if tax_values is None:
+                    tax_values = self._tax_metric_values(year)
+                v2_value = self._reference_value(reference, tax_values)
+            else:
                 if v2_values is None:
                     v2_values = self._v2_metrics()
                 v2_value = self._reference_value(reference, v2_values)
-            else:
-                if tax_values is None:
-                    tax_values = self._v2_tax_metrics_for_group(year, asset)
-                v2_value = tax_values.get(
-                    (reference.scope, reference.metric, self._canonical_unit(reference.unit))
-                )
-                if v2_value is None:
-                    if v2_values is None:
-                        v2_values = self._v2_metrics()
-                    v2_value = v2_values.get(
-                        self._key(
-                            scope=reference.scope,
-                            metric=reference.metric,
-                            unit=reference.unit,
-                            year=reference.year,
-                            asset=self._canonical_asset(reference.asset),
-                            source=reference.source,
-                        )
-                    )
-                if v2_value is None and reference.value == 0:
-                    v2_value = Decimal("0")
             row = self._comparison_row(reference, v2_value)
             if row.status == status:
                 rows.append(row)
         return rows
 
-    def _v2_tax_metrics_for_group(
-        self,
-        year: int,
-        asset: str,
-    ) -> dict[tuple[str, str, str], Decimal]:
-        canonical_asset = self._canonical_asset(asset)
+    @staticmethod
+    def _disposal_rows_sql(con) -> str:
+        """Verified lot slices count towards quantity even before their EUR value is known."""
+        priced = """
+            select source_event_id, asset, disposed_at, quantity, acquisition_cost_eur,
+                   disposal_proceeds_eur, gain_loss_eur, false as valuation_pending
+            from tax_lines
+        """
+        # Opening a pre-rc63 database must not migrate or recalculate it.
+        fields = {r[0] for r in con.execute("describe tax_unmatched_disposals").fetchall()}
+        if not {"lot_id", "reason"} <= fields:
+            return priced
+        # A separate shortage row repeats the quantity already matched to lots.
+        # It is never a further disposal, nor is an unassigned inbound fee.
+        return priced + """
+            union all
+            select source_event_id, asset, event_time, matched_quantity, null,
+                   proceeds_total_eur, null, true
+            from tax_unmatched_disposals
+            where reason is not null and lot_id is not null
+              and missing_quantity = 0 and matched_quantity > 0
+        """
+
+    def _tax_metric_values(self, year: int | None = None) -> dict[MetricKey, Decimal | None]:
         with self.store.connect() as con:
-            row = con.execute(
+            rows = con.execute(
                 f"""
-                select
-                    coalesce(sum(quantity), 0) as quantity_disposed,
-                    coalesce(sum(acquisition_cost_eur), 0) as acquisition_cost_eur,
-                    coalesce(sum(disposal_proceeds_eur), 0) as disposal_proceeds_eur,
-                    coalesce(sum(gain_loss_eur), 0) as gain_loss_eur
-                from tax_lines
-                where asset = ?
-                  and {reporting_year_sql('disposed_at')} = ?
+                select {reporting_year_sql('disposed_at')} as tax_year, asset,
+                       sum(quantity),
+                       case when count(acquisition_cost_eur) = count(*) then sum(acquisition_cost_eur) end,
+                       case when count(disposal_proceeds_eur) = count(*) then sum(disposal_proceeds_eur) end,
+                       case when count(gain_loss_eur) = count(*) then sum(gain_loss_eur) end
+                from ({self._disposal_rows_sql(con)}) l
+                {"where " + reporting_year_sql("disposed_at") + " = ?" if year is not None else ""}
+                group by 1, 2
                 """,
-                [canonical_asset, year],
-            ).fetchone()
-        if row is None:
-            return {}
-        return {
-            ("tax", "quantity_disposed", canonical_asset): row[0],
-            ("tax", "acquisition_cost_eur", "EUR"): row[1],
-            ("tax", "disposal_proceeds_eur", "EUR"): row[2],
-            ("tax", "gain_loss_eur", "EUR"): row[3],
-        }
+                [year] if year is not None else [],
+            ).fetchall()
+        metrics: dict[MetricKey, Decimal | None] = {}
+        for tax_year, asset, quantity, cost, proceeds, gain in rows:
+            canonical = self._canonical_asset(asset)
+            for metric, unit, value in (
+                ("quantity_disposed", canonical, quantity),
+                ("acquisition_cost_eur", "EUR", cost),
+                ("disposal_proceeds_eur", "EUR", proceeds),
+                ("gain_loss_eur", "EUR", gain),
+            ):
+                key = self._key("tax", metric, unit, tax_year, canonical, None)
+                previous = metrics.get(key, Decimal("0"))
+                metrics[key] = None if previous is None or value is None else previous + value
+        return metrics
 
     def hnt_wallet_bridge(self, year: int) -> HntWalletBridgeReport:
         rows = self._hnt_wallet_bridge_rows(year)
@@ -950,14 +955,8 @@ class V1ParityService:
         return sum(values, Decimal("0"))
 
     def _v2_quantity_disposed(self, year: int, asset: str) -> Decimal:
-        return sum(
-            (
-                line.quantity
-                for line in TaxService(self.store).list_tax_lines()
-                if line.asset == asset.upper() and reporting_tax_year(line.disposed_at) == year
-            ),
-            Decimal("0"),
-        )
+        key = self._key("tax", "quantity_disposed", asset, year, asset, None)
+        return self._tax_metric_values(year).get(key) or Decimal("0")
 
     def _tax_source_summaries(self, year: int, asset: str) -> list[V1ParityTaxSourceSummary]:
         canonical_asset = self._canonical_asset(asset)
@@ -968,15 +967,16 @@ class V1ParityService:
                     e.source,
                     e.account,
                     b.filename,
-                    count(*) as tax_lines,
+                    count(*) filter (where not l.valuation_pending) as tax_lines,
                     count(distinct e.event_id) as event_count,
                     sum(l.quantity) as quantity,
-                    sum(l.disposal_proceeds_eur) as disposal_proceeds_eur,
-                    sum(l.acquisition_cost_eur) as acquisition_cost_eur,
-                    sum(l.gain_loss_eur) as gain_loss_eur,
+                    case when count(l.disposal_proceeds_eur) = count(*) then sum(l.disposal_proceeds_eur) end as disposal_proceeds_eur,
+                    case when count(l.acquisition_cost_eur) = count(*) then sum(l.acquisition_cost_eur) end as acquisition_cost_eur,
+                    case when count(l.gain_loss_eur) = count(*) then sum(l.gain_loss_eur) end as gain_loss_eur,
                     min(l.disposed_at) as first_disposed_at,
-                    max(l.disposed_at) as last_disposed_at
-                from tax_lines l
+                    max(l.disposed_at) as last_disposed_at,
+                    bool_or(l.valuation_pending)
+                from ({self._disposal_rows_sql(con)}) l
                 join canonical_events e on e.event_id = l.source_event_id
                 left join raw_objects r on r.raw_object_id = e.raw_object_id
                 left join raw_import_batches b on b.batch_id = r.batch_id
@@ -1001,6 +1001,7 @@ class V1ParityService:
                 gain_loss_eur=row[8],
                 first_disposed_at=row[9],
                 last_disposed_at=row[10],
+                valuation_pending=row[11],
             )
             for row in rows
         ]
@@ -1020,18 +1021,19 @@ class V1ParityService:
                     e.quantity,
                     e.quote_asset,
                     e.quote_quantity,
-                    sum(l.disposal_proceeds_eur) as disposal_proceeds_eur,
-                    sum(l.acquisition_cost_eur) as acquisition_cost_eur,
-                    sum(l.gain_loss_eur) as gain_loss_eur,
-                    r.payload_json
-                from tax_lines l
+                    case when count(l.disposal_proceeds_eur) = count(*) then sum(l.disposal_proceeds_eur) end as disposal_proceeds_eur,
+                    case when count(l.acquisition_cost_eur) = count(*) then sum(l.acquisition_cost_eur) end as acquisition_cost_eur,
+                    case when count(l.gain_loss_eur) = count(*) then sum(l.gain_loss_eur) end as gain_loss_eur,
+                    r.payload_json,
+                    bool_or(l.valuation_pending)
+                from ({self._disposal_rows_sql(con)}) l
                 join canonical_events e on e.event_id = l.source_event_id
                 left join raw_objects r on r.raw_object_id = e.raw_object_id
                 left join raw_import_batches b on b.batch_id = r.batch_id
                 where l.asset = ?
                   and {reporting_year_sql('l.disposed_at')} = ?
                 group by
-                    e.event_time, e.source, e.account, e.source_ref, b.filename,
+                    e.event_id, e.event_time, e.source, e.account, e.source_ref, b.filename,
                     e.raw_object_id, e.quantity, e.quote_asset, e.quote_quantity,
                     r.payload_json
                 order by abs(e.quantity) desc, e.event_time
@@ -1064,6 +1066,7 @@ class V1ParityService:
                     acquisition_cost_eur=row[10],
                     gain_loss_eur=row[11],
                     payload=payload,
+                    valuation_pending=row[13],
                 )
             )
         return result
@@ -1100,11 +1103,12 @@ class V1ParityService:
         }
         if "portfolio" in reference_scopes:
             self._add_portfolio_metrics(metrics, unavailable)
-        if "tax" in reference_scopes:
-            self._add_tax_metrics(metrics)
         if "flow" in reference_scopes:
             self._add_flow_metrics(metrics)
-        return {**metrics, **dict.fromkeys(unavailable)}
+        values = {**metrics, **dict.fromkeys(unavailable)}
+        if "tax" in reference_scopes:
+            values.update(self._tax_metric_values())
+        return values
 
     def _add_portfolio_metrics(
         self, metrics: defaultdict[MetricKey, Decimal], unavailable: set[MetricKey]
@@ -1131,36 +1135,6 @@ class V1ParityService:
                 unavailable.add(value_key)
             else:
                 metrics[value_key] += position.value_eur
-
-    def _add_tax_metrics(self, metrics: defaultdict[MetricKey, Decimal]) -> None:
-        with self.store.connect() as con:
-            rows = con.execute(
-                f"""
-                select
-                    {reporting_year_sql('disposed_at')} as tax_year,
-                    asset,
-                    coalesce(sum(quantity), 0) as quantity_disposed,
-                    coalesce(sum(acquisition_cost_eur), 0) as acquisition_cost_eur,
-                    coalesce(sum(disposal_proceeds_eur), 0) as disposal_proceeds_eur,
-                    coalesce(sum(gain_loss_eur), 0) as gain_loss_eur
-                from tax_lines
-                group by 1, 2
-                """
-            ).fetchall()
-        for row in rows:
-            year = row[0]
-            asset = row[1]
-            canonical_asset = self._canonical_asset(asset)
-            metrics[self._key("tax", "quantity_disposed", canonical_asset, year, canonical_asset, None)] += row[2]
-            metrics[self._key("tax", "acquisition_cost_eur", "EUR", year, canonical_asset, None)] += (
-                row[3]
-            )
-            metrics[self._key("tax", "disposal_proceeds_eur", "EUR", year, canonical_asset, None)] += (
-                row[4]
-            )
-            metrics[self._key("tax", "gain_loss_eur", "EUR", year, canonical_asset, None)] += (
-                row[5]
-            )
 
     def _add_flow_metrics(self, metrics: defaultdict[MetricKey, Decimal]) -> None:
         FlowService(self.store).rebuild()

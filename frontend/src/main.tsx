@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { externalPriceBackfillError } from "./external-price-backfill-error";
 import { fifoMoney, fifoReviewReason, fifoSubtotal } from "./workspace/fifo-values";
+import { priorFilingYears } from "./workspace/prior-filing-years";
 import { newRequestId } from "./request-id";
 import { CurrentPriceRequestStatus, rememberHistoricalPriceRequest } from "./workspace/CurrentPriceRequestStatus";
 import type { PriceTimeAssessment } from "./workspace/PriceTimeEvidence";
@@ -1460,6 +1461,7 @@ type Snapshot = {
     all_lots_count: number;
     open_lots_count: number;
     wallet_tax_lines_count: number;
+    fifo_valuation_pending?: number;
     unmatched_count: number;
     provider_basis_gap_count: number;
     unexplained_unmatched_count: number;
@@ -1485,6 +1487,7 @@ type Snapshot = {
       wallet_gain_loss_eur: string;
       delta_gain_loss_eur: string;
       material_delta: boolean;
+      fifo_valuation_pending?: number;
       unmatched_count: number;
       provider_basis_gap_count: number;
       unexplained_unmatched_count: number;
@@ -4042,7 +4045,6 @@ function App() {
       const walletFifoParallelRun = await postApi<NonNullable<Snapshot["walletFifoParallelRun"]>>(
         "/api/v1/tax/wallet-fifo-runs",
         {
-          years: [2021, 2022, 2023, 2024, 2025, 2026],
           material_delta_threshold_eur: "0.01"
         },
         300_000
@@ -4087,7 +4089,7 @@ function App() {
         taxBmfComplianceMatrix
       }));
       setNotice(
-        `Wallet-FIFO-Prueflauf ${walletFifoParallelRun.status}: Delta ${formatCurrency(walletFifoParallelRun.delta_gain_loss_eur)} EUR, `
+        `Wallet-FIFO-Prüflauf ${walletFifoParallelRun.status} · Differenz ${fifoSubtotal(walletFifoParallelRun.delta_gain_loss_eur, walletFifoParallelRun.fifo_valuation_pending)}, `
         + `${walletFifoParallelRun.provider_basis_gap_count} belegte Provider-Basisluecken, `
         + `${walletFifoParallelRun.unexplained_unmatched_count} wirklich ungeklaerte Abgaenge.`
       );
@@ -4179,7 +4181,7 @@ function App() {
     try {
       const report = await postApi<NonNullable<Snapshot["taxBmfCombinedFifoStaging"]>>(
         "/api/v1/tax/bmf-combined-fifo-staging/run",
-        { years: [2021, 2022, 2023, 2024, 2025, 2026], limit: 200 },
+        { limit: 200 },
         900_000
       );
       const eventEvidence = await postApi<NonNullable<Snapshot["taxBmfFifoEventEvidence"]>>(
@@ -13898,16 +13900,22 @@ function BmfComplianceMatrixPanel({
           <>
             <div className="walletFifoRunMetrics">
               <Metric title="Stichtag" value={formatDateTime(run.as_of)} />
-              <Metric title="Globales G/V" value={`${formatCurrency(run.global_gain_loss_eur)} EUR`} />
-              <Metric title="Wallet-FIFO G/V" value={`${formatCurrency(run.wallet_gain_loss_eur)} EUR`} />
-              <Metric title="Delta" value={`${formatCurrency(run.delta_gain_loss_eur)} EUR`} />
-              <Metric title="Pool-Luecken" value={String(run.unmatched_count)} />
+              <Metric title="Globales G/V" value={fifoSubtotal(run.global_gain_loss_eur, run.fifo_valuation_pending)} />
+              <Metric title="Wallet-FIFO G/V" value={fifoSubtotal(run.wallet_gain_loss_eur, run.fifo_valuation_pending)} />
+              <Metric title="Delta" value={fifoSubtotal(run.delta_gain_loss_eur, run.fifo_valuation_pending)} />
+              <Metric title="Mengenlücken" value={String(run.unmatched_count)} />
+              <Metric title="Bewertung offen" value={String(run.fifo_valuation_pending ?? "–")} />
               <Metric title="Provider-Basisluecken" value={run.report_schema_version === "wallet_fifo_run_v2_provider_basis_classification" ? String(run.provider_basis_gap_count) : "noch nicht klassifiziert"} />
               <Metric title="Wirklich ungeklaert" value={run.report_schema_version === "wallet_fifo_run_v2_provider_basis_classification" ? String(run.unexplained_unmatched_count) : String(run.unmatched_count)} />
               <Metric title="Offene Herkunft" value={String(run.unresolved_inbound_provenance_count)} />
               <Metric title="Transferbeleg-Review" value={String(run.transfer_evidence_review_count)} />
               <Metric title="Kaufbeleg-Review" value={String(run.acquisition_cost_evidence_review_count)} />
             </div>
+            {(run.fifo_valuation_pending ?? 0) > 0 && (
+              <p className="wsYearPdfWarning" role="status">
+                Die EUR-Beträge enthalten nur bewertete Lose. Die Mengen enthalten auch zugeordnete Lose mit offener Bewertung.
+              </p>
+            )}
             <div className={`walletFifoParityNotice ${run.event_set_mismatch_years.length ? "blocked" : "ok"}`}>
               {run.event_set_mismatch_years.length ? <AlertTriangle size={18} /> : <Check size={18} />}
               <div>
@@ -14074,7 +14082,9 @@ function BmfComplianceMatrixPanel({
                     ? `Mengen paritaetisch; Bewertung: ${item.proceeds_parity ? "gleich" : item.valuation_review_assets.join(", ")}; Cost-Basis-Assets: ${item.basis_method_delta_assets.join(", ") || "keine"}`
                     : `Menge pruefen: ${item.event_set_mismatch_assets.join(", ")}`}
                 >
-                  {item.year}: {formatCurrency(item.delta_gain_loss_eur)} EUR · {item.event_set_parity ? (item.proceeds_parity ? "Menge/Wert ok" : "Menge ok, Wert pruefen") : "Menge offen"}
+                  {item.year} · {fifoSubtotal(item.delta_gain_loss_eur, item.fifo_valuation_pending)} · {item.event_set_parity
+                    ? item.proceeds_parity && !item.fifo_valuation_pending ? "Menge und Wert stimmen" : "Menge stimmt, Wert prüfen"
+                    : "Menge offen"}
                 </span>
               ))}
             </div>
@@ -19446,8 +19456,8 @@ function PriorFilingDeclaredAmountsForm({
   onSave: (years: Array<Record<string, unknown>>) => void;
 }) {
   const baseYears = useMemo(
-    () => (comparison?.available_years ?? [2021, 2022, 2023, 2024, 2025]).map(Number),
-    [comparison?.available_years]
+    () => priorFilingYears(comparison?.available_years, declaredAmounts?.years),
+    [comparison?.available_years, declaredAmounts?.years]
   );
   const [rows, setRows] = useState<Array<Record<string, string | number>>>([]);
 
@@ -19521,8 +19531,14 @@ function PriorFilingDeclaredAmountsForm({
         </table>
       </div>
       <div className="panelToolbar">
-        <span>EUR-Werte mit Punkt oder Komma eingeben. Leere Jahre mit 0,00 stehen lassen.</span>
-        <button type="button" onClick={() => onSave(rows)}>
+        <span>{baseYears.length
+          ? "EUR-Werte mit Punkt oder Komma eingeben. Leere Jahre mit 0,00 stehen lassen."
+          : "Vergleichsjahre oder gespeicherte Altwerte fehlen. Bitte die Daten erneut laden."}</span>
+        <button
+          type="button"
+          disabled={!baseYears.length || rows.length !== baseYears.length || rows.some((row, i) => row.year !== baseYears[i])}
+          onClick={() => onSave(rows)}
+        >
           <ClipboardCheck size={18} />
           <span>Altwerte speichern</span>
         </button>
