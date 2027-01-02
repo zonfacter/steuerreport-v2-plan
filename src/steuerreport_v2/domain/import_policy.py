@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 
+from steuerreport_v2.domain.import_paths import scan_files
+
 from steuerreport_v2.contracts.import_policy import ImportPolicyAudit, ImportPolicyDecision
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_coverage import SUPPORTED_SUFFIXES
@@ -72,20 +74,24 @@ class ImportPolicyService:
     def __init__(self, store: DuckDbStore | None = None) -> None:
         self.store = store
 
-    def audit(self, root_path: str) -> ImportPolicyAudit:
+    def audit(self, root_path: str, *, reject_links: bool = False) -> ImportPolicyAudit:
         root = Path(root_path)
         imported_by_filename, imported_by_path, bitget_files = self._imported_indexes()
-        files = [
-            path
-            for path in sorted(root.rglob("*"))
-            if path.is_file() and path.suffix.lower() in SUPPORTED_SUFFIXES
-        ]
+        rejected: list[Path] = []
+        files = list(scan_files(root, SUPPORTED_SUFFIXES, rejected=None if reject_links else rejected))
         decisions = [
             self.classify(root, path, imported_by_filename, imported_by_path, bitget_files) for path in files
         ]
+        # The local archive inventory may list a blocked link, but must never read it.
+        decisions.extend(
+            ImportPolicyDecision(file_path=str(path), relative_path=path.relative_to(root).as_posix(),
+                                 category="unclassified", can_be_realimport=False,
+                                 action="review_required", reason="Verknüpfungen werden nicht geöffnet.")
+            for path in rejected
+        )
         return ImportPolicyAudit(
             root_path=str(root),
-            files_total=len(files),
+            files_total=len(decisions),
             classified=sum(1 for item in decisions if item.category != "unclassified"),
             unclassified=sum(1 for item in decisions if item.category == "unclassified"),
             curated_primary=sum(1 for item in decisions if item.category == "curated_primary"),

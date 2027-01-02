@@ -13,7 +13,8 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.solscan_preflight import SolscanPreflightService
 
 
-def test_solscan_evidence_trace_marks_missing_source_files(tmp_path):
+def test_solscan_evidence_trace_marks_missing_source_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEUERREPORT_ARTIFACT_ROOT", str(tmp_path))
     report = SolscanPreflightService().evidence_trace(
         file_path=str(tmp_path / "missing-solscan.csv"),
         blockpit_file_path=str(tmp_path / "missing-blockpit.csv"),
@@ -77,7 +78,8 @@ def test_solscan_preflight_compares_iot_signatures_with_blockpit(tmp_path):
     assert report.missing_blockpit_signatures[0].quantity == Decimal("-5")
 
 
-def test_solscan_preflight_surfaces_verified_rpc_evidence(tmp_path):
+def test_solscan_preflight_surfaces_verified_rpc_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEUERREPORT_ARTIFACT_ROOT", str(tmp_path))
     solscan = tmp_path / "export-solscan.csv"
     blockpit = tmp_path / "blockpit.csv"
     evidence = tmp_path / "rpc-evidence.json"
@@ -156,7 +158,8 @@ def test_solscan_preflight_api_returns_report(tmp_path):
     assert data["target_changed"] is False
 
 
-def test_solscan_evidence_trace_bundles_rpc_artifact_without_import_effect(tmp_path):
+def test_solscan_evidence_trace_bundles_rpc_artifact_without_import_effect(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEUERREPORT_ARTIFACT_ROOT", str(tmp_path))
     solscan = tmp_path / "export-solscan.csv"
     blockpit = tmp_path / "blockpit.csv"
     evidence = tmp_path / "rpc-evidence.json"
@@ -240,7 +243,8 @@ def test_solscan_evidence_trace_api_returns_read_only_report(tmp_path):
     assert data["target_changed"] is False
 
 
-def test_helium_reward_evidence_api_returns_read_only_artifact(tmp_path):
+def test_helium_reward_evidence_api_returns_read_only_artifact(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEUERREPORT_ARTIFACT_ROOT", str(tmp_path))
     evidence = tmp_path / "helium-reward-evidence.json"
     evidence.write_text(
         "{"

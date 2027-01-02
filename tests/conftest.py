@@ -14,6 +14,10 @@ os.environ.pop("STEUERREPORT_PRIVATE_CONFIG_DIR", None)
 @pytest.fixture(autouse=True)
 def isolated_runtime_and_no_external_network(tmp_path, monkeypatch):
     monkeypatch.setenv("STEUERREPORT_STATE_DIR", str(tmp_path / "runtime"))
+    # Import fixtures must not depend on, or read from, the operator's directories.
+    monkeypatch.setenv("STEUERREPORT_USERTRANSFER_ROOT", str(tmp_path))
+    monkeypatch.setenv("STEUERREPORT_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    monkeypatch.delenv("STEUERREPORT_PUBLIC_SERVICE_HOSTS", raising=False)
     original = socket.socket.connect
     def connect(sock, address):
         if sock.family in {socket.AF_INET, socket.AF_INET6}:

@@ -26,7 +26,8 @@ from pathlib import Path
 from threading import Lock, RLock
 from time import monotonic
 from uuid import uuid4
-from urllib.parse import urlsplit, urlencode
+from steuerreport_v2.domain.import_paths import ImportPathError, import_path, price_config
+from steuerreport_v2.domain.service_targets import HELIUS_ORIGINS, ServiceTargetError, rpc_origin
 from urllib.parse import quote
 import zipfile
 from datetime import date, datetime, timezone
@@ -844,6 +845,13 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     )
     from steuerreport_v2.domain.price_admissions import PriceAdmissionError
 
+    @app.exception_handler(ImportPathError)
+    @app.exception_handler(ServiceTargetError)
+    async def rejected_input(_request: Request, exc: ImportPathError | ServiceTargetError):
+        code = "import_path_not_allowed" if isinstance(exc, ImportPathError) else "service_target_not_allowed"
+        return JSONResponse(status_code=400, content={"status": "error", "data": None,
+            "errors": [{"code": code, "message": code}]})
+
     @app.exception_handler(PriceAdmissionError)
     async def price_admission_failure(_request: Request, exc: PriceAdmissionError):
         return JSONResponse(status_code=exc.http_status, content={"status": "error", "data": None,
@@ -1553,7 +1561,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[ImportCoverageSummary]:
         return ApiResponse(
             data=ImportCoverageService(db).scan(
-                root_path=root_path,
+                root_path=import_path(root_path, directory=True),
                 limit=limit,
                 max_seconds=max_seconds,
             )
@@ -1563,7 +1571,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     def import_policy_audit(
         root_path: str = str(configured_import_path("import_root")),
     ) -> ApiResponse[ImportPolicyAudit]:
-        return ApiResponse(data=ImportPolicyService(db).audit(root_path))
+        return ApiResponse(data=ImportPolicyService(db).audit(import_path(root_path, directory=True), reject_links=True))
 
     @app.get("/api/v1/import/parser-preflight")
     def parser_preflight(
@@ -1572,7 +1580,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[ParserPreflightReport]:
         return ApiResponse(
             data=ParserPreflightService(CsvRawImporter(db)).inspect(
-                root_path=root_path,
+                root_path=import_path(root_path, directory=True),
                 limit=limit,
             )
         )
@@ -1587,11 +1595,11 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[BlockpitSolanaPreflightReport]:
         return ApiResponse(
             data=BlockpitSolanaPreflightService(db).inspect(
-                file_path=file_path,
+                file_path=import_path(file_path),
                 integration=integration,
                 max_year=max_year,
                 account=account,
-                price_config_path=price_config_path,
+                price_config_path=price_config(price_config_path),
             )
         )
 
@@ -1601,12 +1609,12 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[BlockpitSolanaPriceProbeResult]:
         return ApiResponse(
             data=BlockpitSolanaPreflightService(db).probe_historical_prices(
-                file_path=payload.file_path,
+                file_path=import_path(payload.file_path),
                 integration=payload.integration,
                 max_year=payload.max_year,
                 account=payload.account,
-                price_config_path=payload.price_config_path,
-                v1_fx_db_path=payload.v1_fx_db_path,
+                price_config_path=price_config(payload.price_config_path),
+                v1_fx_db_path=import_path(payload.v1_fx_db_path),
                 provider=payload.provider,
                 assets_filter=payload.assets,
                 max_requests=payload.max_requests,
@@ -1627,8 +1635,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[SolscanTokenPreflightReport]:
         return ApiResponse(
             data=SolscanPreflightService().inspect_token(
-                file_path=file_path,
-                blockpit_file_path=blockpit_file_path,
+                file_path=import_path(file_path),
+                blockpit_file_path=import_path(blockpit_file_path),
                 wallet=wallet,
                 asset=asset,
                 token_address=token_address,
@@ -1642,14 +1650,15 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[SolanaRpcProbeResult]:
         from steuerreport_v2.domain.secrets import resolve_secret_value
 
-        endpoint = urlsplit(payload.rpc_url)
-        # Never send a saved provider secret to an arbitrary caller-supplied host.
-        if endpoint.scheme == "https" and endpoint.hostname in {"mainnet.helius-rpc.com", "devnet.helius-rpc.com"} and not endpoint.query and not endpoint.username and not endpoint.password and endpoint.port in {None, 443}:
-            key = resolve_secret_value(db, "secret.helius.api_key")
-            if key:
-                payload = payload.model_copy(update={"rpc_url": payload.rpc_url.rstrip("/") + "/?" + urlencode({"api-key": key})})
+        origin = rpc_origin(payload.rpc_url)
+        request = payload.model_copy(update={
+            "rpc_url": origin,
+            "file_path": import_path(payload.file_path),
+            "blockpit_file_path": import_path(payload.blockpit_file_path),
+        })
+        key = resolve_secret_value(db, "secret.helius.api_key") if origin in HELIUS_ORIGINS else None
         return ApiResponse(
-            data=SolscanPreflightService().probe_missing_signatures_rpc(payload)
+            data=SolscanPreflightService().probe_missing_signatures_rpc(request, helius_key=key)
         )
 
     @app.get("/api/v1/import/solscan/evidence-trace")
@@ -1663,8 +1672,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[SolscanEvidenceTraceReport]:
         return ApiResponse(
             data=SolscanPreflightService().evidence_trace(
-                file_path=file_path,
-                blockpit_file_path=blockpit_file_path,
+                file_path=import_path(file_path),
+                blockpit_file_path=import_path(blockpit_file_path),
                 wallet=wallet,
                 asset=asset,
                 token_address=token_address,
@@ -1694,7 +1703,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[WalletMonthlyPreflightReport]:
         return ApiResponse(
             data=WalletMonthlyPreflightService().inspect(
-                file_path=file_path,
+                file_path=import_path(file_path),
                 wallet=wallet,
                 asset=asset,
                 cutoff_at=cutoff_at,
@@ -1710,8 +1719,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[JupPerpsPreview]:
         return ApiResponse(
             data=JupPerpsPreviewService().preview(
-                file_path=file_path,
-                v1_fx_db_path=v1_fx_db_path,
+                file_path=import_path(file_path),
+                v1_fx_db_path=import_path(v1_fx_db_path),
                 sample_limit=sample_limit,
             )
         )
@@ -2283,7 +2292,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     def preview_v1_fx_cache_import(
         payload: V1FxCacheImportRequest,
     ) -> ApiResponse[V1FxCacheImportPreview]:
-        preview = V1FxCacheImporter(db).preview(payload.db_path)
+        preview = V1FxCacheImporter(db).preview(import_path(payload.db_path))
         return ApiResponse(
             status="warning",
             data=preview,
@@ -2296,7 +2305,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     )
     def preview_v1_fx_cache_evidence(payload: V1FxCacheEvidencePreviewRequest) -> ApiResponse[V1FxCacheEvidencePreview]:
         try:
-            return ApiResponse(data=preview_original_evidence(db, payload))
+            return ApiResponse(data=preview_original_evidence(db, payload.model_copy(update={"db_path": import_path(payload.db_path)})))
         except V1FxCacheEvidenceError as exc:
             code = str(exc)
             return JSONResponse(
@@ -2331,8 +2340,8 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[ExternalPriceBackfillResult]:
         try:
             result = ExternalPriceBackfillService(db).run(
-                config_path=payload.config_path,
-                v1_fx_db_path=payload.v1_fx_db_path,
+                config_path=price_config(payload.config_path),
+                v1_fx_db_path=import_path(payload.v1_fx_db_path),
                 provider=payload.provider,
                 assets_filter=payload.assets,
                 max_requests=payload.max_requests,
@@ -2421,7 +2430,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[CurrentPortfolioPriceBackfillResult]:
         try:
             result = ExternalPriceBackfillService(db).run_current_portfolio(
-                config_path=payload.config_path,
+                config_path=price_config(payload.config_path),
                 provider=payload.provider,
                 assets_filter=payload.assets,
                 max_requests=payload.max_requests,
@@ -2508,7 +2517,10 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         payload: AsOfPriceGateBackfillRequest,
     ) -> ApiResponse[AsOfPriceGateBackfillResult]:
         try:
-            result = AsOfPriceGateService(db).backfill(payload)
+            result = AsOfPriceGateService(db).backfill(payload.model_copy(update={
+                "config_path": price_config(payload.config_path),
+                "v1_fx_db_path": import_path(payload.v1_fx_db_path),
+            }))
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         warnings = backfill_result_warnings(result)
@@ -3920,7 +3932,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     ) -> ApiResponse[BinanceEarnHarvestImportResult]:
         return ApiResponse(
             data=BinanceEarnHistoryService(db).import_harvest(
-                harvest_path=payload.harvest_path,
+                harvest_path=import_path(payload.harvest_path),
                 execute=payload.execute,
             )
         )
@@ -4197,13 +4209,13 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                         }
                     ],
                 )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError):
             return ApiResponse(
                 status="error",
                 errors=[
                     {
                         "code": "wiso_reference_import_failed",
-                        "message": str(exc),
+                        "message": "WISO-Referenz konnte nicht verarbeitet werden.",
                         "field": "file_path",
                     }
                 ],
@@ -5051,7 +5063,9 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
         payload: BmfEventPriceRemediationRunRequest,
     ) -> ApiResponse[BmfEventPriceRemediationReport]:
         try:
-            report = BmfEventPriceRemediationService(db).run(payload)
+            report = BmfEventPriceRemediationService(db).run(
+                payload.model_copy(update={"config_path": price_config(payload.config_path)})
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ApiResponse(
@@ -6575,7 +6589,7 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
                 offset=offset,
                 limit=limit,
                 provider=provider,
-                rpc_url=rpc_url,
+                rpc_url=rpc_origin(rpc_url),
             )
         )
 

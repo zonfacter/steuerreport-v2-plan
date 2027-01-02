@@ -25,6 +25,7 @@ from steuerreport_v2.contracts.historical_prices import (
     PriceMapping,
 )
 from steuerreport_v2.domain.historical_prices import HistoricalPriceError, HistoricalPriceService
+from steuerreport_v2.domain.import_paths import ImportPathError, import_path
 from steuerreport_v2.domain.price_import_evidence import PriceImportEvidenceService
 from steuerreport_v2.domain.price_admissions import PriceAdmissionError, PriceAdmissionService
 
@@ -41,10 +42,12 @@ class _PriceRoute(APIRoute):
                 return error("historical_price_demo_read_only", 403)
             try:
                 return await handler(request)
+            except ImportPathError:
+                return error("import_path_not_allowed", 400)
             except RequestValidationError:
                 return error("historical_price_request_invalid", 422)
             except HistoricalPriceError as exc:
-                return error(str(exc), 404 if str(exc).endswith("not_found") else 409)
+                return error(exc.public_code, 404 if exc.public_code.endswith("not_found") else 409)
             except PriceAdmissionError as exc:
                 return error(exc.code, exc.http_status)
             except Exception:
@@ -192,7 +195,7 @@ def build_historical_prices_router(store, on_apply):
     @router.post("/v1-fx-previews")
     def v1_fx_preview(request: V1FxCacheHistoricalPreviewRequest) -> ApiResponse[dict]:
         """Bindet gepruefte V1-Originale an eine isolierte historische Preisvorschau."""
-        return ApiResponse(data=service.v1_fx_preview(request))
+        return ApiResponse(data=service.v1_fx_preview(request.model_copy(update={"db_path": import_path(request.db_path)})))
 
     @router.post("/previews/{request_id}/apply")
     def apply(request_id: UUID, request: HistoricalPriceApply) -> ApiResponse[dict]:

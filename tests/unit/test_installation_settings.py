@@ -33,9 +33,9 @@ def test_fresh_installation_has_no_accounts_or_secrets(service):
     assert not any(state.providers.values())
 
 
-def test_profile_write_roundtrip_atomic_permissions_and_restart(service):
+def test_profile_write_roundtrip_atomic_permissions_and_restart(service, tmp_path):
     before = service.read()
-    state = service.write(InstallationSettingsWrite(revision=before.revision, values={"primary_solana_wallet": "fixture-wallet", "import_root": "/tmp/test-imports"}))
+    state = service.write(InstallationSettingsWrite(revision=before.revision, values={"primary_solana_wallet": "fixture-wallet", "import_root": str(tmp_path / "test-imports")}))
     assert state.restart_required
     assert service.path.stat().st_mode & 0o777 == 0o600
     assert json.loads(service.path.read_text())["primary_solana_wallet"] == "fixture-wallet"
@@ -43,7 +43,7 @@ def test_profile_write_roundtrip_atomic_permissions_and_restart(service):
     with pytest.raises(InstallationSettingsError, match="revision_conflict"):
         service.write(InstallationSettingsWrite(revision=before.revision, values={"primary_solana_wallet": "stale"}))
     environment = dict(os.environ)
-    result = subprocess.run([sys.executable, "-c", "from steuerreport_v2.private_settings import private_value; assert private_value('primary_solana_wallet') == 'fixture-wallet'; from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService as S; assert S.PRIMARY_SOLANA_WALLET == 'fixture-wallet'; from steuerreport_v2.paths import configured_import_path; assert str(configured_import_path('solscan_export_file', 'solscan/export.csv')) == '/tmp/test-imports/solscan/export.csv'"], env=environment, capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-c", "from steuerreport_v2.private_settings import private_value; assert private_value('primary_solana_wallet') == 'fixture-wallet'; from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService as S; assert S.PRIMARY_SOLANA_WALLET == 'fixture-wallet'; from steuerreport_v2.paths import configured_import_path; import os; from pathlib import Path; assert configured_import_path('solscan_export_file', 'solscan/export.csv') == Path(os.environ['STEUERREPORT_USERTRANSFER_ROOT']) / 'test-imports/solscan/export.csv'"], env=environment, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 

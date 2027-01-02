@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 from threading import RLock
-from urllib.parse import urlsplit
+from steuerreport_v2.domain.import_paths import ImportPathError, import_path
+from steuerreport_v2.domain.service_targets import ServiceTargetError, installation_url
 
 from steuerreport_v2.contracts.installation import (
     InstallationField,
@@ -178,9 +179,15 @@ class InstallationSettingsService:
             if len(value) > 2048 or any(ord(c) < 32 for c in value):
                 raise InstallationSettingsError("profile_field_invalid")
             if kinds[key] == "url" and value:
-                url = urlsplit(value)
-                if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password or url.query or url.fragment:
-                    raise InstallationSettingsError("profile_url_invalid_or_contains_credentials")
+                try:
+                    value = installation_url(key, value)
+                except ServiceTargetError:
+                    raise InstallationSettingsError("profile_url_invalid_or_contains_credentials") from None
+            if kinds[key] == "path" and value:
+                try:
+                    value = import_path(value, directory=key.endswith("_root"))
+                except ImportPathError:
+                    raise InstallationSettingsError("profile_path_not_allowed") from None
             values[key] = value
         with _WRITE_LOCK:
             profile, revision = self._read()

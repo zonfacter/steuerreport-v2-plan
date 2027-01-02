@@ -39,10 +39,9 @@ def _alchemy_rpc_url(api_key: str) -> str:
 
 
 def _redacted_rpc_url(url: str) -> str:
-    marker = "alchemy.com/v2/"
-    if marker in url:
-        return url.split(marker, 1)[0] + marker + "<redacted>"
-    return url
+    if url.startswith("https://solana-mainnet.g.alchemy.com/v2/"):
+        return "https://solana-mainnet.g.alchemy.com/v2/<redacted>"
+    return "<redacted>"
 
 
 def _parse_dt(value: str | None) -> datetime | None:
