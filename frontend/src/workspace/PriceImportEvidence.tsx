@@ -42,7 +42,7 @@ export function PriceImportEvidence({ previewId, version, bindings }: { previewI
     return () => { controller.current?.abort(); ++serial.current; };
   }, [key]);
   const change = (id: string) => {
-    controller.current?.abort(); ++serial.current; setSelected(id); setStatus("initial"); setResult(undefined); setError("");
+    controller.current?.abort(); ++serial.current; setSelected(rows.find((row) => row.price_id === id)?.price_id ?? ""); setStatus("initial"); setResult(undefined); setError("");
   };
   const load = async () => {
     if (!supported || !rows.some((row) => row.price_id === selected) || status === "loading") return;
@@ -83,7 +83,7 @@ export function PriceImportEvidence({ previewId, version, bindings }: { previewI
         <p role="status">Importbindung dieser Preis-ID bestätigt. Keine Preiszeit-, Methoden- oder Jahresfreigabe.</p>
         <p>{result.asset}: <ExactQuantity value={result.price_eur} /> EUR · gespeicherte Referenzzeit: {timestamp(result.stored_reference_at)}</p>
         <p>Beobachtungs- und Veröffentlichungszeiten: nicht geprüft.</p>
-        <ul className="wsPriceImportOriginals">{result.originals.map((ref) => <li key={ref.sha256}><a className="wsButton" download href={`${API_BASE}/api/v1/prices/historical/previews/${previewId}/prices/${selected}/evidence/${ref.sha256}`}>
+        <ul className="wsPriceImportOriginals">{result.originals.map((ref) => <li key={ref.sha256}><a className="wsButton" download href={`${API_BASE}/api/v1/prices/historical/previews/${encodeURIComponent(previewId)}/prices/${encodeURIComponent(selected)}/evidence/${encodeURIComponent(ref.sha256)}`}>
           <Download size={16} /> <span>{ref.filename || `Original ${ref.sha256.slice(0, 12)}`}</span>
         </a><small>SHA-256: <code>{ref.sha256}</code> · {ref.byte_length} Byte</small></li>)}</ul>
         <PriceAdmission previewId={previewId} priceId={selected} previewSha256={result.preview_sha256}

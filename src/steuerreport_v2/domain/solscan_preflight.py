@@ -11,6 +11,14 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlencode
+
+from steuerreport_v2.domain.import_paths import (
+    artifact_path as checked_artifact_path,
+    artifact_root,
+    read_regular_text,
+)
+from steuerreport_v2.domain.service_targets import HELIUS_ORIGINS, rpc_origin
 
 from steuerreport_v2.contracts.solscan import (
     SolanaRpcProbeRequest,
@@ -26,7 +34,7 @@ from steuerreport_v2.contracts.solscan import (
     SolscanTokenMovementSummary,
     SolscanTokenPreflightReport,
 )
-from steuerreport_v2.paths import PROJECT_ROOT, configured_import_path
+from steuerreport_v2.paths import configured_import_path
 
 
 DEFAULT_SOLSCAN_FILE = configured_import_path("solscan_export_file", "solscan/export.csv")
@@ -34,15 +42,11 @@ DEFAULT_BLOCKPIT_SOLANA_FILE = configured_import_path("blockpit_reference_file",
 DEFAULT_SOLANA_WALLET = private_value('primary_solana_wallet', '')
 DEFAULT_IOT_TOKEN_ADDRESS = "iotEVVZLEywoTn1QdwNPddxPWszn3zFhEot3MfL9fns"
 DEFAULT_RPC_EVIDENCE_ARTIFACT = (
-    PROJECT_ROOT
-    / "var"
-    / "staging_audits"
+    artifact_root()
     / "solscan_iot_rpc_probe_all_verified_2026-05-23.json"
 )
 DEFAULT_HELIUM_REWARD_EVIDENCE_ARTIFACT = (
-    PROJECT_ROOT
-    / "var"
-    / "staging_audits"
+    artifact_root()
     / "helium_solana_reward_evidence_wbr_20260619_2140_combined.json"
 )
 
@@ -51,9 +55,9 @@ class SolscanPreflightService:
     def helium_reward_evidence(
         self,
         *,
-        artifact_path: str = str(DEFAULT_HELIUM_REWARD_EVIDENCE_ARTIFACT),
+        artifact_path: str | None = None,
     ) -> dict[str, object]:
-        path = Path(artifact_path)
+        path = checked_artifact_path(DEFAULT_HELIUM_REWARD_EVIDENCE_ARTIFACT.name if artifact_path is None else artifact_path)
         if not path.exists():
             return {
                 "status": "missing",
@@ -71,14 +75,14 @@ class SolscanPreflightService:
                 ),
             }
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception as exc:
+            payload = json.loads(read_regular_text(path))
+        except (OSError, ValueError):
             return {
                 "status": "failed",
                 "artifact_path": str(path),
                 "target_changed": False,
                 "import_effect": "none",
-                "error": f"{type(exc).__name__}: {exc}",
+                "error": "invalid_evidence_artifact",
                 "summary": {
                     "reward_rows": 0,
                     "reward_totals": {},
@@ -119,7 +123,7 @@ class SolscanPreflightService:
         token_address: str = DEFAULT_IOT_TOKEN_ADDRESS,
         max_year: int | None = 2024,
         max_missing: int = 50,
-        rpc_evidence_path: str | None = str(DEFAULT_RPC_EVIDENCE_ARTIFACT),
+        rpc_evidence_path: str | None = DEFAULT_RPC_EVIDENCE_ARTIFACT.name,
     ) -> SolscanTokenPreflightReport:
         solscan_movements = self._solscan_movements(
             Path(file_path),
@@ -189,7 +193,7 @@ class SolscanPreflightService:
         asset: str = "IOT",
         token_address: str = DEFAULT_IOT_TOKEN_ADDRESS,
         max_year: int | None = 2024,
-        rpc_evidence_path: str | None = str(DEFAULT_RPC_EVIDENCE_ARTIFACT),
+        rpc_evidence_path: str | None = DEFAULT_RPC_EVIDENCE_ARTIFACT.name,
     ) -> SolscanEvidenceTraceReport:
         preflight = self.inspect_token(
             file_path=file_path,
@@ -303,7 +307,13 @@ class SolscanPreflightService:
     def probe_missing_signatures_rpc(
         self,
         request: SolanaRpcProbeRequest,
+        *,
+        helius_key: str | None = None,
     ) -> SolanaRpcProbeResult:
+        origin = rpc_origin(request.rpc_url)
+        endpoint = origin
+        if origin in HELIUS_ORIGINS and helius_key:
+            endpoint += "/?" + urlencode({"api-key": helius_key})
         report = self.inspect_token(
             file_path=request.file_path,
             blockpit_file_path=request.blockpit_file_path,
@@ -325,14 +335,14 @@ class SolscanPreflightService:
         verified = 0
         failed = 0
         rate_limited = 0
-        with managed_client(timeout=max(3, min(request.timeout_seconds, 60))) as client:
+        with managed_client(timeout=max(3, min(request.timeout_seconds, 60)), follow_redirects=False) as client:
             delay_seconds = max(Decimal("0"), min(request.delay_seconds, Decimal("10")))
             for index, signature in enumerate(selected):
                 if index > 0 and delay_seconds > 0:
                     time.sleep(float(delay_seconds))
                 job = self._probe_signature_rpc(
                     client=client,
-                    rpc_url=request.rpc_url,
+                    rpc_url=endpoint,
                     signature=signature,
                     wallet=request.wallet,
                     token_address=request.token_address,
@@ -392,7 +402,7 @@ class SolscanPreflightService:
                 label=expected.label,
                 reason="rpc_http_429",
             )
-        if response.status_code >= 400:
+        if not 200 <= response.status_code < 300:
             return SolanaRpcSignatureProbe(
                 signature=signature,
                 status="failed",
@@ -400,8 +410,11 @@ class SolscanPreflightService:
                 label=expected.label,
                 reason=f"rpc_http_{response.status_code}",
             )
-        data = response.json()
-        if data.get("error"):
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or data.get("error"):
             return SolanaRpcSignatureProbe(
                 signature=signature,
                 status="failed",
@@ -698,11 +711,12 @@ class SolscanPreflightService:
     ) -> SolscanRpcEvidenceSummary:
         if path is None:
             return SolscanRpcEvidenceSummary(status="disabled")
+        path = checked_artifact_path(str(path))
         if not path.exists():
             return SolscanRpcEvidenceSummary(status="missing", artifact_path=str(path))
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            payload = json.loads(read_regular_text(path))
+        except (OSError, ValueError):
             return SolscanRpcEvidenceSummary(status="failed", artifact_path=str(path))
 
         total = int(payload.get("jobs_total") or payload.get("requested_signatures") or 0)

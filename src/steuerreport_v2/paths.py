@@ -29,7 +29,7 @@ def resolve_usertransfer_path(path: str | Path) -> Path:
     from steuerreport_v2.private_settings import private_value
 
     candidate = Path(path).expanduser()
-    root = Path(private_value("import_root") or USERTRANSFER_ROOT).expanduser()
+    root = Path(private_value("import_root") or os.getenv("STEUERREPORT_USERTRANSFER_ROOT", str(USERTRANSFER_ROOT))).expanduser()
     return candidate if candidate.is_absolute() else root / candidate
 
 

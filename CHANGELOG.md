@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.2.0rc62 - 2027-01-02 (Releasekandidat / Release candidate)
+
+### Deutsch
+
+- Webimporte verwenden die vom Betreiber festgelegten Import- und Nachweisverzeichnisse. Die Installation kann darin Unterordner wählen. Dateien außerhalb dieser Bereiche und Verknüpfungen werden abgelehnt.
+- Solana-Abfragen verwenden feste HTTPS-Ziele. Der Dienst gibt gespeicherte Anbieterschlüssel nur an den zugehörigen Anbieter weiter. Die [Release-Hinweise](docs/RELEASE_0.2.0rc62.md) beschreiben die Konfiguration weiterer Dienste.
+- Downloadlinks, Fehlerausgaben und die Anzeige des Anbieters in lokalen Prüfberichten wurden angepasst. Das Frontend verwendet Vite 6.4.6 und semver 6.3.2.
+- Steuerberechnung, FIFO und bestehende Belege bleiben unverändert.
+
+### English
+
+- Web imports use operator-defined import and evidence directories. The setup page can select subdirectories. Links and paths outside those directories are rejected.
+- Solana requests use fixed HTTPS destinations. Saved provider credentials are only sent to their intended provider. See the [release notes](docs/RELEASE_0.2.0rc62.md) for additional service configuration.
+- This update tightens download links, error responses and provider labels in local audit reports. The frontend uses Vite 6.4.6 and semver 6.3.2.
+- Tax calculations, FIFO and existing evidence are unchanged.
+
 ## 0.2.0rc61 - 2026-12-29 (Releasekandidat / Release candidate)
 
 ### Deutsch

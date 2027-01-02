@@ -60,7 +60,13 @@ HELIUM_HNT_MINT = "hntyVP6YFm1Hg25TN9WGLqM12b8TQmcknKrdu1oxWux"
 
 
 class HistoricalPriceError(ValueError):
-    pass
+    def __init__(self, code: str):
+        super().__init__(code)
+        # Expose only the bounded machine codes understood by the client.
+        self.public_code = (
+            code if isinstance(code, str) and re.fullmatch(r"(?:(?:historical_price|v1_fx_cache)_[a-z0-9_]{1,96}|reconciliation_failed)", code)
+            else "historical_price_request_failed"
+        )
 
 
 def fail(code):

@@ -6,6 +6,8 @@ import time
 import warnings
 from pathlib import Path
 
+from steuerreport_v2.domain.import_paths import scan_files
+
 from steuerreport_v2.contracts.coverage import ImportCoverageRow, ImportCoverageSummary
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.import_file_roles import archive_role
@@ -51,11 +53,7 @@ class ImportCoverageService:
                 ],
             )
 
-        files = [
-            path
-            for path in sorted(root.rglob("*"))
-            if path.is_file() and path.suffix.lower() in SUPPORTED_SUFFIXES
-        ]
+        files = list(scan_files(root, SUPPORTED_SUFFIXES))
         for path in files[:limit]:
             if rows and time.perf_counter() - started >= max_seconds:
                 break

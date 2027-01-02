@@ -8735,7 +8735,7 @@ class WalletFifoPreviewService:
     ) -> WalletFifoSolanaOriginTraceReport:
         origin = self.origin_trace(year=year, asset=asset, pool_id=pool_id, limit=limit)
         traces: list[WalletFifoSolanaOriginTrace] = []
-        with managed_client(timeout=max(3, min(timeout_seconds, 60))) as client:
+        with managed_client(timeout=max(3, min(timeout_seconds, 60)), follow_redirects=False) as client:
             for trace in origin.traces[:limit]:
                 if not trace.onchain_tx_id:
                     traces.append(
@@ -8805,7 +8805,7 @@ class WalletFifoPreviewService:
         solscan_key = (
             self._solscan_api_key() if normalized_provider == "solscan" else ""
         )
-        with managed_client(timeout=max(3, min(timeout_seconds, 60))) as client:
+        with managed_client(timeout=max(3, min(timeout_seconds, 60)), follow_redirects=False) as client:
             for event in event_report.events:
                 signature = event.onchain_tx_id or event.tx_id
                 if not signature:
@@ -11479,7 +11479,7 @@ class WalletFifoPreviewService:
                 reason="solscan_http_429",
                 evidence_source="solscan",
             )
-        if response.status_code >= 400:
+        if not 200 <= response.status_code < 300:
             return self._solana_provenance_classification_error(
                 event=event,
                 signature=signature,
@@ -11722,7 +11722,7 @@ class WalletFifoPreviewService:
             response = client.post(rpc_url, json=payload)
         except httpx.HTTPError as exc:
             return self._solana_provenance_classification_error(
-                event=event, signature=signature, status="failed", reason=str(exc)
+                event=event, signature=signature, status="failed", reason=type(exc).__name__
             )
         if response.status_code == 429:
             return self._solana_provenance_classification_error(
@@ -11731,7 +11731,7 @@ class WalletFifoPreviewService:
                 status="rate_limited",
                 reason="rpc_http_429",
             )
-        if response.status_code >= 400:
+        if not 200 <= response.status_code < 300:
             return self._solana_provenance_classification_error(
                 event=event,
                 signature=signature,

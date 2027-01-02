@@ -24,7 +24,7 @@ class ParserPreflightService:
         root_path: str = str(configured_import_path("import_root")),
         limit: int = 20,
     ) -> ParserPreflightReport:
-        audit = ImportPolicyService().audit(root_path)
+        audit = ImportPolicyService().audit(root_path, reject_links=True)
         parser_needed = [
             decision for decision in audit.decisions if decision.category == "parser_needed"
         ]
