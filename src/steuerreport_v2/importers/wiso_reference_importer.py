@@ -11,7 +11,7 @@ from steuerreport_v2.contracts.parity import (
     V1WisoReferenceImportResult,
 )
 from steuerreport_v2.db.duckdb_store import DuckDbStore
-from steuerreport_v2.domain.import_paths import import_path, read_regular_text
+from steuerreport_v2.domain.import_paths import import_path, import_root, read_regular_text
 
 
 class WisoReferenceImporter:
@@ -20,7 +20,7 @@ class WisoReferenceImporter:
 
     def import_path(self, file_path: str, label: str = "wiso") -> V1WisoReferenceImportResult:
         path = Path(import_path(file_path))
-        return self.import_text(read_regular_text(path, encoding="utf-8-sig"), label=label)
+        return self.import_text(read_regular_text(path, root=import_root(), encoding="utf-8-sig"), label=label)
 
     def import_text(self, content: str, label: str = "wiso") -> V1WisoReferenceImportResult:
         lines = [line for line in content.splitlines() if line.strip()]

@@ -51,11 +51,14 @@ def _checked(value: str, root: Path, *, directory: bool = False) -> Path:
             elif not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
                 raise ImportPathError
         normalized = os.path.realpath(path)
-        if normalized != str(root) and not normalized.startswith(str(root) + os.sep):
-            raise ImportPathError
         if Path(normalized) != path:
             raise ImportPathError
-        return Path(normalized)
+        if directory and path == root:
+            return root
+        # The trailing separator excludes sibling directories sharing the prefix.
+        if normalized.startswith(str(root) + os.sep):
+            return Path(normalized)
+        raise ImportPathError
     except (OSError, ValueError, RuntimeError):
         raise ImportPathError from None
 
@@ -83,28 +86,34 @@ def scan_files(
     root: Path, suffixes: set[str], *, rejected: list[Path] | None = None,
 ) -> Iterator[Path]:
     """Never traverse linked directories or hand linked files to a parser."""
-    for path in sorted(root.rglob("*")):
+    allowed = import_root()
+    directory = _checked(str(root), allowed, directory=True)
+    for path in sorted(directory.rglob("*")):
         if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
             if rejected is None:
                 raise ImportPathError
             rejected.append(path)
             continue
         if path.suffix.lower() in suffixes and path.is_file():
-            yield _checked(str(path.absolute()), root.absolute())
+            yield _checked(str(path), allowed)
 
 
-def read_regular_text(path: Path, *, encoding: str = "utf-8") -> str:
-    """Open an already checked file without following a swapped link on Linux."""
+def read_regular_text(path: Path, *, root: Path, encoding: str = "utf-8") -> str:
+    """Revalidate at open time and walk from the filesystem root without following links."""
+    path = _checked(str(path), root)
     if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
         return path.read_text(encoding=encoding)
     flags = os.O_RDONLY | os.O_NOFOLLOW
-    parent = os.open(path.anchor, flags | os.O_DIRECTORY)
+    parent = os.open(os.sep, flags | os.O_DIRECTORY)
     try:
         for component in path.parts[1:-1]:
             child = os.open(component, flags | os.O_DIRECTORY, dir_fd=parent)
             os.close(parent)
             parent = child
-        fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=parent)
+        filename = os.path.basename(path)
+        if filename in {"", ".", ".."}:
+            raise ImportPathError
+        fd = os.open(filename, flags | os.O_NONBLOCK, dir_fd=parent)
     finally:
         os.close(parent)
     with os.fdopen(fd, "r", encoding=encoding) as stream:

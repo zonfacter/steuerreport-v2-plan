@@ -33,8 +33,10 @@ def main():
         for key in list(os.environ):
             if key.startswith("STEUERREPORT_"):
                 del os.environ[key]
+        (state / "imports").mkdir()
         os.environ.update(STEUERREPORT_STATE_DIR=str(state), STEUERREPORT_PRIVATE_PROFILE=str(state / "profile.json"),
-                          STEUERREPORT_V1_FX_DB_FILE=str(state / "synthetic-v1.sqlite"),
+                          STEUERREPORT_USERTRANSFER_ROOT=str(state / "imports"),
+                          STEUERREPORT_V1_FX_DB_FILE=str(state / "imports" / "synthetic-v1.sqlite"),
                           STEUERREPORT_PRIVATE_CONFIG_DIR=str(state / "configs"), STEUERREPORT_V2_DB=str(state / "test.duckdb"))
         (state / "profile.json").write_text("{}\n")
         from fastapi import FastAPI
@@ -646,7 +648,7 @@ def check_v1_originals(context, state, origin, output, provider_calls):
     from steuerreport_v2.contracts.imports import ImportBatchCreate, RawObjectCreate
     from steuerreport_v2.db.duckdb_store import DuckDbStore
 
-    cache = state / "synthetic-v1.sqlite"
+    cache = state / "imports" / "synthetic-v1.sqlite"
     with closing(sqlite3.connect(cache)) as con:
         con.execute("create table fx_cache (rate_date, base_ccy, quote_ccy, rate, source, source_rate_date)")
         con.executemany("insert into fx_cache values (?, ?, ?, ?, ?, ?)", [

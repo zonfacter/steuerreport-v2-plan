@@ -75,7 +75,7 @@ class SolscanPreflightService:
                 ),
             }
         try:
-            payload = json.loads(read_regular_text(path))
+            payload = json.loads(read_regular_text(path, root=artifact_root()))
         except (OSError, ValueError):
             return {
                 "status": "failed",
@@ -715,7 +715,7 @@ class SolscanPreflightService:
         if not path.exists():
             return SolscanRpcEvidenceSummary(status="missing", artifact_path=str(path))
         try:
-            payload = json.loads(read_regular_text(path))
+            payload = json.loads(read_regular_text(path, root=artifact_root()))
         except (OSError, ValueError):
             return SolscanRpcEvidenceSummary(status="failed", artifact_path=str(path))
 

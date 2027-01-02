@@ -109,8 +109,10 @@ def test_replaced_directory_cannot_redirect_open(tmp_path):
     assert import_path(str(checked)) == str(checked)
     original.rename(tmp_path / "moved")
     original.symlink_to(tmp_path / "moved", target_is_directory=True)
-    with pytest.raises(OSError):
-        read_regular_text(checked)
+    with pytest.raises(ImportPathError):
+        read_regular_text(checked, root=tmp_path)
+    with pytest.raises(ImportPathError):
+        read_regular_text(tmp_path / "moved" / "proof.csv", root=tmp_path / "other")
 
 
 def test_settings_cannot_broaden_roots_or_target_unapproved_services(tmp_path, monkeypatch):
