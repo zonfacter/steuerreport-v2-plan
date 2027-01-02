@@ -55,7 +55,7 @@ from steuerreport_v2.domain.helium_fifo import (
     load_helium_fifo_positions,
 )
 from steuerreport_v2.domain.moonpay_receipts import MOONPAY_FIFO_RUN_BINDING_KEY, MoonpayReceiptService
-from steuerreport_v2.domain.tax_time import private_disposal_tax_free_at, reporting_time
+from steuerreport_v2.domain.tax_time import private_disposal_tax_free_at, reporting_time, reporting_year_sql
 from steuerreport_v2.domain.tax_valuation import TaxValuationRecorder, unit_value
 from steuerreport_v2.domain.service_swap_tax_mapping import (
     ServiceSwapTaxMappingService,
@@ -84,6 +84,42 @@ def is_ordinary_crypto_swap(event: CanonicalEvent) -> bool:
         and event.asset.upper() != event.quote_asset.upper()
         and event.asset.upper() not in FIAT_TAX_EXCLUDED_ASSETS
         and event.quote_asset.upper() not in FIAT_TAX_EXCLUDED_ASSETS
+    )
+
+
+def fee_reaches_receipt(event: CanonicalEvent) -> bool:
+    """Ein Abzug aus dem Zugang muss noch eine positive Menge übrig lassen."""
+    if event.event_type != "trade" or not event.quantity or not event.fee_quantity or not event.fee_asset:
+        return False
+    asset, gross = (
+        (event.asset, event.quantity) if event.quantity > 0 else (event.quote_asset, event.quote_quantity)
+    )
+    return bool(asset and gross and event.fee_asset.upper() == asset.upper()
+                and abs(event.fee_quantity) >= abs(gross))
+
+
+PENDING_FIFO_REASONS = frozenset({
+    "fee_at_or_above_receipt", "missing_cost_and_proceeds",
+    "missing_disposal_proceeds", "missing_acquisition_cost",
+})
+
+
+def pending_fifo_reason(
+    event: CanonicalEvent, basis: Decimal | None, proceeds: Decimal | None,
+) -> str | None:
+    if proceeds is None:
+        if fee_reaches_receipt(event):
+            return "fee_at_or_above_receipt"
+        return "missing_cost_and_proceeds" if basis is None else "missing_disposal_proceeds"
+    return "missing_acquisition_cost" if basis is None else None
+
+
+def pending_fifo_message(count: int) -> str:
+    affected = "einem Vorgang" if count == 1 else f"{count} Vorgängen"
+    return (
+        f"Offene FIFO-Bewertungen bei {affected}. "
+        "Die Beträge sind Teilsummen der bewerteten Veräußerungen. "
+        "Anschaffungskosten, Erlöse und Gebühren vor der Abgabe prüfen."
     )
 
 
@@ -141,8 +177,14 @@ class TaxService:
         # first actual price read to this service instance, never to the process.
         return HistoricalPriceLookup(self.store)
 
+    def reset_price_lookup(self) -> None:
+        # Eine Instanz kann nach einer belegten Kursergänzung erneut rechnen.
+        # Innerhalb eines Laufs verwenden Berechnung und Bindung denselben Stand.
+        self.__dict__.pop("price_lookup", None)
+
     def rebuild_fifo(self) -> TaxRunResult:
         with self.store.exclusive_access():
+            self.reset_price_lookup()
             self.valuation_recorder = TaxValuationRecorder(self.store)
             try:
                 if active_fifo_scope(self.store) == WALLET_DEPOT_FIFO_SCOPE:
@@ -213,6 +255,7 @@ class TaxService:
         split_swap_values: bool = False,
     ) -> TaxRunResult:
         """Calculate global FIFO in memory without replacing productive tax tables."""
+        self.reset_price_lookup()
         events = self.store.list_canonical_events()
         return self._preview_global_fifo(
             events, load_helium_fifo_positions(self.store, events),
@@ -283,7 +326,7 @@ class TaxService:
                 bitget_acquisitions[lot.source_event_id] = lot
 
         def dispose_trade(
-            event: CanonicalEvent, asset: str, quantity: Decimal, proceeds: Decimal,
+            event: CanonicalEvent, asset: str, quantity: Decimal, proceeds: Decimal | None,
         ) -> tuple[list[TaxLine], list[TaxUnmatchedDisposal]]:
             if bitget_assets.get(event.event_id) == asset:
                 bitget_sales[event.event_id] = BookedBitgetSpotSale(event, quantity, proceeds)
@@ -428,7 +471,21 @@ class TaxService:
                 continue
             if not self._is_tax_relevant_event(event):
                 continue
-            values = self._swap_tax_values(event) if split_swap_values else None
+            if fee_reaches_receipt(event):
+                asset, quantity = self._record_receipt_conflict(event)
+                if asset in FIAT_TAX_EXCLUDED_ASSETS or not quantity:
+                    unmatched.append(TaxUnmatchedDisposal(
+                        unmatched_id=str(uuid4()), source_event_id=event.event_id, source=event.source,
+                        source_ref=event.source_ref, raw_object_id=event.raw_object_id, event_time=event.event_time,
+                        event_type=event.event_type, account=event.account, asset=asset, quantity=quantity,
+                        matched_quantity=quantity, missing_quantity=Decimal("0"), available_before=quantity,
+                        proceeds_total_eur=None, reason="fee_at_or_above_receipt",
+                    ))
+                else:
+                    _, missing = dispose_trade(event, asset, quantity, None)
+                    unmatched.extend(missing)
+                continue
+            values = self._fifo_swap_values(event, split_swap_values)
             if values is not None:
                 lot = self._lot_from_values(
                     asset=values.received_asset,
@@ -436,12 +493,12 @@ class TaxService:
                     quantity=self._net_acquired_quantity(
                         event=event, acquired_asset=values.received_asset, gross_quantity=values.received_quantity,
                     ),
-                    cost_basis_eur_total=self._trade_acquisition_cost(event, values.acquisition_cost_eur or Decimal("0")),
+                    cost_basis_eur_total=self._trade_acquisition_cost(event, values.acquisition_cost_eur),
                     source_event_id=event.event_id,
                 )
                 append_trade_lot(lot)
                 if event.quantity < 0 or values.given_asset in lots_by_asset:
-                    proceeds = values.disposal_proceeds_eur or Decimal("0")
+                    proceeds = values.disposal_proceeds_eur
                     if event.quantity < 0:
                         proceeds = self._net_disposal_value_eur(event, proceeds)
                     created, missing = dispose_trade(event, values.given_asset, values.given_quantity, proceeds)
@@ -554,16 +611,33 @@ class TaxService:
         wallet = WalletFifoPreviewService(self.store)
         wallet.tax_service.valuation_recorder = self.valuation_recorder
         state = wallet.replay(as_of=as_of, split_swap_values=True, helium_positions=helium_positions)
-        if state.unmatched:
+        # Echte Bestandslücken verhindern weiterhin die Aktivierung. Offene
+        # Bewertungen für vollständig zugeordnete Mengen bleiben im Lauf sichtbar.
+        if any(
+            item.reason not in PENDING_FIFO_REASONS or item.missing_quantity or item.available_before is None
+            for item in state.unmatched
+        ):
             raise ValueError(
                 "Wallet-/Depot-FIFO-Rebuild abgebrochen: "
                 f"{len(state.unmatched)} unmatched Abgaenge muessen zuerst geprueft werden."
             )
         lots, tax_lines = wallet_fifo_tax_rows(state)
+        events = {event.event_id: event for event in state.canonical_events}
+        pending = []
+        for item in state.unmatched:
+            event = events[item.source_event_id]
+            pending.append(TaxUnmatchedDisposal(
+                unmatched_id=str(uuid4()), source_event_id=event.event_id, source=event.source,
+                source_ref=event.source_ref, raw_object_id=event.raw_object_id, event_time=item.event_time,
+                event_type=item.event_type, account=event.account, asset=item.asset, quantity=item.quantity,
+                matched_quantity=item.matched_quantity, missing_quantity=item.missing_quantity,
+                available_before=item.available_before, proceeds_total_eur=item.proceeds_total_eur,
+                reason=item.reason, lot_id=item.lot_id, acquisition_source_event_id=item.acquisition_source_event_id,
+            ))
         self._replace_tax_tables(
             lots,
             tax_lines,
-            [],
+            pending,
             fifo_method=WALLET_DEPOT_FIFO_SCOPE,
             input_fingerprint_digest=fingerprint.digest,
             fee_binding=fee_binding,
@@ -574,8 +648,8 @@ class TaxService:
         return TaxRunResult(
             lots=lots,
             tax_lines=tax_lines,
-            unmatched_disposals=0,
-            unmatched=[],
+            unmatched_disposals=len(pending),
+            unmatched=pending,
         )
 
     def _rebuild_operations(
@@ -864,36 +938,38 @@ class TaxService:
 
     def list_unmatched_disposals(self) -> list[TaxUnmatchedDisposal]:
         with self.store.connect() as con:
-            rows = con.execute(
+            # Die zusätzlichen Bewertungsfelder gibt es erst nach dem ersten
+            # aktuellen Lauf. Lesender Zugriff auf alte Stände bleibt möglich.
+            cursor = con.execute(
                 """
-                select
-                    unmatched_id, source_event_id, source, source_ref,
-                    raw_object_id, event_time, event_type, account, asset,
-                    quantity, matched_quantity, missing_quantity,
-                    available_before, proceeds_total_eur
+                select *
                 from tax_unmatched_disposals
                 order by event_time, unmatched_id
                 """
-            ).fetchall()
-        return [
-            TaxUnmatchedDisposal(
-                unmatched_id=row[0],
-                source_event_id=row[1],
-                source=row[2],
-                source_ref=row[3],
-                raw_object_id=row[4],
-                event_time=row[5],
-                event_type=row[6],
-                account=row[7],
-                asset=row[8],
-                quantity=row[9],
-                matched_quantity=row[10],
-                missing_quantity=row[11],
-                available_before=row[12],
-                proceeds_total_eur=row[13],
             )
-            for row in rows
-        ]
+            names = [entry[0] for entry in cursor.description]
+            return [TaxUnmatchedDisposal(**dict(zip(names, row))) for row in cursor.fetchall()]
+
+    def pending_valuations_by_year(self) -> dict[int, int]:
+        # Ein Tausch kann in mehreren Zeilen und auf beiden Seiten offen sein.
+        # Pro Steuerjahr zählt das jeweilige Ereignis einmal. Alte Schemata
+        # haben keine Bewertungsgründe und werden hier ausschließlich gelesen.
+        with self.store.connect() as con:
+            has_reasons = "reason" in {
+                name for (name, *_) in con.execute("describe tax_unmatched_disposals").fetchall()
+            }
+            if not has_reasons:
+                return {}
+            rows = con.execute(f"""
+                select tax_year, count(*) from (
+                    select {reporting_year_sql("acquired_at")} as tax_year, source_event_id
+                    from tax_lots where cost_basis_eur_total is null
+                    union
+                    select {reporting_year_sql("event_time")} as tax_year, source_event_id
+                    from tax_unmatched_disposals where reason is not null
+                ) group by tax_year order by tax_year
+            """).fetchall()
+        return {int(year): int(count) for year, count in rows}
 
     def holding_period_report(
         self,
@@ -952,7 +1028,7 @@ class TaxService:
                     cost_basis_eur_remaining=cost_basis_remaining,
                     current_price_eur=price.price_eur,
                     current_value_eur=current_value,
-                    unrealized_gain_loss_eur=current_value - cost_basis_remaining,
+                    unrealized_gain_loss_eur=current_value - cost_basis_remaining if cost_basis_remaining is not None else None,
                     price_source=price.source,
                     priced_at=price.priced_at,
                     source_event_id=lot.source_event_id,
@@ -1047,8 +1123,19 @@ class TaxService:
             asset != "EUR", allocation,
         )
 
-    def _trade_acquisition_cost(self, event: CanonicalEvent, value_eur: Decimal) -> Decimal:
+    def _record_receipt_conflict(self, event: CanonicalEvent) -> tuple[str, Decimal]:
+        self._record_valuation(
+            event, "fee", event.fee_asset.upper(), abs(event.fee_quantity), None,
+            "quantity_only", allocation="review_required",
+        )
+        if event.quantity < 0:
+            return event.asset, abs(event.quantity)
+        return (event.quote_asset or event.asset).upper(), abs(event.quote_quantity or Decimal("0"))
+
+    def _trade_acquisition_cost(self, event: CanonicalEvent, value_eur: Decimal | None) -> Decimal | None:
         fee = self.trade_fee_accounting(event, capture="acquisition")
+        if value_eur is None:
+            return None
         if fee is not None and fee.allocation == "acquisition_cost" and fee.value_eur is not None:
             return value_eur + fee.value_eur
         return value_eur
@@ -1076,7 +1163,7 @@ class TaxService:
         asset: str,
         acquired_at: datetime,
         quantity: Decimal,
-        cost_basis_eur_total: Decimal,
+        cost_basis_eur_total: Decimal | None,
         source_event_id: str,
     ) -> TaxLot:
         return TaxLot(
@@ -1113,7 +1200,9 @@ class TaxService:
         return cls._normalize_datetime(value).replace(tzinfo=None)
 
     @staticmethod
-    def _remaining_cost_basis(lot: TaxLot, quantity: Decimal | None = None) -> Decimal:
+    def _remaining_cost_basis(lot: TaxLot, quantity: Decimal | None = None) -> Decimal | None:
+        if lot.cost_basis_eur_total is None:
+            return None
         if lot.quantity_total == 0:
             return Decimal("0")
         basis_quantity = quantity if quantity is not None else lot.quantity_remaining
@@ -1231,7 +1320,8 @@ class TaxService:
             })
             lot.quantity_total -= remaining
             lot.quantity_remaining -= remaining
-            lot.cost_basis_eur_total -= basis
+            if basis is not None:
+                lot.cost_basis_eur_total -= basis
             available.appendleft(lot)
             reserved.append(fragment)
             all_lots.append(fragment)
@@ -1325,7 +1415,7 @@ class TaxService:
         asset: str,
         quantity: Decimal,
         disposed_at: datetime,
-        proceeds_total: Decimal,
+        proceeds_total: Decimal | None,
         event: CanonicalEvent,
         lots: deque[TaxLot],
     ) -> tuple[list[TaxLine], list[TaxUnmatchedDisposal]]:
@@ -1336,7 +1426,8 @@ class TaxService:
 
         while quantity_to_sell > 0:
             if not lots:
-                if event.event_type != "fee" and self._is_ignored_dust_disposal(asset, quantity_to_sell, proceeds_total):
+                if (event.event_type != "fee" and proceeds_total is not None
+                        and self._is_ignored_dust_disposal(asset, quantity_to_sell, proceeds_total)):
                     break
                 matched_quantity = quantity - quantity_to_sell
                 unmatched.append(
@@ -1355,6 +1446,7 @@ class TaxService:
                         missing_quantity=quantity_to_sell,
                         available_before=available_before,
                         proceeds_total_eur=proceeds_total,
+                        reason=pending_fifo_reason(event, None, proceeds_total) if proceeds_total is None else None,
                     )
                 )
                 break
@@ -1362,11 +1454,27 @@ class TaxService:
             lot = lots[0]
             used_quantity = min(quantity_to_sell, lot.quantity_remaining)
             lot_ratio = used_quantity / lot.quantity_total
+            proceeds = proceeds_total * (used_quantity / quantity) if proceeds_total is not None else None
+            lot.quantity_remaining -= used_quantity
+            quantity_to_sell -= used_quantity
+            if lot.quantity_remaining == 0:
+                lots.popleft()
+            reason = pending_fifo_reason(event, lot.cost_basis_eur_total, proceeds)
+            if reason:
+                # Die FIFO-Menge ist verbraucht. Ohne beide Beträge entsteht
+                # keine Gewinnzeile und das nächste Los bleibt in Reihenfolge.
+                unmatched.append(TaxUnmatchedDisposal(
+                    unmatched_id=str(uuid4()), source_event_id=event.event_id,
+                    source=event.source, source_ref=event.source_ref, raw_object_id=event.raw_object_id,
+                    event_time=disposed_at, event_type=event.event_type, account=event.account,
+                    asset=asset, quantity=used_quantity, matched_quantity=used_quantity,
+                    missing_quantity=Decimal("0"), available_before=available_before,
+                    proceeds_total_eur=proceeds, reason=reason, lot_id=lot.lot_id,
+                    acquisition_source_event_id=lot.source_event_id,
+                ))
+                continue
             acquisition_cost = lot.cost_basis_eur_total * lot_ratio
-            proceeds = proceeds_total * (used_quantity / quantity)
             holding_days = (disposed_at.date() - lot.acquired_at.date()).days
-            remaining = lot.quantity_remaining - used_quantity
-            lot.quantity_remaining = remaining
 
             created.append(
                 TaxLine(
@@ -1383,10 +1491,6 @@ class TaxService:
                     lot_id=lot.lot_id,
                 )
             )
-
-            quantity_to_sell -= used_quantity
-            if lot.quantity_remaining == 0:
-                lots.popleft()
 
         return created, unmatched
 
@@ -1440,7 +1544,7 @@ class TaxService:
 
     def _eur_value(
         self, event: CanonicalEvent, *, prefer_received_asset: bool = False, record: bool = False,
-    ) -> Decimal:
+    ) -> Decimal | None:
         role = (
             "acquisition" if event.event_type != "trade"
             else "swap" if event.quote_asset and event.quote_asset not in FIAT_TAX_EXCLUDED_ASSETS and event.quote_quantity
@@ -1463,8 +1567,6 @@ class TaxService:
                 role=role,
                 booked_eur=event.quote_asset == "EUR",
             )
-            if quote_value is None:
-                return Decimal("0")
             return quote_value
         value = self._valued_asset(
             event.asset, abs(event.quantity), event.event_time, event=context, role=role,
@@ -1473,11 +1575,16 @@ class TaxService:
             return Decimal("0")
         return value
 
-    def _disposal_value_eur(self, event: CanonicalEvent) -> Decimal:
+    def _disposal_value_eur(self, event: CanonicalEvent) -> Decimal | None:
         return self._net_disposal_value_eur(event, self._eur_value(event, record=True))
 
-    def _net_disposal_value_eur(self, event: CanonicalEvent, value: Decimal) -> Decimal:
+    def _net_disposal_value_eur(self, event: CanonicalEvent, value: Decimal | None) -> Decimal | None:
         fee = self.trade_fee_accounting(event, capture="disposal")
+        if value is None:
+            if fee and fee.asset == (event.quote_asset or "").upper():
+                self._record_valuation(event, "fee", fee.asset, fee.quantity, None, "missing_price",
+                                       allocation="net_quote_deduction")
+            return None
         if fee is not None and fee.allocation == "disposal_cost":
             return value - fee.value_eur if fee.value_eur is not None else value
         if (
@@ -1513,7 +1620,11 @@ class TaxService:
             and event.fee_quantity
             and event.fee_asset.upper() == acquired_asset.upper()
         ):
-            return max(gross_quantity - abs(event.fee_quantity), Decimal("0"))
+            net = gross_quantity - abs(event.fee_quantity)
+            if net <= 0:
+                # Der normale FIFO-Lauf erfasst diesen Beleg vor der Losbildung.
+                raise ValueError("FIFO: Gebühr erreicht oder übersteigt den Bruttozugang.")
+            return net
         return gross_quantity
 
     def _asset_value_eur(self, asset: str, quantity: Decimal, at: datetime) -> Decimal | None:
@@ -1552,6 +1663,16 @@ class TaxService:
         return self.price_lookup.at_or_before(
             asset, event.event_time, allow_derived=event.source.strip().lower() != "solana_rpc",
         )
+
+    def _fifo_swap_values(self, event: CanonicalEvent, split: bool) -> _SwapTaxValues | None:
+        # Auch eine Vergleichsvorschau darf bei fehlendem Kurs keinen Erlös
+        # oder keine Anschaffungskosten aus einem Nullersatz herleiten.
+        if split or (is_ordinary_crypto_swap(event) and (
+            self._swap_market_price(event, event.asset) is None
+            or self._swap_market_price(event, event.quote_asset) is None
+        )):
+            return self._swap_tax_values(event)
+        return None
 
     def _swap_tax_values(self, event: CanonicalEvent) -> _SwapTaxValues | None:
         if not is_ordinary_crypto_swap(event) or event.quote_asset is None or event.quote_quantity is None:
@@ -1660,6 +1781,7 @@ class TaxService:
         )
         with self.store.connect() as con:
             con.execute("begin transaction")
+            DuckDbStore.prepare_fifo_outputs(con)
             con.execute("delete from tax_lots")
             con.execute("delete from tax_lines")
             con.execute("delete from tax_run_summaries")
@@ -1679,7 +1801,7 @@ class TaxService:
                             lot.acquired_at,
                             str(lot.quantity_total),
                             str(lot.quantity_remaining),
-                            str(lot.cost_basis_eur_total),
+                            str(lot.cost_basis_eur_total) if lot.cost_basis_eur_total is not None else None,
                             lot.source_event_id,
                             lot.pool_id,
                             lot.origin_lot_id,
@@ -1823,7 +1945,10 @@ class TaxService:
                             str(item.matched_quantity),
                             str(item.missing_quantity),
                             str(item.available_before),
-                            str(item.proceeds_total_eur),
+                            str(item.proceeds_total_eur) if item.proceeds_total_eur is not None else None,
+                            item.reason,
+                            item.lot_id,
+                            item.acquisition_source_event_id,
                             created_at,
                         )
                         for item in unmatched_disposals
@@ -1843,6 +1968,9 @@ class TaxService:
                         "missing_quantity",
                         "available_before",
                         "proceeds_total_eur",
+                        "reason",
+                        "lot_id",
+                        "acquisition_source_event_id",
                         "created_at",
                     ],
                 )
@@ -1853,7 +1981,7 @@ class TaxService:
                         unmatched_id, source_event_id, source, source_ref,
                         raw_object_id, event_time, event_type, account, asset,
                         quantity, matched_quantity, missing_quantity,
-                        available_before, proceeds_total_eur, created_at
+                        available_before, proceeds_total_eur, reason, lot_id, acquisition_source_event_id, created_at
                     )
                     select
                         unmatched_id, source_event_id, source, source_ref,
@@ -1863,6 +1991,7 @@ class TaxService:
                         cast(missing_quantity as decimal(38, 18)),
                         cast(available_before as decimal(38, 18)),
                         cast(proceeds_total_eur as decimal(38, 18)),
+                        reason, lot_id, acquisition_source_event_id,
                         created_at
                     from tax_unmatched_to_insert
                     """

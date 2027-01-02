@@ -125,16 +125,10 @@ def main() -> int:
                 }
             return route.fulfill(status=200, content_type="application/json", body=json.dumps(api_response(data)))
 
-        if request.method == "GET" and parts.path == "/api/v1/tax-methodology/bmf-filing-readiness":
+        if request.method == "GET" and parts.path == "/api/v1/tax-methodology/bmf-filing-readiness-inputs":
             data = {
                 "input_binding_sha256": INPUT_HASH,
                 "latest_tax_run_id": "synthetic-run-2025",
-                "available_years": [2025],
-                "ready_years": [],
-                "conservative_appendix_years": [],
-                "review_years": [2025],
-                "blocked_years": [],
-                "empty_years": [],
             }
             return route.fulfill(status=200, content_type="application/json", body=json.dumps(api_response(data)))
 
@@ -151,16 +145,16 @@ def main() -> int:
             report = {
                 "input_binding_sha256": INPUT_HASH,
                 "latest_tax_run_id": "synthetic-run-2025",
-                "available_years": [2025],
+                "available_years": [2025, 2026, 2027, 2034],
                 "ready_years": [],
                 "conservative_appendix_years": [],
                 "review_years": [2025],
                 "blocked_years": [],
-                "empty_years": [],
+                "empty_years": [2026, 2027, 2034],
             }
             data = {
                 "operation_id": "synthetic-operation-1",
-                "scope": "years_2021_2026",
+                "scope": "available_years",
                 "status": "completed",
                 "binding_status": "current",
                 "started_at": "2026-10-29T12:00:10Z",
@@ -188,7 +182,7 @@ def main() -> int:
             page = context.new_page()
             page.route("**/api/v1/**", route_api)
             page.goto(f"{origin}/#tax", wait_until="domcontentloaded")
-            button = page.get_by_role("button", name="Prüfstand 2021–2026 erzeugen / erneuern")
+            button = page.get_by_role("button", name="Prüfstand für alle Jahre ab 2021 erneuern")
             expect(button).to_be_visible(timeout=15000)
             assert not [entry for entry in request_log if entry[0] == "POST"]
 
@@ -205,16 +199,20 @@ def main() -> int:
                 raise
             posts = [entry for entry in request_log if entry[0] == "POST"]
             assert len(posts) == 1
+            assert sum(path.endswith("/bmf-filing-readiness-inputs") for _, path, _ in request_log) == 1
+            assert not any(path.endswith("/bmf-filing-readiness") for _, path, _ in request_log)
             assert posts[0][2] == {
-                "scope": "years_2021_2026",
+                "scope": "available_years",
                 "expected_input_binding_sha256": INPUT_HASH,
                 "expected_latest_tax_run_id": "synthetic-run-2025",
             }
-            assert "Keine finale Freigabe" in page.locator("[role=status]").all_text_contents()[-1]
+            text = page.locator("[role=status]").filter(has_text="Prüfstand erstellt").inner_text()
+            assert "Erfasste Jahre 2025, 2026, 2027, 2034" in text
+            assert "Keine finale Freigabe" in text
 
             mode["value"] = "conflict"
             page.reload(wait_until="domcontentloaded")
-            conflict_button = page.get_by_role("button", name="Prüfstand 2021–2026 erzeugen / erneuern")
+            conflict_button = page.get_by_role("button", name="Prüfstand für alle Jahre ab 2021 erneuern")
             expect(conflict_button).to_be_visible(timeout=15000)
             conflict_button.click()
             expect(page.get_by_role("alert")).to_contain_text("Eingaben haben sich seit dem gelesenen Prüfstand geändert", timeout=15000)

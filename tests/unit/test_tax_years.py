@@ -1009,6 +1009,17 @@ def test_tax_year_asset_fifo_drilldown_links_tax_line_to_raw_evidence(tmp_path):
     assert "TRUMP" in line.acquisition_raw.payload_json
 
 
+def _synthetic_quote_leg_prices(store):
+    # 100 USDT aus dem ersten Kauf werden beim Tausch mit 120 EUR bewertet.
+    # Damit ist die Auswirkung des Gegenbeins belegt, auch ohne Nullersatz.
+    for day, asset, value in ((2, "USDT", "1.20"), (2, "TRUMP", "12"),
+                              (4, "USDT", "0.80"), (4, "TRUMP", "12")):
+        store.add_price_point(PricePointCreate(
+            asset=asset, price_eur=Decimal(value), source="synthetic:quote",
+            priced_at=datetime(2025, 1, day, tzinfo=timezone.utc),
+        ))
+
+
 def test_tax_year_asset_fifo_plausibility_surfaces_quote_leg_effects(tmp_path):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     batch = CsvRawImporter(store).import_text(
@@ -1023,6 +1034,7 @@ def test_tax_year_asset_fifo_plausibility_surfaces_quote_leg_effects(tmp_path):
         ),
     )
     RawNormalizer(store).normalize_batch(batch.batch_id)
+    _synthetic_quote_leg_prices(store)
     TaxService(store).rebuild_fifo()
 
     report = TaxYearService(store).asset_fifo_plausibility(
@@ -1052,6 +1064,7 @@ def test_tax_year_asset_fifo_correction_review_classifies_quote_attribution(tmp_
         ),
     )
     RawNormalizer(store).normalize_batch(batch.batch_id)
+    _synthetic_quote_leg_prices(store)
     TaxService(store).rebuild_fifo()
 
     report = TaxYearService(store).asset_fifo_correction_review(
@@ -1080,6 +1093,10 @@ def test_tax_year_asset_fifo_correction_review_keeps_historical_cost_basis_trace
         ),
     )
     RawNormalizer(store).normalize_batch(batch.batch_id)
+    store.add_price_point(PricePointCreate(
+        asset="BTC", price_eur=Decimal("15000"), source="synthetic:historical",
+        priced_at=datetime(2024, 2, 1, tzinfo=timezone.utc),
+    ))
     store.add_price_point(
         PricePointCreate(
             asset="USDT",

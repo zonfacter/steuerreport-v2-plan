@@ -1,5 +1,93 @@
 # API Contracts V2
 
+## Jahresauswahl, Import und offene FIFO-Bewertungen ab rc63
+
+### Jahresauswahl und Bindung
+
+`GET /api/v1/tax-years/summary` und `GET /api/v1/workspace/status` liefern die
+verfügbaren Jahre. `GET /api/v1/tax-years/payment-overview` verwendet dieselbe
+Jahresmenge. Sie enthält die Kalenderjahre ab 2020 bis zum aktuellen Jahr in
+`Europe/Berlin` sowie Jahre aus Ereignissen, offenen oder fortgeführten Losen,
+Veräußerungen, Derivaten und gespeicherten Jahresabschlüssen. Ein Kauf oder eine
+Einnahme genügt. Die Liste trifft keine Aussage zur fachlichen Bestätigung einer
+Freigrenze.
+
+Die Standardauswahl für `tax-years/reward-trading-separation`,
+`tax-methodology/bmf-filing-readiness` und `tax-methodology/bmf-closure-backlog`
+beginnt mit 2021. Bei den beiden Methodenberichten bleibt `?year=...` eine
+Einzelabfrage. Ein gespeicherter Prüfstand behält seinen tatsächlichen Umfang.
+
+Bei `POST /api/v1/tax/wallet-fifo-runs` und
+`POST /api/v1/tax/bmf-combined-fifo-staging/run` reicht der Standardzeitraum
+ohne `years` von 2021 bis zum Berliner Kalenderjahr von `as_of` oder dem
+aktuellen Zeitpunkt. Vor 2021 gilt das jeweilige Stichtagsjahr allein.
+Der genaue Stichtag bleibt erhalten. Explizite Jahre werden wie bisher geprüft.
+Das Formular für frühere Erklärungen übernimmt auch gespeicherte Jahre
+außerhalb des angezeigten Vergleichs. Der Schreibaufruf ersetzt den vollständigen
+Satz und wird im Formular erst bei vorliegenden Daten angeboten.
+
+1. `GET /api/v1/tax-methodology/bmf-filing-readiness-inputs` liefert
+   `input_binding_sha256` und `latest_tax_run_id` für den aktuellen Bestand.
+2. Für eine ausdrückliche Aktualisierung beide Werte unverändert als
+   `expected_input_binding_sha256` und `expected_latest_tax_run_id` zusammen mit
+   `scope="available_years"` an
+   `POST /api/v1/tax-methodology/bmf-filing-readiness-snapshot` senden.
+   Die bisherigen Umfänge `years_2021_2025` und `years_2021_2026` bleiben gültig.
+3. Bei HTTP 409 die Eingaben erneut laden und die Aktualisierung erneut bestätigen.
+   Nach dem Lauf `status`, `binding_status` und `report.available_years` prüfen.
+   Ein GET auf denselben Pfad liest das Archiv. Die Aktualisierung erteilt keine
+   finale Freigabe und schreibt keine neuen Steuerbuchungen.
+
+### Import und Kontobelege
+
+- Vorschau und Import prüfen Mengenfelder mit denselben Regeln. Verwenden Sie
+  eine Dezimalzahl ohne Tausendertrennzeichen. Gemischte Schreibweisen wie
+  `1,234.56` führen in eigenen Mengenfeldern zu einem Zeilenhinweis. Bei
+  Coinbase können die ausgewiesenen Geldbeträge in den Gegenwert- und
+  Gebührenspalten eine eindeutige Gruppierung enthalten. Eine blockierte Vorschau trägt
+  `can_import=false` und `blocking_reasons`. Eine direkte Anfrage kann mit
+  HTTP 400 und `invalid_csv_number` antworten. Die Rohdatei bleibt unverändert.
+- Beim Sparkassen-Abgleich steht `amount_eur` für die Hauptbelastung und
+  `fee_eur` für ein separat ausgewiesenes Entgelt. Ein darin enthaltenes Entgelt
+  darf nicht erneut abgezogen werden. Bei unklarer Hauptbelastung bleiben der
+  Betrag und die Zuordnung offen. `camt_match_status=ambiguous` kennzeichnet
+  Prüfbedarf. `unresolved_amounts_count` zählt ungeklärte Beträge. Die Übersicht
+  summiert belegte Entgelte unter `disclosed_fees_eur`.
+
+### FIFO und Exporte
+
+Eine offene Bewertung wird als `null` zurückgegeben, etwa bei
+`cost_basis_eur_total`, `cost_basis_eur_remaining` oder `proceeds_total_eur`.
+Ein belegter Betrag von null bleibt davon unterscheidbar. Erreicht oder
+übersteigt die Gebühr die erhaltene Menge im selben Asset, entsteht kein Los
+mit Menge null und positiver Basis. Mögliche Prüfgründe sind
+`fee_at_or_above_receipt`, `missing_disposal_proceeds`,
+`missing_acquisition_cost` und `missing_cost_and_proceeds`.
+
+Bei `fifo_valuation_pending > 0` sind die Veräußerungsbeträge eines Jahres
+Teilsummen. Das Feld steht unter anderem im Jahresstatus, in der Zahlungszeile
+und im neuen PDF-Manifest. Ältere Manifeste können das Feld auslassen. Die
+Wallet-Vorschau enthält zusätzlich die Stichproben `pending_lots` und
+`pending_valuations`. `basis_valuation_pending` unterscheidet bei einem Transfer
+die offene EUR-Bewertung von fehlender Menge. Zähler von Vorschau und aktivem
+Lauf dürfen nicht addiert werden. Der Wallet-Parallellauf meldet
+`fifo_valuation_pending` für den ganzen Lauf und je Jahr. In den Vergleichen
+nach Asset, Gruppe und Vorgang steht `valuation_pending` für die offene
+Bewertung. Eine fehlende Teilmenge und eine fehlende Bewertung können bei
+derselben Buchung auftreten.
+
+Der V1-Abgleich zählt einen belegten Losanteil auch bei offener Bewertung zur
+veräußerten Menge. Eine zusätzliche Restzeile ohne Los zählt ihn kein zweites
+Mal. In `tax_source_summaries` und `tax_event_samples` kennzeichnet
+`valuation_pending` offene EUR-Beträge. Unvollständige Summen bleiben dort
+`null`, auch wenn die V1-Referenz mit null angegeben ist. Die Anzahl
+`tax_lines` umfasst weiterhin nur berechnete Steuerzeilen.
+
+Ein bewusster FIFO-Neulauf kann die Nullbarkeit der abgeleiteten Tabellen
+innerhalb der Transaktion anpassen. Die Originaldaten bleiben erhalten. Vor
+dem Wechsel sichern und den Neulauf mit einer isolierten Kopie prüfen.
+PDF- und ZIP-Vorschauen bleiben mit Hinweisen verfügbar.
+
 ## Historische EUR-Preise Ab rc29
 
 Ab rc31 ergaenzt der Vertrag `scope=all_observed` fuer alle beobachteten

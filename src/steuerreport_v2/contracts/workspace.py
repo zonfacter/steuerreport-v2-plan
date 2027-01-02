@@ -182,6 +182,7 @@ class WorkspaceStatus(BaseModel):
     dashboard_sources: list[DashboardSource] | None = None
     generated_at: datetime
     year: int
+    available_years: list[int] = Field(default_factory=list)
     events_count: int
     year_events_count: int = 0
     imports_count: int

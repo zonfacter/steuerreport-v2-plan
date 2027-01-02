@@ -31,7 +31,7 @@ from steuerreport_v2.domain.business_inventory import (
 )
 from steuerreport_v2.contracts.tax_valuation import BMF_SPLIT_SWAP_VALUATION_METHOD
 from steuerreport_v2.domain.tax import TaxService
-from steuerreport_v2.domain.tax_time import reporting_tax_year
+from steuerreport_v2.domain.tax_time import default_fifo_run_scope, reporting_tax_year
 from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService
 from steuerreport_v2.domain.wallet_fifo_runs import WalletFifoParallelRunService
 
@@ -89,8 +89,11 @@ class BmfCombinedFifoStagingService:
         request: BmfFifoStagingRunRequest,
     ) -> BmfCombinedFifoStagingReport:
         generated_at = datetime.now(timezone.utc)
-        years = self._validated_years(request.years, generated_at.year)
-        as_of = self._resolve_as_of(request.as_of, years, generated_at)
+        if request.years is None:
+            years, as_of = default_fifo_run_scope(request.as_of, generated_at)
+        else:
+            years = self._validated_years(request.years, generated_at.year)
+            as_of = self._resolve_as_of(request.as_of, years, generated_at)
         input_fingerprint = WalletFifoParallelRunService(self.store).input_fingerprint(
             as_of
         )

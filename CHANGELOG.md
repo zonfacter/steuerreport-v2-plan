@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.2.0rc63 - 2027-01-02 (Releasekandidat / Release candidate)
+
+### Deutsch
+
+- FIFO weist fehlende Tauschwerte und Gebühren ab der Höhe des Zugangs zur Prüfung aus. Die Jahresansicht kennzeichnet Teilsummen. Belegte Nullwerte bleiben unterscheidbar (#149, #152).
+- CSV-Vorschau und Import prüfen Mengen und Gebühren nach gemeinsamen Regeln. Bei Sparkassenauszügen bleibt die Hauptbelastung vom ausgewiesenen Entgelt getrennt (#150, #151).
+- Die Jahresauswahl umfasst auch Käufe ohne Verkauf und reine Einkommensjahre. Neue Jahresprüfungen berücksichtigen den verfügbaren Zeitraum. Historische Berichte behalten ihren Umfang (#148, #155).
+- [Anleitung zu Update, Prüfung und Rückweg](docs/RELEASE_0.2.0rc63.md)
+
+### English
+
+- FIFO flags missing swap values and fees at or above the received amount. Annual results identify subtotals and distinguish documented zeros from missing values (#149, #152).
+- CSV previews and imports share numeric validation. Sparkasse statements keep the principal debit separate from fees already included in it (#150, #151).
+- The year selector includes years with purchases only or income only. New annual reviews cover the available years. Archived reports keep their original scope (#148, #155).
+- [Upgrade, verification and rollback instructions](docs/RELEASE_0.2.0rc63.md)
+
 ## 0.2.0rc62 - 2027-01-02 (Releasekandidat / Release candidate)
 
 ### Deutsch

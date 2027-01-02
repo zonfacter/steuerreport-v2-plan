@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { externalPriceBackfillError } from "./external-price-backfill-error";
+import { fifoMoney, fifoReviewReason, fifoSubtotal } from "./workspace/fifo-values";
+import { priorFilingYears } from "./workspace/prior-filing-years";
 import { newRequestId } from "./request-id";
 import { CurrentPriceRequestStatus, rememberHistoricalPriceRequest } from "./workspace/CurrentPriceRequestStatus";
 import type { PriceTimeAssessment } from "./workspace/PriceTimeEvidence";
@@ -25,7 +27,7 @@ import { ExportConfirmation, exportWarningMessages } from "./workspace/ExportWar
 import { PriceWorkspace } from "./workspace/PriceWorkspace";
 import { ManualMarketRefresh } from "./workspace/ManualMarketRefresh";
 import { LotOriginDetails, LOT_CLASS_LABELS, LOT_LINEAGE_LABELS } from "./workspace/LotOriginDetails";
-import { navigateView, useViewState } from "./workspace/view-state";
+import { navigateView, selectableTaxYears, useViewState } from "./workspace/view-state";
 import {
   AlertTriangle,
   Archive,
@@ -359,6 +361,8 @@ type DivorceInheritanceOriginGate = {
     period_to?: string | null;
     crypto_debits_count: number;
     crypto_debits_eur: string;
+    disclosed_fees_eur?: string | null;
+    unresolved_amounts_count?: number;
     exact_camt_matches_count: number;
     ambiguous_camt_matches_count: number;
     missing_camt_matches_count: number;
@@ -533,8 +537,8 @@ type Snapshot = {
       display_value_basis: string;
       live_value_eur: string | null;
       calculated_value_eur: string;
-      open_cost_basis_eur: string;
-      unrealized_return_eur: string;
+      open_cost_basis_eur: string | null;
+      unrealized_return_eur: string | null;
       unrealized_return_pct: string | null;
       net_fiat_invested_eur: string;
       cost_basis_status: string;
@@ -1001,9 +1005,9 @@ type Snapshot = {
     unrealized_lots: Array<Record<string, unknown>>;
     price_quality: Array<Record<string, unknown>>;
     unmatched_lot_assets: string[];
-    cost_basis_eur_total: string;
+    cost_basis_eur_total: string | null;
     current_value_eur_total: string;
-    unrealized_gain_loss_eur_total: string;
+    unrealized_gain_loss_eur_total: string | null;
     grafana_hint: string;
   };
   fiatDeposits?: {
@@ -1457,6 +1461,7 @@ type Snapshot = {
     all_lots_count: number;
     open_lots_count: number;
     wallet_tax_lines_count: number;
+    fifo_valuation_pending?: number;
     unmatched_count: number;
     provider_basis_gap_count: number;
     unexplained_unmatched_count: number;
@@ -1482,6 +1487,7 @@ type Snapshot = {
       wallet_gain_loss_eur: string;
       delta_gain_loss_eur: string;
       material_delta: boolean;
+      fifo_valuation_pending?: number;
       unmatched_count: number;
       provider_basis_gap_count: number;
       unexplained_unmatched_count: number;
@@ -2043,6 +2049,9 @@ type Snapshot = {
     lots_count: number;
     tax_lines_count: number;
     unmatched_count: number;
+    fifo_valuation_pending?: number;
+    pending_lots?: Array<Record<string, unknown>>;
+    pending_valuations?: Array<Record<string, unknown>>;
     transfer_traces_count: number;
     unresolved_inbound_provenance_count: number;
     internal_transfer_carry_count: number;
@@ -2498,6 +2507,7 @@ type Snapshot = {
     methodology: string;
   };
   taxYearFilingSummary?: {
+    fifo_valuation_pending?: number;
     year: number;
     generated_at: string;
     export_ready: boolean;
@@ -2787,9 +2797,9 @@ type Snapshot = {
     tax_free_gain_loss_eur: string;
     gross_disposal_proceeds_eur: string;
     open_current_value_eur: string;
-    open_cost_basis_eur: string;
-    open_unrealized_gain_loss_eur: string;
-    potential_loss_not_realized_eur: string;
+    open_cost_basis_eur: string | null;
+    open_unrealized_gain_loss_eur: string | null;
+    potential_loss_not_realized_eur: string | null;
     rows: Array<Record<string, unknown>>;
     plain_language_summary: string;
     caveats: string[];
@@ -3336,6 +3346,7 @@ function App() {
   const [divorceMaterialityEur, setDivorceMaterialityEur] = useState("1");
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const [selectedTaxYear, setSelectedTaxYear] = useState(() => window.localStorage.getItem("steuerreport:selected-tax-year") ?? "2025");
+  const [availableTaxYears, setAvailableTaxYears] = useState<number[]>([]);
   const [taxViewMode, setTaxViewMode] = useState<TaxViewMode>("guided");
   const portfolioViewMode = active === "portfolio" ? routeView.tab as PortfolioViewMode : "overview";
   const activeReads = useRef<AbortController | null>(null);
@@ -4034,7 +4045,6 @@ function App() {
       const walletFifoParallelRun = await postApi<NonNullable<Snapshot["walletFifoParallelRun"]>>(
         "/api/v1/tax/wallet-fifo-runs",
         {
-          years: [2021, 2022, 2023, 2024, 2025, 2026],
           material_delta_threshold_eur: "0.01"
         },
         300_000
@@ -4079,7 +4089,7 @@ function App() {
         taxBmfComplianceMatrix
       }));
       setNotice(
-        `Wallet-FIFO-Prueflauf ${walletFifoParallelRun.status}: Delta ${formatCurrency(walletFifoParallelRun.delta_gain_loss_eur)} EUR, `
+        `Wallet-FIFO-Prüflauf ${walletFifoParallelRun.status} · Differenz ${fifoSubtotal(walletFifoParallelRun.delta_gain_loss_eur, walletFifoParallelRun.fifo_valuation_pending)}, `
         + `${walletFifoParallelRun.provider_basis_gap_count} belegte Provider-Basisluecken, `
         + `${walletFifoParallelRun.unexplained_unmatched_count} wirklich ungeklaerte Abgaenge.`
       );
@@ -4171,7 +4181,7 @@ function App() {
     try {
       const report = await postApi<NonNullable<Snapshot["taxBmfCombinedFifoStaging"]>>(
         "/api/v1/tax/bmf-combined-fifo-staging/run",
-        { years: [2021, 2022, 2023, 2024, 2025, 2026], limit: 200 },
+        { limit: 200 },
         900_000
       );
       const eventEvidence = await postApi<NonNullable<Snapshot["taxBmfFifoEventEvidence"]>>(
@@ -5593,7 +5603,7 @@ function App() {
             document.getElementById("version-updates")?.scrollIntoView({ block: "start" });
             document.getElementById("version-updates-heading")?.focus({ preventScroll: true });
           }} />
-          {["dashboard", "tax", "export"].includes(active) && <label className="wsYearContext">Steuerjahr<select aria-label="Gemeinsames Steuerjahr" value={routeView.year} onChange={(event) => navigateView(active, { year: event.target.value, page: 1 })}>{Array.from({ length: 12 }, (_, index) => String(2020 + index)).map((year) => <option key={year}>{year}</option>)}{(Number(routeView.year) < 2020 || Number(routeView.year) > 2031) && <option>{routeView.year}</option>}</select></label>}
+          {["dashboard", "tax", "export"].includes(active) && <label className="wsYearContext">Steuerjahr<select aria-label="Gemeinsames Steuerjahr" value={routeView.year} onChange={(event) => navigateView(active, { year: event.target.value, page: 1 })}>{selectableTaxYears(routeView.year, availableTaxYears).map((year) => <option key={year}>{year}</option>)}</select></label>}
           <button className="statusButton" type="button" title="Vorhandene Daten erneut lesen; kein Anbieterabruf und keine fachliche Neuberechnung" onClick={() => void refresh()} disabled={pageLoading}>
             <RefreshCcw className={pageLoading ? "spin" : ""} size={16} />
             {pageLoading ? "Wird geladen" : "Ansicht aktualisieren"}
@@ -5701,6 +5711,7 @@ function App() {
           sourceViewMode={sourceViewMode}
           onSourceViewModeChange={setSourceViewMode}
           selectedTaxYear={selectedTaxYear}
+          onAvailableTaxYears={setAvailableTaxYears}
           onSelectedTaxYearChange={(year) => navigateView(active, { year })}
           taxViewMode={taxViewMode}
           onTaxViewModeChange={(tab) => navigateView("tax", { tab })}
@@ -5902,6 +5913,7 @@ function Content({
   sourceViewMode,
   onSourceViewModeChange,
   selectedTaxYear,
+  onAvailableTaxYears,
   onSelectedTaxYearChange,
   taxViewMode,
   onTaxViewModeChange,
@@ -6025,6 +6037,7 @@ function Content({
   sourceViewMode: SourceViewMode;
   onSourceViewModeChange: (mode: SourceViewMode) => void;
   selectedTaxYear: string;
+  onAvailableTaxYears: (years: number[]) => void;
   onSelectedTaxYearChange: (year: string) => void;
   taxViewMode: TaxViewMode;
   onTaxViewModeChange: (mode: TaxViewMode) => void;
@@ -6054,7 +6067,7 @@ function Content({
   onJupiterTokenQueryChange: (query: string) => void;
 }) {
   if (active === "dashboard") {
-    return <DashboardWorkspace />;
+    return <DashboardWorkspace onAvailableTaxYears={onAvailableTaxYears} />;
   }
 
   if (active === "sources") {
@@ -6342,7 +6355,7 @@ function Content({
   }
   if (active === "tax") {
     return (
-      <YearWorkspace kind="tax" onMode={(mode) => onTaxViewModeChange(mode as TaxViewMode)} technical={<LegacyGate loading={legacyLoading} failures={legacyFailures}>
+      <YearWorkspace kind="tax" onAvailableTaxYears={onAvailableTaxYears} onMode={(mode) => onTaxViewModeChange(mode as TaxViewMode)} technical={<LegacyGate loading={legacyLoading} failures={legacyFailures}>
       <TaxPanel
         taxSummary={snapshot.taxSummary}
         taxHoldingPeriods={snapshot.taxHoldingPeriods}
@@ -6502,7 +6515,7 @@ function Content({
   }
   if (active === "export") {
     return (
-      <YearWorkspace kind="export" onMode={(mode) => onExportViewModeChange(mode as ExportViewMode)} technical={<LegacyGate loading={legacyLoading} failures={legacyFailures}><Stack>
+      <YearWorkspace kind="export" onAvailableTaxYears={onAvailableTaxYears} onMode={(mode) => onExportViewModeChange(mode as ExportViewMode)} technical={<LegacyGate loading={legacyLoading} failures={legacyFailures}><Stack>
         <ReportCenterPanel
           center={snapshot.reportCenter}
           evidenceManifest={snapshot.reportEvidenceManifest}
@@ -7825,7 +7838,7 @@ function CockpitDashboard({
         <Metric title="API-Livewert" value={hasLiveValue ? `${formatCurrency(livePortfolioValue)} EUR` : "-"} />
         <Metric title="Berechneter Ledgerwert" value={hasCalculatedValue ? `${formatCurrency(performance?.calculated_value_eur)} EUR` : "-"} />
         <Metric title="Live minus Ledger" value={liveLedgerDelta === null ? "-" : `${formatCurrency(liveLedgerDelta)} EUR`} />
-        <Metric title={`Steuerpflichtiger G/V ${dashboardTaxYear}`} value={taxDataReady && dashboardTaxRow ? `${formatCurrency(dashboardTaxRow.taxablePrivateDisposalsEur)} EUR` : "wird geladen"} />
+        <Metric title={`Steuerpflichtiger G/V ${dashboardTaxYear}`} value={taxDataReady && dashboardTaxRow ? fifoSubtotal(dashboardTaxRow.taxablePrivateDisposalsEur, dashboardTaxRow.pendingFifo) : "wird geladen"} />
         <Metric title="Offene Aufgaben" value={cockpitReady ? String(summary.open_tasks) : "wird geladen"} />
       </section>
 
@@ -8065,7 +8078,7 @@ function CockpitPriorityStrip({
       tone: activeTaxRow?.tone ?? "warning",
       icon: <ReceiptText size={18} />,
       title: `Steuerjahr ${activeTaxYear}`,
-      value: `${formatCurrency(activeTaxRow?.taxablePrivateDisposalsEur)} EUR`,
+      value: fifoSubtotal(activeTaxRow?.taxablePrivateDisposalsEur, activeTaxRow?.pendingFifo),
       detail: activeTaxRow?.nextAction ?? "Eingabehilfe und Belegpaket werden vorbereitet.",
       target: "tax"
     },
@@ -8074,9 +8087,9 @@ function CockpitPriorityStrip({
       tone: performanceTone,
       icon: <WalletCards size={18} />,
       title: topPerformanceAsset ? `${String(topPerformanceAsset.asset)} Performance` : "Portfolio Performance",
-      value: `${formatCurrency(topPerformanceAsset?.unrealized_return_eur)} EUR`,
+      value: fifoMoney(topPerformanceAsset?.unrealized_return_eur),
       detail: topPerformanceAsset
-        ? `Kostenbasis ${formatCurrency(topPerformanceAsset.open_cost_basis_eur)} EUR · ${topPerformanceAsset.unrealized_return_pct !== null && topPerformanceAsset.unrealized_return_pct !== undefined ? formatPercent(topPerformanceAsset.unrealized_return_pct) : "ohne Prozentwert"}`
+        ? `Kostenbasis ${fifoMoney(topPerformanceAsset.open_cost_basis_eur)} · ${topPerformanceAsset.unrealized_return_pct !== null && topPerformanceAsset.unrealized_return_pct !== undefined ? formatPercent(topPerformanceAsset.unrealized_return_pct) : "ohne Prozentwert"}`
         : "Top-Asset-Performance wird geladen.",
       target: "portfolio"
     },
@@ -8168,7 +8181,7 @@ function BlockpitWorkspaceOverview({
           <span className={`statusPill ${taxDataReady ? activeTaxRow?.tone ?? "warning" : "loading"}`}>{taxDataReady ? activeTaxRow?.statusLabel ?? "pruefen" : "laedt"}</span>
         </div>
         <strong>Steuern {activeTaxYear}</strong>
-        <em>{taxDataReady && activeTaxRow ? `${formatCurrency(activeTaxRow.taxablePrivateDisposalsEur)} EUR` : "wird geladen"}</em>
+        <em>{taxDataReady && activeTaxRow ? fifoSubtotal(activeTaxRow.taxablePrivateDisposalsEur, activeTaxRow.pendingFifo) : "wird geladen"}</em>
         <p>{activeTaxRow?.nextAction ?? "Eingabehilfe und Jahrespaket werden geladen."}</p>
       </button>
 
@@ -8270,8 +8283,8 @@ function CockpitPortfolioCommand({
   const live = summary?.live_reconciliation;
   const assets = summary?.top_assets ?? [];
   const sources = summary?.top_sources ?? [];
-  const unrealizedReturn = parseNumber(performance?.unrealized_return_eur);
-  const unrealizedTone = unrealizedReturn < 0 ? "blocked" : unrealizedReturn > 0 ? "ok" : "warning";
+  const unrealizedReturn = performance?.unrealized_return_eur == null ? null : parseNumber(performance.unrealized_return_eur);
+  const unrealizedTone = unrealizedReturn == null ? "warning" : unrealizedReturn < 0 ? "blocked" : unrealizedReturn > 0 ? "ok" : "warning";
   const valueBasisLabel = performance?.display_value_basis === "live_api" ? "API-Livewert" : "berechneter Ledgerwert";
   const liveTone = live?.status === "ok" ? "ok" : live?.status === "warning" ? "warning" : "blocked";
   const costBasisLabel = performance?.cost_basis_status === "available" ? "Offene FIFO-Kostenbasis" : "Kostenbasis pruefen";
@@ -8293,16 +8306,16 @@ function CockpitPortfolioCommand({
         <div className="portfolioCommandMetrics">
           <Metric title="API-Livewert" value={performance?.live_value_eur !== undefined && performance?.live_value_eur !== null ? `${formatCurrency(performance.live_value_eur)} EUR` : "-"} />
           <Metric title="Berechneter Wert" value={`${formatCurrency(performance?.calculated_value_eur)} EUR`} />
-          <Metric title={costBasisLabel} value={`${formatCurrency(performance?.open_cost_basis_eur)} EUR`} />
+          <Metric title={costBasisLabel} value={fifoMoney(performance?.open_cost_basis_eur)} />
           <Metric
             title="Unrealisierter G/V"
-            value={`${formatCurrency(performance?.unrealized_return_eur)} EUR${performance?.unrealized_return_pct ? ` · ${formatPercent(performance.unrealized_return_pct)}` : ""}`}
+            value={`${fifoMoney(performance?.unrealized_return_eur)}${performance?.unrealized_return_pct ? ` · ${formatPercent(performance.unrealized_return_pct)}` : ""}`}
           />
           <Metric title="Netto in EUR investiert" value={`${formatCurrency(performance?.net_fiat_invested_eur)} EUR`} />
         </div>
         <div className={`portfolioReturnBand ${unrealizedTone}`}>
           <div>
-            <strong>{unrealizedReturn < 0 ? "Buchverlust sichtbar" : unrealizedReturn > 0 ? "Buchgewinn sichtbar" : "Performance neutral"}</strong>
+            <strong>{unrealizedReturn == null ? "Bewertung offen" : unrealizedReturn < 0 ? "Buchverlust sichtbar" : unrealizedReturn > 0 ? "Buchgewinn sichtbar" : "Performance neutral"}</strong>
             <span>{performance?.detail ?? "Performance-Kennzahlen werden aus Cockpit-Daten geladen."}</span>
           </div>
           <div className="portfolioCommandActions">
@@ -8338,8 +8351,8 @@ function CockpitPortfolioCommand({
                 <strong>{String(asset.asset)}</strong>
                 <span>{formatCurrency(asset.value_eur)} EUR</span>
                 <em>
-                  {formatPercent(asset.share_pct)} · KB {formatCurrency(asset.open_cost_basis_eur)} EUR · G/V{" "}
-                  {formatCurrency(asset.unrealized_return_eur)} EUR
+                  {formatPercent(asset.share_pct)} · KB {fifoMoney(asset.open_cost_basis_eur)} · G/V{" "}
+                  {fifoMoney(asset.unrealized_return_eur)}
                   {asset.unrealized_return_pct !== null && asset.unrealized_return_pct !== undefined
                     ? ` · ${formatPercent(asset.unrealized_return_pct)}`
                     : ""}
@@ -9199,7 +9212,7 @@ function PortfolioHoldingDecisionPanel({
             topLossRows.map((row) => (
               <div key={String(row.lot_id)} className="holdingActionItem">
                 <strong>{String(row.asset)}</strong>
-                <span>{formatCurrency(row.unrealized_gain_loss_eur)} EUR · steuerfrei ab {row.tax_free_at ? formatDate(row.tax_free_at) : "-"}</span>
+                <span>{fifoMoney(row.unrealized_gain_loss_eur)} · steuerfrei ab {row.tax_free_at ? formatDate(row.tax_free_at) : "-"}</span>
                 <em>{String(row.action_note ?? row.evidence_note ?? "")}</em>
               </div>
             ))
@@ -10366,8 +10379,8 @@ function SeparationTrendPanel({ report }: { report: Snapshot["separationReport"]
         </div>
         <div className="reviewSummary">
           <Metric title="Aktueller Neubestand" value={`${formatCurrency(latestValue)} EUR`} />
-          <Metric title="Anschaffungskosten" value={`${formatCurrency(report?.cost_basis_eur_total)} EUR`} />
-          <Metric title="Unrealisiert G/V" value={`${formatCurrency(report?.unrealized_gain_loss_eur_total)} EUR`} />
+          <Metric title="Anschaffungskosten" value={fifoMoney(report?.cost_basis_eur_total)} />
+          <Metric title="Unrealisiert G/V" value={fifoMoney(report?.unrealized_gain_loss_eur_total)} />
           <Metric title="Trendpunkte" value={String(trend.length)} />
           <Metric title="Investment-Orte" value={String(locations.length)} />
           <Metric title="Lot-Luecken" value={(report?.unmatched_lot_assets ?? []).join(", ") || "keine"} />
@@ -10815,7 +10828,7 @@ function PriceCoveragePanel({
           first_event_at: row.first_event_at,
           last_event_at: row.last_event_at
         }))}
-        footer="Fehlende Bewertungen blockieren den Export, damit keine verdeckten 0-EUR-Werte entstehen."
+        footer="Fehlende Bewertungen bleiben offen. Nach Bestätigung der Hinweise kannst du eine Vorschau exportieren."
         rowActions={[
           {
             label: "Preisquelle erforderlich",
@@ -11599,13 +11612,20 @@ function DivorceEqualizationPanel({
               <div><span>Bis</span><strong>{formatDate(inheritanceOrigin?.bank_statement_to)}</strong></div>
               <div><span>PDF-Auszuege</span><strong>{sparkasseStatementConnector?.parsed_documents_count ?? 0}</strong></div>
               <div><span>PDF-Kryptobuchungen</span><strong>{sparkasseStatementConnector?.crypto_debits_count ?? 0}</strong></div>
-              <div><span>PDF-Belegsumme</span><strong>{formatCurrency(sparkasseStatementConnector?.crypto_debits_eur)} EUR</strong></div>
+              <div><span>{sparkasseStatementConnector?.unresolved_amounts_count ? "PDF-Teilsumme" : "PDF-Belegsumme"}</span><strong>{formatCurrency(sparkasseStatementConnector?.crypto_debits_eur)} EUR</strong></div>
+              {sparkasseStatementConnector?.disclosed_fees_eur != null && (
+                <div><span>Ausgewiesene Entgelte</span><strong>{formatCurrency(sparkasseStatementConnector.disclosed_fees_eur)} EUR</strong></div>
+              )}
               <div><span>Exakt gegen CAMT</span><strong>{sparkasseStatementConnector?.exact_camt_matches_count ?? 0}</strong></div>
               <div><span>Abgleich offen</span><strong>{(sparkasseStatementConnector?.missing_camt_matches_count ?? 0) + (sparkasseStatementConnector?.ambiguous_camt_matches_count ?? 0)}</strong></div>
             </div>
+            {!!sparkasseStatementConnector?.unresolved_amounts_count && (
+              <p role="status">Die Teilsumme enthält nur eindeutige Hauptbeträge. Bitte offene Beträge ({sparkasseStatementConnector.unresolved_amounts_count}) im PDF-Belegabgleich prüfen.</p>
+            )}
             <p>
-              Fuer die lueckenlose Mittelherkunft muss der Kontozeitraum den Trennungsstichtag bis zum Endvermoegensstichtag abdecken.
-              PDF-Auszuege dienen nur als zusaetzlicher Primaerbeleg; exakt gematchte CAMT-Fluesse werden nicht doppelt gezaehlt. Rohbuchungen und Kontodaten bleiben lokal.
+              Für die lückenlose Mittelherkunft müssen die Kontoauszüge den Zeitraum vom Trennungsstichtag bis zum Endvermögensstichtag abdecken.
+              Für den CAMT-Abgleich zählt die Hauptbelastung. Entgelte werden separat ausgewiesen und nicht erneut abgezogen.
+              PDF-Belege erzeugen keine weiteren Buchungen. Rohbuchungen und Kontodaten bleiben lokal.
             </p>
             <div className="reportActionBand compactActions evidenceActions">
               <label
@@ -12470,7 +12490,7 @@ function EqualizationSummaryCard({
       <Metric title="Wert/Erlöse" value={`${formatCurrency(bucket.total_value_or_proceeds_eur)} EUR`} />
       <Metric title="G/V gesamt" value={`${formatCurrency(bucket.total_gain_loss_eur)} EUR`} />
       <Metric title="davon realisiert" value={`${formatCurrency(bucket.realized_gain_loss_eur)} EUR`} />
-      <Metric title="davon offen" value={`${formatCurrency(bucket.unrealized_gain_loss_eur)} EUR`} />
+      <Metric title="davon offen" value={fifoMoney(bucket.unrealized_gain_loss_eur)} />
       <p className="reportYearSummary">{String(bucket.description ?? "")}</p>
     </div>
   );
@@ -12485,9 +12505,9 @@ function EqualizationBucketPanel({ bucket }: { bucket: Record<string, unknown> }
         <span>{assets.length} Assets</span>
       </div>
       <div className="evidencePackageSummary">
-        <Metric title="Anschaffung offen" value={`${formatCurrency(bucket.open_cost_basis_eur)} EUR`} />
+        <Metric title="Anschaffung offen" value={fifoMoney(bucket.open_cost_basis_eur)} />
         <Metric title="Wert offen" value={`${formatCurrency(bucket.open_value_eur)} EUR`} />
-        <Metric title="G/V offen" value={`${formatCurrency(bucket.unrealized_gain_loss_eur)} EUR`} />
+        <Metric title="G/V offen" value={fifoMoney(bucket.unrealized_gain_loss_eur)} />
         <Metric title="Erlöse verkauft" value={`${formatCurrency(bucket.sold_proceeds_eur)} EUR`} />
         <Metric title="G/V verkauft" value={`${formatCurrency(bucket.realized_gain_loss_eur)} EUR`} />
       </div>
@@ -12496,9 +12516,9 @@ function EqualizationBucketPanel({ bucket }: { bucket: Record<string, unknown> }
         rows={assets.map((asset) => ({
           asset: asset.asset,
           menge_offen: formatAmount(asset.quantity_open),
-          anschaffung_offen: `${formatCurrency(asset.open_cost_basis_eur)} EUR`,
+          anschaffung_offen: fifoMoney(asset.open_cost_basis_eur),
           wert_offen: `${formatCurrency(asset.open_value_eur)} EUR`,
-          gv_offen: `${formatCurrency(asset.unrealized_gain_loss_eur)} EUR`,
+          gv_offen: fifoMoney(asset.unrealized_gain_loss_eur),
           menge_verkauft: formatAmount(asset.sold_quantity),
           erloes_verkauft: `${formatCurrency(asset.sold_proceeds_eur)} EUR`,
           gv_gesamt: `${formatCurrency(asset.total_gain_loss_eur)} EUR`,
@@ -13560,7 +13580,7 @@ function HntFifoProvenancePanel({
     acquired_at: lot.acquired_at,
     quantity_total: lot.quantity_total,
     quantity_remaining: lot.quantity_remaining,
-    cost_basis_eur_total: lot.cost_basis_eur_total,
+    cost_basis_eur_total: lot.cost_basis_eur_total ?? "Bewertung offen",
     source: lot.source,
     account: lot.account,
     source_ref: lot.source_ref,
@@ -13880,16 +13900,22 @@ function BmfComplianceMatrixPanel({
           <>
             <div className="walletFifoRunMetrics">
               <Metric title="Stichtag" value={formatDateTime(run.as_of)} />
-              <Metric title="Globales G/V" value={`${formatCurrency(run.global_gain_loss_eur)} EUR`} />
-              <Metric title="Wallet-FIFO G/V" value={`${formatCurrency(run.wallet_gain_loss_eur)} EUR`} />
-              <Metric title="Delta" value={`${formatCurrency(run.delta_gain_loss_eur)} EUR`} />
-              <Metric title="Pool-Luecken" value={String(run.unmatched_count)} />
+              <Metric title="Globales G/V" value={fifoSubtotal(run.global_gain_loss_eur, run.fifo_valuation_pending)} />
+              <Metric title="Wallet-FIFO G/V" value={fifoSubtotal(run.wallet_gain_loss_eur, run.fifo_valuation_pending)} />
+              <Metric title="Delta" value={fifoSubtotal(run.delta_gain_loss_eur, run.fifo_valuation_pending)} />
+              <Metric title="Mengenlücken" value={String(run.unmatched_count)} />
+              <Metric title="Bewertung offen" value={String(run.fifo_valuation_pending ?? "–")} />
               <Metric title="Provider-Basisluecken" value={run.report_schema_version === "wallet_fifo_run_v2_provider_basis_classification" ? String(run.provider_basis_gap_count) : "noch nicht klassifiziert"} />
               <Metric title="Wirklich ungeklaert" value={run.report_schema_version === "wallet_fifo_run_v2_provider_basis_classification" ? String(run.unexplained_unmatched_count) : String(run.unmatched_count)} />
               <Metric title="Offene Herkunft" value={String(run.unresolved_inbound_provenance_count)} />
               <Metric title="Transferbeleg-Review" value={String(run.transfer_evidence_review_count)} />
               <Metric title="Kaufbeleg-Review" value={String(run.acquisition_cost_evidence_review_count)} />
             </div>
+            {(run.fifo_valuation_pending ?? 0) > 0 && (
+              <p className="wsYearPdfWarning" role="status">
+                Die EUR-Beträge enthalten nur bewertete Lose. Die Mengen enthalten auch zugeordnete Lose mit offener Bewertung.
+              </p>
+            )}
             <div className={`walletFifoParityNotice ${run.event_set_mismatch_years.length ? "blocked" : "ok"}`}>
               {run.event_set_mismatch_years.length ? <AlertTriangle size={18} /> : <Check size={18} />}
               <div>
@@ -14056,7 +14082,9 @@ function BmfComplianceMatrixPanel({
                     ? `Mengen paritaetisch; Bewertung: ${item.proceeds_parity ? "gleich" : item.valuation_review_assets.join(", ")}; Cost-Basis-Assets: ${item.basis_method_delta_assets.join(", ") || "keine"}`
                     : `Menge pruefen: ${item.event_set_mismatch_assets.join(", ")}`}
                 >
-                  {item.year}: {formatCurrency(item.delta_gain_loss_eur)} EUR · {item.event_set_parity ? (item.proceeds_parity ? "Menge/Wert ok" : "Menge ok, Wert pruefen") : "Menge offen"}
+                  {item.year} · {fifoSubtotal(item.delta_gain_loss_eur, item.fifo_valuation_pending)} · {item.event_set_parity
+                    ? item.proceeds_parity && !item.fifo_valuation_pending ? "Menge und Wert stimmen" : "Menge stimmt, Wert prüfen"
+                    : "Menge offen"}
                 </span>
               ))}
             </div>
@@ -14811,6 +14839,11 @@ function TaxPanel({
   const holdingBuckets = taxHoldingPeriods?.buckets ?? [];
   const paymentRows = taxPaymentOverview?.rows ?? [];
   const activePaymentRow = paymentRows.find((row) => String(row.year) === activeYearValue);
+  const pendingFifo = Math.max(
+    Number(selectedYear?.fifo_valuation_pending ?? 0),
+    Number(activePaymentRow?.fifo_valuation_pending ?? 0),
+    taxYearFilingSummary?.year === Number(activeYearValue) ? taxYearFilingSummary.fifo_valuation_pending ?? 0 : 0
+  );
   const methodologyYears = taxMethodologySummary?.years ?? [];
   const activeMethodologyStatus = methodologyYears.find((row) => String(row.year) === activeYearValue);
   const activeBmfActionItems = (taxBmfActionPlan?.items ?? [])
@@ -14825,7 +14858,7 @@ function TaxPanel({
   const blockingMethodologyGaps = methodologyGaps.filter((gap) => gap.blocks_bmf_ready);
   const taxCoreReady = Boolean(activePaymentRow || taxYearFilingSummary || taxYearDetail);
   const yearNeedsReview = taxCoreReady
-    && (checklistWarnings.length > 0
+    && (pendingFifo > 0 || checklistWarnings.length > 0
       || blockingMethodologyGaps.length > 0
       || taxYearFilingSummary?.export_ready === false);
   const taxReadyTone: "ok" | "warning" = yearNeedsReview ? "warning" : "ok";
@@ -14843,6 +14876,17 @@ function TaxPanel({
     String(nextChecklistItem?.evidence_ref ?? taxYearFilingSummaryHtmlPath(activeYearValue))
   );
   const walletFifoUnmatched = Number(taxYearWalletFifoDelta?.unmatched_count ?? 0);
+  const walletPending = taxYearWalletFifoDelta?.fifo_valuation_pending ?? 0;
+  const walletOpenAmounts = [
+    ...(taxYearWalletFifoDelta?.pending_lots ?? []).map((lot) => ({
+      zeit: formatDateTime(lot.acquired_at), asset: lot.asset, pool: lot.pool_id,
+      menge: formatQuantity(lot.quantity_remaining), grund: "Anschaffungskosten des offenen Loses fehlen",
+    })),
+    ...(taxYearWalletFifoDelta?.pending_valuations ?? []).map((item) => ({
+      zeit: formatDateTime(item.event_time), asset: item.asset, pool: item.pool_id,
+      menge: formatQuantity(item.quantity), grund: fifoReviewReason(item.reason),
+    })),
+  ];
   const walletFifoTransfers = taxYearWalletFifoDelta?.transfer_traces ?? [];
   const internalTransferBasisPending = taxYearWalletFifoDelta?.internal_transfer_basis_pending ?? [];
   const activeBitgetStrategyGroups = (bitgetStrategyFifoGaps?.groups ?? []).filter(
@@ -14875,7 +14919,7 @@ function TaxPanel({
     const status = String(trace.status ?? "");
     return status.includes("cost_basis_pending") || status.includes("reward_component_review");
   });
-  const walletFifoOk = Boolean(taxYearWalletFifoDelta) && walletFifoUnmatched === 0 && unresolvedInboundProvenance === 0;
+  const walletFifoOk = Boolean(taxYearWalletFifoDelta) && walletFifoUnmatched === 0 && walletPending === 0 && unresolvedInboundProvenance === 0;
   const cexOutflowAnchorItems = taxYearCexExchangeOutflowAnchorFeasibility?.items ?? [];
   const cexOutflowAnchorTone = Number(taxYearCexExchangeOutflowAnchorFeasibility?.anchor_missing_count ?? 0) > 0 ? "warning" : "ok";
   const legacyHeliumWallets = taxLegacyHeliumOverview?.wallets ?? [];
@@ -14920,6 +14964,8 @@ function TaxPanel({
   const walletFifoTone = walletFifoOk ? "ok" : walletFifoUnmatched > 0 ? "blocked" : "warning";
   const walletFifoProofLabel = walletFifoOk
     ? "FIFO-Nachverfolgung ohne offene Pool-Luecken"
+    : walletPending > 0
+      ? walletPending === 1 ? "Eine offene FIFO-Bewertung" : `${walletPending} offene FIFO-Bewertungen`
     : walletFifoUnmatched > 0
       ? bitgetStrategyQuantityExplained
         ? `${walletFifoUnmatched} Mengen erklaert, Basis offen`
@@ -15068,9 +15114,9 @@ function TaxPanel({
   const activeTaxProductRow = taxProductRows.find((row) => row.year === activeYearValue);
   const atAGlanceEntryItems: TaxAtAGlanceItem[] = [
     {
-      label: "Anlage SO G/V",
-      value: `${formatCurrency(activePaymentRow?.private_disposals_gain_loss_eur ?? taxYearFilingSummary?.taxable_private_disposals_eur)} EUR`,
-      detail: String(activePaymentRow?.where_to_enter ?? "In die Eingabehilfe fuer das Steuerjahr uebernehmen."),
+      label: pendingFifo ? "Anlage SO in Prüfung" : "Anlage SO G/V",
+      value: fifoSubtotal(activePaymentRow?.private_disposals_gain_loss_eur ?? taxYearFilingSummary?.taxable_private_disposals_eur, pendingFifo),
+      detail: pendingFifo ? "Erst offene Kurse und Gebühren prüfen." : String(activePaymentRow?.where_to_enter ?? "In die Eingabehilfe fuer das Steuerjahr uebernehmen."),
       tone: taxReadyTone
     },
     {
@@ -15087,7 +15133,7 @@ function TaxPanel({
     },
     {
       label: "Steuerfrei archivieren",
-      value: `${formatCurrency(activePaymentRow?.tax_free_private_disposals_eur ?? taxYearFilingSummary?.tax_free_private_disposals_eur)} EUR`,
+      value: fifoSubtotal(activePaymentRow?.tax_free_private_disposals_eur ?? taxYearFilingSummary?.tax_free_private_disposals_eur, pendingFifo),
       detail: "Nicht in die steuerpflichtige Summe mischen, aber fuer Haltefrist und Nachweis aufbewahren.",
       tone: "ok"
     }
@@ -15147,7 +15193,7 @@ function TaxPanel({
           <label>
             Steuerjahr
             <select value={selectedTaxYear} onChange={(event) => onSelectedTaxYearChange(event.target.value)}>
-              {(taxYearsSummary?.available_years ?? [2020, 2021, 2022, 2023, 2024, 2025, 2026]).map((year) => (
+              {selectableTaxYears(selectedTaxYear, taxYearsSummary?.available_years).map((year) => (
                 <option key={year} value={String(year)}>{year}</option>
               ))}
             </select>
@@ -15157,6 +15203,14 @@ function TaxPanel({
           </span>
         </div>
       </section>
+
+      {pendingFifo > 0 && (
+        <div className="panel" role="status">
+          <strong>FIFO-Bewertung für {activeYearValue} unvollständig</strong>
+          <p>Offene Vorgänge: {pendingFifo}. Die Teilsummen enthalten nur bewertete Veräußerungen.
+            Prüfe die fehlenden Kurse und Gebühren vor der Übernahme in die Steuererklärung.</p>
+        </div>
+      )}
 
       <BmfComplianceMatrixPanel
         matrix={taxBmfComplianceMatrix}
@@ -15205,10 +15259,10 @@ function TaxPanel({
           </button>
         </div>
         <div className="taxFilingDecisionMetrics">
-          <Metric title="Anlage SO G/V" value={taxCoreReady ? `${formatCurrency(activePaymentRow?.private_disposals_gain_loss_eur ?? taxYearFilingSummary?.taxable_private_disposals_eur)} EUR` : "Wird geladen"} />
+          <Metric title="Anlage SO G/V" value={taxCoreReady ? fifoSubtotal(activePaymentRow?.private_disposals_gain_loss_eur ?? taxYearFilingSummary?.taxable_private_disposals_eur, pendingFifo) : "Wird geladen"} />
           <Metric title="Rewards eintragen" value={taxCoreReady ? `${formatCurrency(activePaymentRow?.rewards_mining_staking_income_eur ?? taxYearFilingSummary?.rewards_mining_staking_income_eur)} EUR` : "Wird geladen"} />
           <Metric title="Derivate" value={taxCoreReady ? `${formatCurrency(activePaymentRow?.derivative_pnl_eur ?? taxYearFilingSummary?.derivative_pnl_eur)} EUR` : "Wird geladen"} />
-          <Metric title="Steuerfrei" value={taxCoreReady ? `${formatCurrency(activePaymentRow?.tax_free_private_disposals_eur ?? taxYearFilingSummary?.tax_free_private_disposals_eur)} EUR` : "Wird geladen"} />
+          <Metric title="Steuerfrei" value={taxCoreReady ? fifoSubtotal(activePaymentRow?.tax_free_private_disposals_eur ?? taxYearFilingSummary?.tax_free_private_disposals_eur, pendingFifo) : "Wird geladen"} />
         </div>
       </section>
 
@@ -15279,7 +15333,7 @@ function TaxPanel({
       {taxBmfSubmissionGuide ? (
         <div className="panel declarationGuidePanel">
           <div className="panelToolbar">
-            <strong>BMF-Abgabehilfe 2021-2025</strong>
+            <strong>BMF-Abgabehilfe je Steuerjahr</strong>
             <span className={`statusPill ${(taxBmfSubmissionGuide.blocked_years ?? []).length > 0 ? "blocked" : (taxBmfSubmissionGuide.review_years ?? []).length > 0 ? "warning" : "ok"}`}>
               {(taxBmfSubmissionGuide.ready_years ?? []).length} ready · {(taxBmfSubmissionGuide.conservative_ready_years ?? []).length} konservativ
             </span>
@@ -15524,7 +15578,7 @@ function TaxPanel({
       {taxBmfFinalizationMatrix ? (
         <div className="panel declarationGuidePanel">
           <div className="panelToolbar">
-            <strong>BMF-Finalisierung 2021-2025</strong>
+            <strong>BMF-Finalisierung je Steuerjahr</strong>
             <span className={`statusPill ${(taxBmfFinalizationMatrix.blocked_years ?? []).length > 0 ? "blocked" : (taxBmfFinalizationMatrix.review_years ?? []).length > 0 ? "warning" : "ok"}`}>
               {(taxBmfFinalizationMatrix.ready_years ?? []).length} ready · {(taxBmfFinalizationMatrix.conservative_ready_years ?? []).length} konservativ
             </span>
@@ -15588,7 +15642,7 @@ function TaxPanel({
       {taxFilingClosureOverview ? (
         <div className="panel declarationGuidePanel">
           <div className="panelToolbar">
-            <strong>Finale Abgabeuebersicht 2021-2025</strong>
+            <strong>Finale Abgabeübersicht je Steuerjahr</strong>
             <span className={`statusPill ${(taxFilingClosureOverview.blocked_years ?? []).length > 0 ? "blocked" : (taxFilingClosureOverview.review_years ?? []).length > 0 ? "warning" : "ok"}`}>
               {(taxFilingClosureOverview.conservative_ready_years ?? []).length} konservativ bereit
             </span>
@@ -15865,8 +15919,8 @@ function TaxPanel({
         <div className="portfolioSummaryStrip">
           <Metric title="Realisiert steuerpfl." value={`${formatCurrency(taxYearGainLossRealityCheck?.taxable_gain_loss_eur)} EUR`} />
           <Metric title="Heute offen" value={`${formatCurrency(taxYearGainLossRealityCheck?.open_current_value_eur)} EUR`} />
-          <Metric title="Heute unrealisiert" value={`${formatCurrency(taxYearGainLossRealityCheck?.open_unrealized_gain_loss_eur)} EUR`} />
-          <Metric title="Verlust nicht geltend" value={`${formatCurrency(taxYearGainLossRealityCheck?.potential_loss_not_realized_eur)} EUR`} />
+          <Metric title="Heute unrealisiert" value={fifoMoney(taxYearGainLossRealityCheck?.open_unrealized_gain_loss_eur)} />
+          <Metric title="Verlust nicht geltend" value={fifoMoney(taxYearGainLossRealityCheck?.potential_loss_not_realized_eur)} />
         </div>
         <p className="reportYearSummary">
           {taxYearGainLossRealityCheck?.plain_language_summary ?? "Realisiert-vs-gehalten-Check wird geladen."}
@@ -15878,9 +15932,9 @@ function TaxPanel({
             realisiert_steuerpflichtig_eur: formatCurrency(row.realized_taxable_gain_loss_eur),
             steuerfrei_eur: formatCurrency(row.realized_tax_free_gain_loss_eur),
             heute_offen_eur: formatCurrency(row.open_current_value_eur),
-            offene_kosten_eur: formatCurrency(row.open_cost_basis_eur),
-            heute_unrealisiert_eur: formatCurrency(row.open_unrealized_gain_loss_eur),
-            verlust_nicht_geltend_eur: formatCurrency(row.potential_loss_not_realized_eur),
+            offene_kosten_eur: fifoMoney(row.open_cost_basis_eur),
+            heute_unrealisiert_eur: fifoMoney(row.open_unrealized_gain_loss_eur),
+            verlust_nicht_geltend_eur: fifoMoney(row.potential_loss_not_realized_eur),
             hinweis: row.note
           }))}
           footer={(taxYearGainLossRealityCheck?.caveats ?? []).join(" ") || taxYearGainLossRealityCheck?.methodology || ""}
@@ -16418,6 +16472,8 @@ function TaxPanel({
             <p>
               {walletFifoOk
                 ? "Alle Wallet-/Depot-Abgaenge des Jahres haben in der Preview einen passenden Pool-Bestand oder einen belegten Transferanker."
+                : walletPending > 0
+                  ? "Für einzelne Buchungen fehlt die EUR-Bewertung. Die ausgewiesenen Beträge sind Teilsummen. Prüfe Kurse und Gebühren vor der Neuberechnung."
                 : bitgetStrategyQuantityExplained
                   ? "Die Bitget-Abgangsmengen sind vollstaendig gegen vier Strategy-Settlements abgeglichen. Fuer eine strikte FIFO fehlen weiterhin die originalen Bot-Fills mit Anschaffungszeitpunkt und Kostenbasis."
                 : unresolvedInboundProvenance > 0
@@ -16427,6 +16483,7 @@ function TaxPanel({
           </div>
           <div className="fifoProofMetrics">
             <Metric title="Offene FIFO-Luecken" value={String(walletFifoUnmatched)} />
+            <Metric title="Bewertung offen" value={String(walletPending)} />
             <Metric title="Offene Herkunft" value={String(unresolvedInboundProvenance)} />
             <Metric title="Belegte Transfers" value={String(taxYearWalletFifoDelta?.transfer_traces_count ?? 0)} />
             <Metric title="Interne Uebertraege" value={String(taxYearWalletFifoDelta?.internal_transfer_carry_count ?? 0)} />
@@ -16434,6 +16491,9 @@ function TaxPanel({
             <Metric title="Fee-Transfers" value={String(walletFifoFeeTransfers.length)} />
           </div>
         </div>
+        {walletOpenAmounts.length > 0 && (
+          <TablePanel title="Offene FIFO-Bewertungen (Auszug)" rows={walletOpenAmounts} compact />
+        )}
         {internalTransferBasisPending.length > 0 ? (
           <TablePanel
             title="Interne Umbuchungen mit offener Alt-Basis"
@@ -17490,16 +17550,16 @@ function TaxPanel({
           </div>
         ) : null}
         <div className="portfolioSummaryStrip">
-          <Metric title="Global FIFO G/V" value={`${formatCurrency(taxYearWalletFifoDelta?.global_gain_loss_eur)} EUR`} />
-          <Metric title="Wallet FIFO G/V" value={`${formatCurrency(taxYearWalletFifoDelta?.wallet_gain_loss_eur)} EUR`} />
-          <Metric title="Delta" value={`${formatCurrency(taxYearWalletFifoDelta?.delta_gain_loss_eur)} EUR`} />
+          <Metric title="Global FIFO G/V" value={fifoSubtotal(taxYearWalletFifoDelta?.global_gain_loss_eur, pendingFifo)} />
+          <Metric title="Wallet FIFO G/V" value={fifoSubtotal(taxYearWalletFifoDelta?.wallet_gain_loss_eur, walletPending)} />
+          <Metric title="Delta" value={fifoSubtotal(taxYearWalletFifoDelta?.delta_gain_loss_eur, pendingFifo || walletPending)} />
           <Metric title="Pools" value={String(taxYearWalletFifoDelta?.pools_count ?? 0)} />
           <Metric title="Transfers" value={String(taxYearWalletFifoDelta?.transfer_traces_count ?? 0)} />
           <Metric title="Unmatched" value={String(taxYearWalletFifoDelta?.unmatched_count ?? 0)} />
           <Metric title="Offene Herkunft" value={String(unresolvedInboundProvenance)} />
         </div>
         <TablePanel
-          title="Delta je Asset"
+          title={pendingFifo || walletPending ? "Delta je Asset · nur bewertete Beträge" : "Delta je Asset"}
           rows={(taxYearWalletFifoDelta?.year_deltas ?? []).map((row) => ({
             jahr: row.year,
             asset: row.asset,
@@ -17521,7 +17581,7 @@ function TaxPanel({
             von: row.source_pool_id,
             nach: row.target_pool_id,
             lots: row.lots_moved,
-            basis_eur: formatCurrency(row.carried_cost_basis_eur),
+            basis_eur: row.basis_valuation_pending ? "Bewertung offen" : formatCurrency(row.carried_cost_basis_eur),
             status: row.status,
             tx: row.tx_id
           }))}
@@ -17534,7 +17594,7 @@ function TaxPanel({
               zeit_utc: formatDateTime(row.event_time),
               asset: row.asset,
               menge: formatQuantity(row.quantity),
-              vorlaeufige_basis_eur: formatCurrency(row.carried_cost_basis_eur),
+              vorlaeufige_basis_eur: row.basis_valuation_pending ? "Bewertung offen" : formatCurrency(row.carried_cost_basis_eur),
               quelle: row.source_pool_id,
               ziel: row.target_pool_id,
               status: row.status,
@@ -17556,7 +17616,7 @@ function TaxPanel({
               asset: row.asset,
               menge: row.quantity,
               fehlt: row.missing_quantity,
-              grund: row.reason,
+              grund: fifoReviewReason(row.reason),
               event: row.source_event_id
             }))}
             compact
@@ -17647,10 +17707,10 @@ function TaxPanel({
         </div>
         <p className="panelLead">{taxYearFilingSummary?.plain_language_summary ?? "Steuerjahr-Erklaerung wird geladen."}</p>
         <div className="portfolioSummaryStrip">
-          <Metric title="Privat G/V" value={`${formatCurrency(taxYearFilingSummary?.taxable_private_disposals_eur)} EUR`} />
+          <Metric title="Privat G/V" value={fifoSubtotal(taxYearFilingSummary?.taxable_private_disposals_eur, pendingFifo)} />
           <Metric title="Rewards eintragen" value={`${formatCurrency(taxYearFilingSummary?.rewards_mining_staking_income_eur)} EUR`} />
           <Metric title="Derivate" value={`${formatCurrency(taxYearFilingSummary?.derivative_pnl_eur)} EUR`} />
-          <Metric title="Steuerfrei" value={`${formatCurrency(taxYearFilingSummary?.tax_free_private_disposals_eur)} EUR`} />
+          <Metric title="Steuerfrei" value={fifoSubtotal(taxYearFilingSummary?.tax_free_private_disposals_eur, pendingFifo)} />
           <Metric
             title="Herkunftsbeilage"
             value={
@@ -17916,7 +17976,8 @@ function TaxPanel({
             acquired_at: lot.acquired_at,
             tax_free_at: lot.tax_free_at,
             days_until_tax_free: lot.days_until_tax_free,
-            unrealized_gain_loss_eur: lot.unrealized_gain_loss_eur,
+            cost_basis_eur_remaining: lot.cost_basis_eur_remaining ?? "Bewertung offen",
+            unrealized_gain_loss_eur: lot.unrealized_gain_loss_eur ?? "Bewertung offen",
             price_source: lot.price_source,
             priced_at: lot.priced_at,
             source: lot.source,
@@ -17946,9 +18007,9 @@ function TaxPanel({
             letzter_steuerrelevanter_tag: lot.last_tax_relevant_disposal_date,
             tage_bis_steuerfrei: lot.days_until_tax_free,
             menge: lot.quantity_remaining,
-            kosten_eur: formatCurrency(lot.cost_basis_eur_remaining),
+            kosten_eur: fifoMoney(lot.cost_basis_eur_remaining),
             wert_eur: formatCurrency(lot.current_value_eur),
-            unrealisiert_eur: formatCurrency(lot.unrealized_gain_loss_eur),
+            unrealisiert_eur: fifoMoney(lot.unrealized_gain_loss_eur),
             lot_id: lot.lot_id,
             source_event_id: lot.source_event_id,
             quelle: lot.source,
@@ -17975,7 +18036,7 @@ function TaxPanel({
                 {String(year.label ?? "-")}
               </span>
             </div>
-            <div className="sourceCardValue">{formatCurrency(year.realized_gain_loss_eur)} EUR</div>
+            <div className="sourceCardValue">{fifoSubtotal(year.realized_gain_loss_eur, year.fifo_valuation_pending)}</div>
             <div className="sourceCardMeta">
               <span>{String(year.tax_lines_count ?? 0)} Tax-Lines</span>
               <span>{String(year.missing_price_groups ?? 0)} Preise</span>
@@ -17994,7 +18055,7 @@ function TaxPanel({
             <strong>Jahresabschluss {activeYearValue}</strong>
             <span>{selectedYear?.is_closed_historical_year ? "historisch geschlossen" : "aktueller Scope"}</span>
           </div>
-          <div className="sourceDetailValue">{formatCurrency(selectedYear?.realized_gain_loss_eur)} EUR</div>
+          <div className="sourceDetailValue">{fifoSubtotal(selectedYear?.realized_gain_loss_eur, pendingFifo)}</div>
           <div className="statusRows sourceStatusRows">
             <StatusRow label="Veraeusserungserloese" value={`${formatCurrency(selectedYear?.taxable_disposal_proceeds_eur)} EUR`} />
             <StatusRow label="Anschaffungskosten" value={`${formatCurrency(selectedYear?.acquisition_cost_eur)} EUR`} />
@@ -18956,6 +19017,7 @@ type TaxProductYearRow = {
   declarationBucket: string;
   whereToEnter: string;
   taxablePrivateDisposalsEur: unknown;
+  pendingFifo: number;
   rewardsMiningStakingIncomeEur: unknown;
   derivativePnlEur: unknown;
   taxFreePrivateDisposalsEur: unknown;
@@ -19159,10 +19221,10 @@ function TaxProductCommandCenter({
         </div>
       </div>
       <div className="taxProductSummary">
-        <Metric title="Eintragen Anlage SO" value={`${formatCurrency(activeRow?.taxablePrivateDisposalsEur)} EUR`} />
+        <Metric title={activeRow?.pendingFifo ? "Anlage SO in Prüfung" : "Eintragen Anlage SO"} value={fifoSubtotal(activeRow?.taxablePrivateDisposalsEur, activeRow?.pendingFifo)} />
         <Metric title="Rewards/Mining" value={`${formatCurrency(activeRow?.rewardsMiningStakingIncomeEur)} EUR`} />
         <Metric title="Derivate" value={`${formatCurrency(activeRow?.derivativePnlEur)} EUR`} />
-        <Metric title="Steuerfrei archivieren" value={`${formatCurrency(activeRow?.taxFreePrivateDisposalsEur)} EUR`} />
+        <Metric title="Steuerfrei archivieren" value={fifoSubtotal(activeRow?.taxFreePrivateDisposalsEur, activeRow?.pendingFifo)} />
       </div>
       <div className="taxProductActiveActions">
         <div>
@@ -19198,7 +19260,7 @@ function TaxProductCommandCenter({
             <strong>{row.year}</strong>
             <em>{row.declarationBucket}</em>
             <small>
-              SO {formatCurrency(row.taxablePrivateDisposalsEur)} EUR · Rewards {formatCurrency(row.rewardsMiningStakingIncomeEur)} EUR
+              SO {fifoSubtotal(row.taxablePrivateDisposalsEur, row.pendingFifo)} · Rewards {formatCurrency(row.rewardsMiningStakingIncomeEur)} EUR
             </small>
             <small>{row.attachCount} beilegen · {row.reviewCount} pruefen</small>
           </button>
@@ -19247,11 +19309,16 @@ function buildTaxProductYearRows({
           ?? payment?.status
           ?? ""
       );
+      const pendingFifo = Math.max(
+        Number(payment?.fifo_valuation_pending ?? 0),
+        Number(years.find((row) => String(row.year) === year)?.fifo_valuation_pending ?? 0)
+      );
       const tone = taxProductTone(status);
       return {
         year,
-        tone,
-        statusLabel: String(
+        pendingFifo,
+        tone: pendingFifo > 0 && tone === "ok" ? "warning" : tone,
+        statusLabel: pendingFifo > 0 ? "FIFO-Bewertung offen" : String(
           submission?.status_label
             ?? finalization?.status_label
             ?? filingActionStatusLabel(status || matrix?.action_status || closure?.filing_status)
@@ -19389,8 +19456,8 @@ function PriorFilingDeclaredAmountsForm({
   onSave: (years: Array<Record<string, unknown>>) => void;
 }) {
   const baseYears = useMemo(
-    () => (comparison?.available_years ?? [2021, 2022, 2023, 2024, 2025]).map(Number),
-    [comparison?.available_years]
+    () => priorFilingYears(comparison?.available_years, declaredAmounts?.years),
+    [comparison?.available_years, declaredAmounts?.years]
   );
   const [rows, setRows] = useState<Array<Record<string, string | number>>>([]);
 
@@ -19464,8 +19531,14 @@ function PriorFilingDeclaredAmountsForm({
         </table>
       </div>
       <div className="panelToolbar">
-        <span>EUR-Werte mit Punkt oder Komma eingeben. Leere Jahre mit 0,00 stehen lassen.</span>
-        <button type="button" onClick={() => onSave(rows)}>
+        <span>{baseYears.length
+          ? "EUR-Werte mit Punkt oder Komma eingeben. Leere Jahre mit 0,00 stehen lassen."
+          : "Vergleichsjahre oder gespeicherte Altwerte fehlen. Bitte die Daten erneut laden."}</span>
+        <button
+          type="button"
+          disabled={!baseYears.length || rows.length !== baseYears.length || rows.some((row, i) => row.year !== baseYears[i])}
+          onClick={() => onSave(rows)}
+        >
           <ClipboardCheck size={18} />
           <span>Altwerte speichern</span>
         </button>

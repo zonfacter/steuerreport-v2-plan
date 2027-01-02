@@ -47,8 +47,15 @@ class SparkasseStatementDocumentService:
     _TRANSACTION_START = re.compile(
         r"^\s*(?P<date>\d{2}\.\d{2}\.\d{4})\s+(?P<label>.+?)\s*$"
     )
-    _SIGNED_MONEY = re.compile(
-        r"(?<!\d)(?P<amount>-\s*[0-9][0-9. ]*,[0-9]{2})(?!\d)"
+    # Ein Entgelt kann direkt hinter der Belastung oder auf einer eigenen
+    # PDF-Zeile stehen. Nur eindeutig beschriftete Angaben sind Gebühren.
+    _EUR_MONEY = r"(?:[0-9]{1,3}(?:[. ][0-9]{3})+|[0-9]+),[0-9]{2}(?!\d)"
+    _BOOKING_MONEY = re.compile(
+        r"\b[a-zäöüß-]{0,40}(?:entgelte?|geb(?:ü|ue)hr(?:en)?|provision(?:en)?)\b"
+        r"\s*(?::\s*)?(?:(?:EUR|€)\s*)?"
+        rf"(?P<fee_amount>(?:-\s*)?{_EUR_MONEY})"
+        rf"|(?<!\d)(?P<amount>-\s*{_EUR_MONEY})",
+        re.IGNORECASE,
     )
     _BALANCE = re.compile(
         r"Kontostand\s+am\s+(?P<date>\d{2}\.\d{2}\.\d{4})[^\n]*?"
@@ -148,6 +155,8 @@ class SparkasseStatementDocumentService:
         debits = [item for document in documents for item in document.crypto_debits]
         exact = sum(item.camt_match_status == "exact" for item in debits)
         ambiguous = sum(item.camt_match_status == "ambiguous" for item in debits)
+        unresolved = sum(item.amount_eur is None for item in debits)
+        fees = [item.fee_eur for item in debits if item.fee_eur is not None]
         missing = sum(item.camt_match_status == "missing" for item in debits)
         period_from_values = [
             item.period_from for item in parsed_documents if item.period_from is not None
@@ -161,7 +170,7 @@ class SparkasseStatementDocumentService:
             else "failed"
             if not parsed_documents
             else "partial"
-            if parse_errors
+            if parse_errors or unresolved
             else "parsed"
         )
         findings = []
@@ -169,9 +178,14 @@ class SparkasseStatementDocumentService:
             findings.append(
                 f"{exact} PDF-Kryptobuchung(en) sind exakt gegen CAMT.052 belegt und werden nicht doppelt als Investment gezaehlt."
             )
-        if ambiguous:
+        if unresolved:
             findings.append(
-                f"{ambiguous} PDF-Kryptobuchung(en) besitzen mehrere gleichartige CAMT-Kandidaten."
+                f"{unresolved} PDF-Buchung(en) ohne eindeutigen Hauptbetrag. "
+                "Diese Buchungen sind von der Belegsumme und vom CAMT-Abgleich ausgenommen."
+            )
+        if ambiguous > unresolved:
+            findings.append(
+                f"{ambiguous - unresolved} PDF-Kryptobuchung(en) besitzen mehrere gleichartige CAMT-Kandidaten."
             )
         if missing:
             findings.append(
@@ -204,8 +218,10 @@ class SparkasseStatementDocumentService:
             period_to=max(period_to_values, default=None),
             crypto_debits_count=len(debits),
             crypto_debits_eur=sum(
-                (item.amount_eur for item in debits), Decimal("0")
+                (item.amount_eur for item in debits if item.amount_eur is not None), Decimal("0")
             ),
+            disclosed_fees_eur=sum(fees, Decimal("0")) if fees else None,
+            unresolved_amounts_count=unresolved,
             exact_camt_matches_count=exact,
             ambiguous_camt_matches_count=ambiguous,
             missing_camt_matches_count=missing,
@@ -259,6 +275,7 @@ class SparkasseStatementDocumentService:
             "camt_transaction_reference_sha256",
             "evidence_ref",
             "calculation_effect",
+            "fee_eur",
         ]
         writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\n")
         writer.writeheader()
@@ -283,6 +300,7 @@ class SparkasseStatementDocumentService:
                         "booking_date": debit.booking_date if debit else "",
                         "provider": debit.provider if debit else "",
                         "amount_eur": debit.amount_eur if debit else "",
+                        "fee_eur": debit.fee_eur if debit else "",
                         "page_number": debit.page_number if debit else "",
                         "camt_match_status": debit.camt_match_status if debit else "",
                         "camt_transaction_reference_sha256": (
@@ -394,6 +412,10 @@ class SparkasseStatementDocumentService:
             findings.append("Anfangs- oder Endsaldo konnte nicht eindeutig extrahiert werden.")
         if not iban:
             findings.append("Kontofingerprint konnte nicht extrahiert werden.")
+        if any(debit.amount_eur is None for debit in crypto_debits):
+            findings.append(
+                "Hauptbetrag oder Entgelt nicht eindeutig. Betroffene Buchungen im Original prüfen."
+            )
         exact_matches = sum(
             item.camt_match_status == "exact" for item in crypto_debits
         )
@@ -432,7 +454,7 @@ class SparkasseStatementDocumentService:
             closing_balance_eur=closing_balance,
             crypto_debits_count=len(crypto_debits),
             crypto_debits_eur=sum(
-                (item.amount_eur for item in crypto_debits), Decimal("0")
+                (item.amount_eur for item in crypto_debits if item.amount_eur is not None), Decimal("0")
             ),
             exact_camt_matches_count=exact_matches,
             evidence_ref=evidence_ref,
@@ -452,6 +474,11 @@ class SparkasseStatementDocumentService:
         current_date: str | None = None
         current_lines: list[str] = []
         for line in text.splitlines():
+            if line.lstrip().casefold().startswith("kontostand am "):
+                if current_date is not None:
+                    blocks.append((current_date, current_lines))
+                    current_date = None
+                continue
             match = self._TRANSACTION_START.match(line)
             if match:
                 if current_date is not None:
@@ -469,26 +496,32 @@ class SparkasseStatementDocumentService:
             provider = self._provider(block)
             if provider is None:
                 continue
-            amounts = [
-                self._decimal(match.group("amount"))
-                for match in self._SIGNED_MONEY.finditer(block)
-            ]
-            negative_amounts = [
-                abs(amount) for amount in amounts if amount is not None and amount < 0
-            ]
+            amounts: list[Decimal] = []
+            fees: list[Decimal] = []
+            normalized = block.replace("\u00a0", " ").replace("\u202f", " ").replace("\u2212", "-")
+            for match in self._BOOKING_MONEY.finditer(normalized):
+                if match.group("fee_amount"):
+                    fee = self._decimal(match.group("fee_amount"))
+                    if fee is not None:
+                        fees.append(abs(fee))
+                else:
+                    debit = self._decimal(match.group("amount"))
+                    if debit is not None and debit < 0:
+                        amounts.append(abs(debit))
             booking_date = self._parse_date(raw_date)
-            if booking_date is None or not negative_amounts:
+            if booking_date is None or (not amounts and not fees):
                 continue
-            amount = negative_amounts[-1]
+            amount = amounts[0] if len(amounts) == 1 and len(fees) <= 1 else None
             matches = [
                 item
                 for item in camt_investments
-                if item.booking_date == booking_date
+                if amount is not None
+                and item.booking_date == booking_date
                 and item.provider == provider
                 and item.amount_eur == amount
             ]
             match_status = (
-                "exact" if len(matches) == 1 else "ambiguous" if matches else "missing"
+                "ambiguous" if amount is None or len(matches) > 1 else "exact" if matches else "missing"
             )
             merchant_match = self._MERCHANT_TIME.search(block)
             merchant_time = (
@@ -501,6 +534,7 @@ class SparkasseStatementDocumentService:
                     booking_date=booking_date,
                     provider=provider,
                     amount_eur=amount,
+                    fee_eur=fees[0] if len(fees) == 1 else None,
                     merchant_time=merchant_time,
                     page_number=page_number,
                     document_sha256=document_sha256,

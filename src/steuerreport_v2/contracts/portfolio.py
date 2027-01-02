@@ -137,7 +137,7 @@ class PortfolioSeparationLot(BaseModel):
     asset: str
     acquired_at: datetime
     quantity_remaining: Decimal
-    cost_basis_eur: Decimal
+    cost_basis_eur: Decimal | None
     current_value_eur: Decimal | None = None
     unrealized_gain_loss_eur: Decimal | None = None
     price_eur: Decimal | None = None
@@ -161,9 +161,9 @@ class PortfolioSeparationReport(BaseModel):
     unrealized_lots: list[PortfolioSeparationLot] = Field(default_factory=list)
     price_quality: list[PortfolioPriceQuality] = Field(default_factory=list)
     unmatched_lot_assets: list[str] = Field(default_factory=list)
-    cost_basis_eur_total: Decimal = Decimal("0")
+    cost_basis_eur_total: Decimal | None = Decimal("0")
     current_value_eur_total: Decimal = Decimal("0")
-    unrealized_gain_loss_eur_total: Decimal = Decimal("0")
+    unrealized_gain_loss_eur_total: Decimal | None = Decimal("0")
     grafana_hint: str
 
 

@@ -202,6 +202,80 @@ def test_v1_parity_group_detail_exposes_tax_sources_and_samples(tmp_path):
     assert detail.tax_event_samples[0].payload["symbol"] == "HNT_USDT"
 
 
+def test_parity_counts_pending_lot_once_and_keeps_unknown_eur_distinct_from_zero(tmp_path):
+    store = DuckDbStore(tmp_path / "partial.duckdb")
+    batch = CsvRawImporter(store).import_text(
+        source="manual-csv", filename="partial.csv",
+        content=(
+            "time,asset,amount,type,quote_asset,quote_quantity,account,tx_id\n"
+            "2024-11-30T12:00:00Z,JUP,2,buy,EUR,6,spot,one\n"
+            "2024-12-01T12:00:00Z,JUP,-2,sell,SOL,10,spot,two\n"
+            "2024-12-02T12:00:00Z,SOL,4,buy,EUR,12,spot,three\n"
+            "2024-12-31T23:10:00Z,SOL,-15,sell,EUR,60,spot,four\n"
+        ),
+    )
+    RawNormalizer(store).normalize_batch(batch.batch_id)
+    for metric, unit, value in (
+        ("quantity_disposed", "SOL", 14),
+        ("disposal_proceeds_eur", "EUR", 56),
+        ("acquisition_cost_eur", "EUR", 0),
+        ("gain_loss_eur", "EUR", 0),
+    ):
+        store.add_v1_reference_metric(V1ReferenceMetricCreate(
+            scope="tax", metric=metric, unit=unit, value=Decimal(value),
+            year=2025, asset="SOL", source="archived-csv",
+        ))
+    quoted_at = datetime(2024, 12, 1, 10, tzinfo=timezone.utc)
+    store.add_price_point(PricePointCreate(
+        asset="SOL", price_eur=Decimal("0.90"), priced_at=quoted_at, source="manual-test",
+    ))
+    TaxService(store).rebuild_fifo()
+    parity = V1ParityService(store)
+    rows = {r.reference.metric: r for r in parity.compare().rows}
+    # Ten unpriced and four priced units are matched. The remaining one-unit
+    # shortage repeats their matched quantity and must not be added again.
+    assert rows["quantity_disposed"].status == rows["disposal_proceeds_eur"].status == "match"
+    assert rows["acquisition_cost_eur"].status == rows["gain_loss_eur"].status == "missing_v2"
+    detail = parity.group_detail("parity:year:2025:asset:SOL:status:missing_v2")
+    assert len(detail.metrics) == 2 and all(r.v2_value is None for r in detail.metrics)
+    source, = detail.tax_source_summaries
+    assert (source.event_count, source.tax_lines, source.quantity) == (1, 1, 14)
+    assert source.valuation_pending and source.disposal_proceeds_eur == 56
+    assert source.gain_loss_eur is source.acquisition_cost_eur is None
+    sample, = detail.tax_event_samples
+    assert sample.valuation_pending and sample.acquisition_cost_eur is sample.gain_loss_eur is None
+    assert sample.disposal_proceeds_eur == 56
+    store.add_price_point(PricePointCreate(
+        asset="JUP", price_eur=Decimal("2.50"), priced_at=quoted_at, source="manual-test",
+    ))
+    TaxService(store).rebuild_fifo()
+    restored = parity.group_detail("parity:year:2025:asset:SOL:status:diff")
+    source, = restored.tax_source_summaries
+    assert (source.event_count, source.tax_lines, source.quantity) == (1, 2, 14)
+    assert not source.valuation_pending and source.acquisition_cost_eur == 17
+    assert source.disposal_proceeds_eur == 56 and source.gain_loss_eur == 39
+    assert all(r.status != "missing_v2" for r in parity.compare().rows)
+
+
+def test_parity_preserves_legacy_columns_before_rebuild(tmp_path):
+    store = DuckDbStore(tmp_path / "legacy.duckdb")
+    with store.connect() as con:
+        for name in ("reason", "lot_id", "acquisition_source_event_id"):
+            con.execute(f"alter table tax_unmatched_disposals drop column {name}")
+    store.add_v1_reference_metric(V1ReferenceMetricCreate(
+        scope="tax", metric="quantity_disposed", unit="SOL",
+        value=Decimal("1"), year=2025, asset="SOL",
+    ))
+    parity = V1ParityService(store)
+    row, = parity.compare().rows
+    assert row.status == "missing_v2"
+    detail = parity.group_detail("parity:year:2025:asset:SOL:status:missing_v2")
+    assert detail.metrics[0].v2_value is None
+    assert not detail.tax_event_samples and not detail.tax_source_summaries
+    with store.connect() as con:
+        assert "reason" not in {r[0] for r in con.execute("describe tax_unmatched_disposals").fetchall()}
+
+
 def test_hnt_wallet_bridge_shows_pionex_internal_trade_churn(tmp_path):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     batch = CsvRawImporter(store).import_text(

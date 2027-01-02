@@ -50,6 +50,7 @@ from steuerreport_v2.domain.fifo_methods import (
     GLOBAL_ASSET_FIFO_SCOPE,
     active_fifo_scope,
 )
+from steuerreport_v2.domain.tax import pending_fifo_message
 from steuerreport_v2.domain.tax_time import (
     event_reporting_year_sql,
     reporting_tax_year,
@@ -167,10 +168,10 @@ class TaxMethodologyService:
             and not include_gain_evidence
             and self._can_use_default_bmf_snapshot()
         ):
-            snapshot = self.bmf_filing_readiness_snapshot()
-            if snapshot.status == "available" and snapshot.report is not None:
+            archive = self._archived_filing_report()
+            if archive is not None and set(available_years).issubset(archive.available_years):
                 return self._bmf_action_plan_from_readiness_snapshot(
-                    snapshot.report,
+                    archive,
                     generated_at=generated_at,
                     year=year,
                 )
@@ -310,38 +311,101 @@ class TaxMethodologyService:
             return "warning"
         return "info"
 
+    def _filing_years(
+        self, scope: TaxBmfFilingReadinessScope = "available_years"
+    ) -> list[int]:
+        until = None if scope == "available_years" else self.FILING_READINESS_SCOPE_END[scope]
+        return [
+            year for year in self._available_years()
+            if year >= 2021 and (until is None or year <= until)
+        ]
+
+    def _archived_filing_report(self) -> TaxBmfFilingReadinessReport | None:
+        from steuerreport_v2.domain.filing_binding import matches_filing_archive
+
+        snapshot = self.bmf_filing_readiness_snapshot()
+        if (
+            snapshot.status != "available"
+            or snapshot.binding_status != "current"
+            or snapshot.report is None
+            or not snapshot.report.input_binding_sha256
+            or not matches_filing_archive(self._bmf_filing_readiness_snapshot_path(), snapshot.report)
+        ):
+            return None
+        return snapshot.report
+
+    def current_filing_readiness(
+        self, year: int | None = None
+    ) -> TaxBmfFilingReadinessReport:
+        """Reuse only witnessed rows of a current snapshot, never its limited scope."""
+        if year is None:
+            archive = self._archived_filing_report()
+            if archive is not None:
+                return self._filing_report(year, "available_years", archive=archive)
+        return self.bmf_filing_readiness(year=year)
+
     def bmf_filing_readiness(
         self,
         year: int | None = None,
         *,
-        scope: TaxBmfFilingReadinessScope = "years_2021_2025",
+        scope: TaxBmfFilingReadinessScope = "available_years",
+    ) -> TaxBmfFilingReadinessReport:
+        return self._filing_report(year, scope)
+
+    def _filing_report(
+        self,
+        year: int | None,
+        scope: TaxBmfFilingReadinessScope,
+        *,
+        archive: TaxBmfFilingReadinessReport | None = None,
     ) -> TaxBmfFilingReadinessReport:
         from steuerreport_v2.domain.filing_binding import BINDING_VERSION, current_filing_binding
 
-        binding, run_id = current_filing_binding(self.store)
         generated_at = self._now()
         as_of = datetime.fromisoformat(generated_at)
-        available_years = (
-            [year]
-            if year is not None
-            else [
-                item_year
-                for item_year in self._available_years()
-                if 2021 <= item_year <= self.FILING_READINESS_SCOPE_END[scope]
-            ]
-        )
+        reusable: dict[int, TaxBmfFilingReadinessYear] = {}
+        if archive is None:
+            binding, run_id = current_filing_binding(self.store)
+        else:
+            # snapshot_binding_status already verified the full input binding.
+            binding, run_id = archive.input_binding_sha256, archive.latest_tax_run_id
+            try:
+                previous_year = reporting_tax_year(datetime.fromisoformat(archive.generated_at))
+            except ValueError:
+                previous_year = None
+            current_year = reporting_tax_year(as_of)
+            for row in archive.years:
+                # The year-open gate may change even when no new data arrived.
+                if previous_year is not None and (row.year >= previous_year) == (row.year >= current_year):
+                    reusable[row.year] = row
+
+        available_years = [year] if year is not None else self._filing_years(scope)
+        # A binding covers inputs, not the contents of a serialized result.
+        # Compare even a matching archive to the live payment totals, including zero.
         payment_rows = {
             row.year: row
             for row in self.tax_years.payment_overview(years=available_years).rows
         }
+        for item_year, row in list(reusable.items()):
+            payment = payment_rows.get(item_year)
+            if payment is None or (
+                row.taxable_private_disposals_eur != payment.private_disposals_gain_loss_eur
+                or row.rewards_mining_staking_income_eur != payment.rewards_mining_staking_income_eur
+                or row.derivative_pnl_eur != payment.derivative_pnl_eur
+            ):
+                del reusable[item_year]
+        missing = [item_year for item_year in available_years if item_year not in reusable]
+        wallet = WalletFifoPreviewService(self.store, share_year_replay=True) if missing else None
         rows = [
-            self._bmf_filing_readiness_year(
-                item_year, payment_row=payment_rows.get(item_year), as_of=as_of
+            reusable[item_year] if item_year in reusable else self._bmf_filing_readiness_year(
+                item_year, wallet=wallet, payment_row=payment_rows.get(item_year), as_of=as_of
             )
             for item_year in available_years
         ]
         if current_filing_binding(self.store) != (binding, run_id):
             raise ValueError("filing_readiness_inputs_changed")
+        if not missing and archive is not None and archive.available_years == available_years:
+            return archive
         return TaxBmfFilingReadinessReport(
             generated_at=generated_at,
             input_binding_sha256=binding,
@@ -434,18 +498,8 @@ class TaxMethodologyService:
         include_reward_recheck: bool = False,
     ) -> TaxBmfFinalizationMatrix:
         generated_at = self._now()
-        selected_years = sorted(
-            years if years is not None else [2021, 2022, 2023, 2024, 2025]
-        )
-        snapshot = self.bmf_filing_readiness_snapshot()
-        if (
-            snapshot.status == "available"
-            and snapshot.binding_status == "current"
-            and snapshot.report is not None
-        ):
-            readiness = snapshot.report
-        else:
-            readiness = self.bmf_filing_readiness()
+        selected_years = sorted(years) if years is not None else self._filing_years()
+        readiness = self.current_filing_readiness()
         readiness_by_year = {row.year: row for row in readiness.years}
         filing = self.tax_years.filing_matrix()
         if not all(
@@ -515,7 +569,7 @@ class TaxMethodologyService:
             ),
             ascii_table=self._bmf_finalization_ascii(rows),
             methodology=(
-                "Read-only BMF-Finalisierungsmatrix fuer 2021-2025. Kombiniert "
+                "Read-only BMF-Finalisierungsmatrix fuer die gewaehlten Jahre. Kombiniert "
                 "BMF-Filing-Readiness, Filing-Matrix, Korrekturkarte, Evidence-Status "
                 "und Stablecoin-FX-Ankerstatus. Der teure Reward-Recheck wird nur mit "
                 "include_reward_recheck=true live geladen; die schnelle Dashboard-"
@@ -529,9 +583,7 @@ class TaxMethodologyService:
         self, *, years: list[int] | None = None
     ) -> TaxBmfSubmissionGuide:
         generated_at = self._now()
-        selected_years = sorted(
-            years if years is not None else [2021, 2022, 2023, 2024, 2025]
-        )
+        selected_years = sorted(years) if years is not None else self._filing_years()
         finalization = self.bmf_finalization_matrix(years=selected_years)
         closure = self.tax_years.filing_closure_overview(years=selected_years)
         finalization_by_year = {row.year: row for row in finalization.years}
@@ -890,9 +942,7 @@ class TaxMethodologyService:
         self, *, years: list[int] | None = None
     ) -> TaxBmfPriorFilingComparison:
         generated_at = self._now()
-        selected_years = sorted(
-            years if years is not None else [2021, 2022, 2023, 2024, 2025]
-        )
+        selected_years = sorted(years) if years is not None else self._filing_years()
         submission = self.bmf_submission_guide(years=selected_years)
         declared_by_year, setting_exists = self._prior_filing_declared_amounts()
         snapshot_by_year = self._confirmed_filing_snapshot_amounts()
@@ -1358,9 +1408,7 @@ class TaxMethodologyService:
         self, *, years: list[int] | None = None
     ) -> TaxBmfAmendmentWorklist:
         generated_at = self._now()
-        selected_years = sorted(
-            years if years is not None else [2021, 2022, 2023, 2024, 2025]
-        )
+        selected_years = sorted(years) if years is not None else self._filing_years()
         submission = self.bmf_submission_guide(years=selected_years)
         comparison = self.bmf_prior_filing_comparison(years=selected_years)
         submission_by_year = {row.year: row for row in submission.years}
@@ -1401,7 +1449,7 @@ class TaxMethodologyService:
             ),
             ascii_table=self._bmf_amendment_worklist_ascii(rows),
             methodology=(
-                "Read-only Korrekturpruefungs-Worklist fuer 2021-2025. Kombiniert "
+                "Read-only Korrekturpruefungs-Worklist fuer die gewaehlten Jahre. Kombiniert "
                 "BMF-Abgabehilfe und Alt-Erklaerungsvergleich. Jahre mit unbekannten "
                 "oder vermutlich falschen Altwerten werden als Korrekturpruefung "
                 "gefuehrt, ohne scheinexakte Delta-Betraege zu erzeugen. Die Worklist "
@@ -1590,7 +1638,7 @@ class TaxMethodologyService:
         *,
         output_dir: Path | None = None,
         expected_binding: tuple[str, str | None] | None = None,
-        scope: TaxBmfFilingReadinessScope = "years_2021_2025",
+        scope: TaxBmfFilingReadinessScope = "available_years",
     ) -> Path:
         with self.store.exclusive_access():
             return self._write_bmf_filing_readiness_snapshot(
@@ -1684,7 +1732,7 @@ class TaxMethodologyService:
         stablecoin_groups: list[object],
     ) -> TaxBmfFinalizationYear:
         if readiness is None:
-            readiness = self._bmf_filing_readiness_year(year, payment_row=None)
+            readiness = self.bmf_filing_readiness(year=year).years[0]
         requirements = self._bmf_finalization_requirements(
             year,
             readiness=readiness,
@@ -2050,9 +2098,10 @@ class TaxMethodologyService:
         )
 
     def _bmf_filing_readiness_year(
-        self, year: int, *, payment_row, as_of: datetime | None = None
+        self, year: int, *, payment_row, as_of: datetime | None = None,
+        wallet: WalletFifoPreviewService | None = None,
     ) -> TaxBmfFilingReadinessYear:
-        report = self.report(year, include_gain_evidence=False)
+        report = self.report(year, include_gain_evidence=False, _annual_wallet=wallet)
         active_calendar_year = reporting_tax_year(as_of or datetime.fromisoformat(self._now()))
         year_open = report.status != "empty" and year >= active_calendar_year
         blocking_codes = [
@@ -2073,6 +2122,7 @@ class TaxMethodologyService:
         can_file_with_conservative_appendix = bool(
             appendix is not None and appendix.can_file_with_conservative_appendix and not year_open
             and "moonpay_fifo_recalculation_required" not in blocking_codes
+            and "fifo_valuation_pending" not in blocking_codes
         )
         can_file_with_documented_review_only = (
             bool(review_codes)
@@ -2236,17 +2286,10 @@ class TaxMethodologyService:
         self, year: int | None = None
     ) -> TaxBmfClosureBacklogReport:
         generated_at = self._now()
-        available_years = (
-            [year]
-            if year is not None
-            else [
-                item_year
-                for item_year in self._available_years()
-                if 2021 <= item_year <= 2025
-            ]
-        )
+        available_years = [year] if year is not None else self._filing_years()
+        wallet = WalletFifoPreviewService(self.store, share_year_replay=True)
         rows = [
-            self._bmf_closure_backlog_year(item_year) for item_year in available_years
+            self._bmf_closure_backlog_year(item_year, wallet) for item_year in available_years
         ]
         blockers = sum(row.blocker_items_count for row in rows)
         reviews = sum(row.review_items_count for row in rows)
@@ -2317,7 +2360,7 @@ class TaxMethodologyService:
         out.mkdir(parents=True, exist_ok=True)
         report = self.bmf_closure_backlog()
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        artifact = out / f"{timestamp}_bmf_closure_backlog_2021_2025.json"
+        artifact = out / f"{timestamp}_{uuid4().hex[:8]}_bmf_closure_backlog_available_years.json"
         latest = out / "latest_bmf_closure_backlog_2021_2025.json"
         content = json.dumps(
             report.model_dump(mode="json"), indent=2, ensure_ascii=False
@@ -2326,11 +2369,13 @@ class TaxMethodologyService:
         latest.write_bytes(content)
         return latest
 
-    def _bmf_closure_backlog_year(self, year: int) -> TaxBmfClosureBacklogYear:
-        report = self.report(year, include_gain_evidence=False)
-        appendix = self.tax_years.bmf_closure_appendix(year)
+    def _bmf_closure_backlog_year(
+        self, year: int, wallet: WalletFifoPreviewService
+    ) -> TaxBmfClosureBacklogYear:
+        report = self.report(year, include_gain_evidence=False, _annual_wallet=wallet)
+        appendix_items = [] if report.status == "empty" else self.tax_years.bmf_closure_appendix(year).items
         items: list[TaxBmfClosureBacklogItem] = []
-        for appendix_item in appendix.items:
+        for appendix_item in appendix_items:
             if appendix_item.closure_status in {
                 "documented_non_live_opening_balance",
                 "documented_fiat_purchase",
@@ -2484,6 +2529,7 @@ class TaxMethodologyService:
 
     def _required_evidence_for_gap(self, code: str) -> str:
         evidence_by_code = {
+            "fifo_valuation_pending": "Historische Kurs- und Anschaffungsbelege für die offenen FIFO-Werte prüfen.",
             "asset_fifo_possible_recalculation": "Asset-FIFO-Correction-Review und Entscheidung, ob Tax-Lines nachgerechnet werden muessen.",
             "wallet_fifo_delta_present": "Wallet-FIFO-Delta im Jahresbeleg dokumentieren.",
             "wallet_fifo_provider_basis_pending": (
@@ -2516,13 +2562,24 @@ class TaxMethodologyService:
 
     def report(
         self, year: int, *, include_gain_evidence: bool = True, shared_preview_cache: bool = True,
+        _annual_wallet: WalletFifoPreviewService | None = None,
     ) -> TaxMethodologyReport:
         generated_at = self._now()
         policy = self.policy()
+        counts = self._year_counts(year)
+        # Aggregate rows consume only status and gaps. Full single-year metrics
+        # and every year with events, positions or unresolved activity stay intact.
+        if _annual_wallet is not None and not counts["activity_count"] and not counts["has_inventory"]:
+            return TaxMethodologyReport(
+                year=year, generated_at=generated_at, status="empty", label=self._label("empty"),
+                policy=policy, gaps=[self._no_activity_gap(year)],
+                methodology="Keine steuerlichen V2-Aktivitaeten fuer dieses Jahr.",
+            )
         detail = self.tax_years.detail(year)
         external = self.tax_years.external_inflow_report(year, limit=1)
-        counts = self._year_counts(year)
-        wallet_fifo_service = WalletFifoPreviewService(self.store, shared_preview_cache=shared_preview_cache)
+        wallet_fifo_service = _annual_wallet or WalletFifoPreviewService(
+            self.store, shared_preview_cache=shared_preview_cache,
+        )
         wallet_fifo = wallet_fifo_service.preview(year=year)
         (
             wallet_fifo_exchange_sequencing_count,
@@ -2538,17 +2595,17 @@ class TaxMethodologyService:
         # zu trennen. Nur die Schnittmenge der Ereignis-IDs mindert die Lücke.
         unresolved_count = wallet_fifo.unresolved_inbound_provenance_count
         closure = None
-        if unresolved_count:
-            closure, covered = wallet_fifo_service._provenance_closure(
-                year, preview=wallet_fifo,
+        truncated = len(wallet_fifo.transfer_traces) < wallet_fifo.transfer_traces_count
+        if unresolved_count or (_annual_wallet is not None and truncated):
+            bound_closure, covered = wallet_fifo_service._provenance_closure(
+                year, limit=500, preview=wallet_fifo,
             )
-            unresolved_count -= len(covered)
-        wallet_fifo_documented_fiat_purchase_count = sum(
-            1
-            for event in self.store.list_canonical_events()
-            if reporting_tax_year(event.event_time) == year
-            and wallet_fifo_service._is_documented_fiat_purchase(event)
-        )
+            if _annual_wallet is not None:
+                self.tax_years._appendix_from_closure(bound_closure, limit=500)
+            if unresolved_count:
+                closure = bound_closure
+                unresolved_count -= len(covered)
+        wallet_fifo_documented_fiat_purchase_count = wallet_fifo_service.documented_fiat_purchase_count(year)
 
         def count_documented(status: str) -> int:
             if closure is None:
@@ -2579,6 +2636,8 @@ class TaxMethodologyService:
             external_review_count=external.review_count,
             external_unmatched_count=external.unmatched_count,
             traceability=counts,
+            fifo_valuation_pending=detail.fifo_valuation_pending,
+            wallet_fifo_valuation_pending=wallet_fifo.fifo_valuation_pending,
             wallet_fifo_unmatched_count=wallet_fifo.unmatched_count,
             wallet_fifo_exchange_sequencing_count=wallet_fifo_exchange_sequencing_count,
             wallet_fifo_provider_basis_gap_count=wallet_fifo_provider_basis_gap_count,
@@ -2809,29 +2868,7 @@ class TaxMethodologyService:
         return False
 
     def _available_years(self) -> list[int]:
-        years = set(self.tax_years.summary().available_years)
-        with self.store.connect() as con:
-            rows = con.execute(
-                f"""
-                select distinct {event_reporting_year_sql("event", "raw")} as year
-                from canonical_events event
-                left join raw_objects raw on raw.raw_object_id = event.raw_object_id
-                union
-                select distinct {reporting_year_sql("disposed_at")} as year
-                from tax_lines
-                union
-                select distinct {event_reporting_year_sql("event", "raw")} as year
-                from tax_lots lot
-                join canonical_events event on event.event_id = lot.source_event_id
-                left join raw_objects raw on raw.raw_object_id = event.raw_object_id
-                union
-                select distinct {reporting_year_sql("event_time")} as year
-                from derivative_lines
-                order by year
-                """
-            ).fetchall()
-        years.update(int(row[0]) for row in rows if row[0] is not None)
-        return sorted(years)
+        return self.tax_years._available_years()
 
     def _year_counts(self, year: int) -> dict:
         with self.store.connect() as con:
@@ -2863,9 +2900,12 @@ class TaxMethodologyService:
                     ) as tax_lines_with_event_trace,
                     (select count(distinct source)::integer from year_events) as sources_count,
                     (select count(distinct coalesce(account, wallet, source))::integer from year_events) as accounts_count,
-                    (select count(distinct upper(asset))::integer from year_events) as assets_count
+                    (select count(distinct upper(asset))::integer from year_events) as assets_count,
+                    (exists (select 1 from tax_lots where {reporting_year_sql("acquired_at")} = ?)
+                     or exists (select 1 from tax_unmatched_disposals where {reporting_year_sql("event_time")} = ?)
+                     or exists (select 1 from tax_lines where {reporting_year_sql("acquired_at")} = ?)) as has_inventory
                 """,
-                [year, year, year],
+                [year, year, year, year, year, year],
             ).fetchone()
             source_rows = con.execute(
                 f"""
@@ -2890,6 +2930,7 @@ class TaxMethodologyService:
             "sources_count": int(row[5] or 0),
             "accounts_count": int(row[6] or 0),
             "assets_count": int(row[7] or 0),
+            "has_inventory": bool(row[8]),
             "sources": [str(source_row[0]) for source_row in source_rows],
             "activity_count": canonical_events_count
             + derivative_lines_count
@@ -2960,6 +3001,16 @@ class TaxMethodologyService:
             return "review"
         return "ok"
 
+    @staticmethod
+    def _no_activity_gap(year: int) -> TaxMethodologyGap:
+        return TaxMethodologyGap(
+            code="no_tax_year_activity",
+            severity="info",
+            message="Fuer dieses Jahr wurden keine steuerlichen V2-Aktivitaeten gefunden.",
+            action="Quellenabdeckung pruefen; bei echter Inaktivitaet nur archivieren.",
+            evidence_ref=f"/api/v1/tax-years/{year}/evidence",
+        )
+
     def _gaps(
         self,
         *,
@@ -3000,19 +3051,26 @@ class TaxMethodologyService:
         gain_evidence_acquisition_event_level_reconciled_lines_count: int = 0,
         wallet_fifo_provider_basis_gap_count: int = 0,
         wallet_fifo_unexplained_unmatched_count: int | None = None,
+        fifo_valuation_pending: int = 0,
+        wallet_fifo_valuation_pending: int = 0,
     ) -> list[TaxMethodologyGap]:
         gaps: list[TaxMethodologyGap] = []
         if traceability["activity_count"] == 0:
-            gaps.append(
-                TaxMethodologyGap(
-                    code="no_tax_year_activity",
-                    severity="info",
-                    message="Fuer dieses Jahr wurden keine steuerlichen V2-Aktivitaeten gefunden.",
-                    action="Quellenabdeckung pruefen; bei echter Inaktivitaet nur archivieren.",
-                    evidence_ref=f"/api/v1/tax-years/{year}/evidence",
-                )
-            )
-            return gaps
+            return [self._no_activity_gap(year)]
+        if fifo_valuation_pending or wallet_fifo_valuation_pending:
+            # One operation may appear in both ledgers. Never add the preview
+            # count to the actual total.
+            count = fifo_valuation_pending or wallet_fifo_valuation_pending
+            source = "Steuerlauf" if fifo_valuation_pending else "Wallet-FIFO-Vorschau"
+            gaps.append(TaxMethodologyGap(
+                code="fifo_valuation_pending",
+                severity="blocker",
+                count=count,
+                message=f"{source}. {pending_fifo_message(count)}",
+                action="Originalbelege und historische EUR-Kurse prüfen und FIFO neu berechnen.",
+                evidence_ref=f"/api/v1/tax-years/{year}/wallet-fifo-delta",
+                blocks_bmf_ready=True,
+            ))
         blocking_wallet_fifo_unmatched_count = (
             wallet_fifo_unexplained_unmatched_count
             if wallet_fifo_unexplained_unmatched_count is not None
@@ -3085,6 +3143,8 @@ class TaxMethodologyService:
             )
         elif (
             not blocking_wallet_fifo_unmatched_count
+            and not fifo_valuation_pending
+            and not wallet_fifo_valuation_pending
             and not wallet_fifo_provider_basis_gap_count
             and not wallet_fifo_exchange_sequencing_count
         ):
@@ -3747,7 +3807,7 @@ class TaxMethodologyService:
             return "asset_fifo"
         if code.startswith("external_inflows"):
             return "external_inflow"
-        if code.startswith("missing_price"):
+        if code.startswith("missing_price") or code == "fifo_valuation_pending":
             return "price"
         if code.startswith("review"):
             return "review"
@@ -3763,6 +3823,7 @@ class TaxMethodologyService:
 
     def _gap_title(self, code: str) -> str:
         titles = {
+            "fifo_valuation_pending": "FIFO-Bewertung unvollständig",
             "wallet_fifo_preview_unmatched": "Wallet-/Depot-FIFO Herkunft fehlt",
             "wallet_fifo_provider_basis_pending": (
                 "Wallet-FIFO Provider-Kostenbasis fehlt"

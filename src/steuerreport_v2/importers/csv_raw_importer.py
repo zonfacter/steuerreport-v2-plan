@@ -5,7 +5,7 @@ import hashlib
 import json
 from collections.abc import Iterable
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 
@@ -43,10 +43,35 @@ from steuerreport_v2.importers.bitget_trade_evidence import (
     normalized_bitget_row,
 )
 from steuerreport_v2.importers.binance_spot_lock import BINANCE_SPOT_IMPORT_LOCK
+from steuerreport_v2.importers.csv_numbers import (
+    PIONEX_EXECUTION_COLUMNS,
+    CsvNumberError,
+    csv_decimal,
+    csv_number_errors,
+    helium_number_text,
+)
 from steuerreport_v2.importers.source_profiles import (
     inspect_profile_columns,
+    normalize_column_name,
     profile_for_source,
 )
+
+
+class CsvDictReader(csv.DictReader):
+    """Ein ungeschütztes Dezimalkomma darf keine Spalten verschieben."""
+
+    @staticmethod
+    def check_extra_fields(extra: list[str], line: int) -> None:
+        if any(value.strip() for value in extra):
+            raise CsvNumberError(
+                f"CSV-Zeile {line} enthält zusätzliche Felder. "
+                "Bitte Spaltentrenner prüfen und Zahlen mit Dezimalkomma in Anführungszeichen setzen."
+            )
+
+    def __next__(self) -> dict[str, str | None]:
+        row = super().__next__()
+        self.check_extra_fields(row.pop(None, []), self.reader.line_num)
+        return row
 
 
 class CsvRawImporter:
@@ -145,6 +170,9 @@ class CsvRawImporter:
         check_overlap = scoped_bitget and import_context.get("timezone_basis") != "source_explicit_utc"
         scoped_binance_csv = self._bound_binance_csv(source, filename, connection_id)
         for row_number, row in enumerate(rows, start=1):
+            errors = csv_number_errors(source, row, row_number)
+            if errors:
+                raise CsvNumberError(" ".join(errors))
             if self._is_ignorable_row(source, row):
                 continue
             raw_row = self._stringify_row(row)
@@ -268,6 +296,7 @@ class CsvRawImporter:
         row_count = 0
         for row in reader:
             row_count += 1
+            blocking_reasons.extend(csv_number_errors(source, row, row_count))
             if validate_row is not None:
                 blocking_reasons.extend(validate_row(row, row_count))
             if len(sample_rows) < sample_limit:
@@ -485,7 +514,7 @@ class CsvRawImporter:
         dialect = cls._dialect_for_text(content)
         if source is not None and source.strip().lower() == "bitget":
             return bitget_dict_reader(content, dialect)
-        return csv.DictReader(
+        return CsvDictReader(
             StringIO(content),
             dialect=dialect,
             skipinitialspace=True,
@@ -515,7 +544,7 @@ class CsvRawImporter:
         return result
 
     def _is_ignorable_row(self, source: str, row: dict[str, object]) -> bool:
-        values = {str(key).strip().lower().replace("_", " "): value for key, value in row.items()}
+        values = {normalize_column_name(str(key)): value for key, value in row.items()}
         if not self._has_any_value(values):
             return True
         if (
@@ -567,7 +596,14 @@ class CsvRawImporter:
                 }
             }
         ):
-            return True
+            profile = profile_for_source(source)
+            if not any(
+                values.get(normalize_column_name(key)) not in (None, "")
+                for key in (*profile.time_columns, *profile.quantity_columns)
+            ):
+                return True
+        if source.strip().lower() != "helium":
+            return False
         helium_amounts = [
             values.get("hnt amount"),
             values.get("iot amount"),
@@ -579,7 +615,10 @@ class CsvRawImporter:
             values.get("mining rewards mobile"),
         ]
         if any(value is not None for value in helium_amounts):
-            return all(self._decimal_or_zero(value) == 0 for value in helium_amounts)
+            return all(
+                self._decimal_or_zero(helium_number_text(value) if isinstance(value, str) else value) == 0
+                for value in helium_amounts
+            )
         return False
 
     def _has_any_value(self, values: dict[str, object]) -> bool:
@@ -588,20 +627,13 @@ class CsvRawImporter:
     def _decimal_or_zero(self, value: object) -> Decimal:
         if value in (None, ""):
             return Decimal("0")
-        try:
-            return Decimal(str(value).replace(",", "."))
-        except InvalidOperation:
-            return Decimal("0")
+        number = csv_decimal(value)
+        if number is None:
+            raise CsvNumberError("Ungültige Menge im Quelldokument.")
+        return number
 
     def _pionex_row_has_execution(self, values: dict[str, object]) -> bool:
         return any(
             self._decimal_or_zero(values.get(key)) != 0
-            for key in (
-                "executed qty",
-                "executed quantity",
-                "executed amount",
-                "filled amount",
-                "filled quantity",
-                "filled size",
-            )
+            for key in PIONEX_EXECUTION_COLUMNS
         )

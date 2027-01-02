@@ -10,6 +10,7 @@ from typing import Literal
 
 from steuerreport_v2.contracts.passive_staking import PassiveStakingReview
 from steuerreport_v2.contracts.tax import TaxHoldingPeriodReport
+from steuerreport_v2.contracts.tax_wallet_fifo import WalletFifoYearProvenanceClosureReport
 from steuerreport_v2.contracts.tax_years import (
     TaxDeclarationGuide,
     TaxDeclarationGuideEntry,
@@ -105,7 +106,7 @@ from steuerreport_v2.domain.passive_staking import (
     PassiveStakingReviewService,
 )
 from steuerreport_v2.domain.price_lookup import HistoricalPriceLookup
-from steuerreport_v2.domain.tax import TaxService
+from steuerreport_v2.domain.tax import TaxService, pending_fifo_message
 from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
 from steuerreport_v2.domain.tax_time import (
     as_utc,
@@ -141,7 +142,7 @@ HELIUM_SWAP_ALCHEMY_AUDIT_PATH = (
 
 
 class TaxYearService:
-    DEFAULT_YEARS = range(2020, 2027)
+    FIRST_DEFAULT_YEAR = 2020
 
     def __init__(self, store: DuckDbStore) -> None:
         self.store = store
@@ -164,6 +165,7 @@ class TaxYearService:
         )
         self._payment_missing_price_groups_cache: dict[int, int] | None = None
         self._payment_unmatched_disposals_cache: dict[int, int] | None = None
+        self._pending_valuation_counts: dict[int, int] | None = None
         self._income_reports_cache: dict[int, TaxIncomeReport] | None = None
         self._moonpay_onramp_event_ids_cache: set[str] | None = None
         self._confirmed_passive_staking_cache: dict[str, PassiveStakingReview] | None = None
@@ -255,7 +257,8 @@ class TaxYearService:
             rows.append(
                 TaxPaymentOverviewRow(
                     year=status.year,
-                    status=status.label,
+                    fifo_valuation_pending=status.fifo_valuation_pending,
+                    status="Teilsumme" if status.fifo_valuation_pending else status.label,
                     private_disposals_gain_loss_eur=status.realized_gain_loss_eur,
                     rewards_mining_staking_income_eur=status.rewards_income_eur,
                     derivative_pnl_eur=status.derivative_pnl_eur,
@@ -292,28 +295,65 @@ class TaxYearService:
         return [self._payment_status_for_year(year) for year in selected_years]
 
     def _payment_available_years(self) -> list[int]:
-        years = set(self.DEFAULT_YEARS)
+        return self._available_years()
+
+    def _available_years(self) -> list[int]:
+        return list(self.year_event_counts())
+
+    def year_event_counts(self) -> dict[int, int]:
+        """One calendar for imports, carried inventory, payments and derived reports."""
+        current_year = reporting_tax_year(datetime.now(timezone.utc))
+        years = set(range(self.FIRST_DEFAULT_YEAR, current_year + 1))
         with self.store.connect() as con:
             rows = con.execute(
                 f"""
-                select year from (
-                    select distinct {reporting_year_sql("disposed_at")} as year from tax_lines
-                    union
-                    select distinct {reporting_year_sql("event_time")} as year from tax_unmatched_disposals
-                    union
-                    select distinct {reporting_year_sql("event_time")} as year from derivative_lines
-                    union
-                    select distinct {event_reporting_year_sql("event", "raw")} as year
+                select year, max(events) from (
+                    -- Only canonical events count towards workspace activity.
+                    -- Carried inventory adds years without inventing transactions.
+                    select {reporting_year_sql("disposed_at")} as year, 0 as events from tax_lines
+                    union all
+                    select {reporting_year_sql("acquired_at")} as year, 0
+                    from tax_lines where acquired_at is not null
+                    union all
+                    -- An inherited lot can predate the receiving event. For matching
+                    -- timestamps use the event's source period (Helium aggregates).
+                    select {reporting_year_sql("lot.acquired_at")} as year, 0
+                    from tax_lots lot
+                    left join canonical_events source_event
+                      on source_event.event_id = lot.source_event_id
+                    where lot.acquired_at is distinct from source_event.event_time
+                    union all
+                    select {reporting_year_sql("event_time")} as year, 0 from tax_unmatched_disposals
+                    union all
+                    select {reporting_year_sql("event_time")} as year, 0 from derivative_lines
+                    union all
+                    -- A trade or reward can be present before the first FIFO run.
+                    select {event_reporting_year_sql("event", "raw")} as year, count(*)
                     from canonical_events event
                     left join raw_objects raw on raw.raw_object_id = event.raw_object_id
-                    where event.event_type in ('income', 'reward', 'staking', 'mining')
+                    group by 1
                 )
-                order by year
+                group by year
                 """
             ).fetchall()
-        years.update(int(row[0]) for row in rows if row[0] is not None)
+        counts = {int(year): int(count) for year, count in rows if year is not None}
+        years.update(counts)
         years.update(self._closed_tax_years())
-        return sorted(years)
+        return {year: counts.get(year, 0) for year in sorted(years)}
+
+    def _filing_years(self) -> list[int]:
+        return [year for year in self._available_years() if year >= 2021]
+
+    def _pending_valuation_issue(self, year: int, is_closed: bool, issues: list[TaxYearIssue]) -> int:
+        if self._pending_valuation_counts is None:
+            self._pending_valuation_counts = TaxService(self.store).pending_valuations_by_year()
+        count = self._pending_valuation_counts.get(year, 0)
+        if count:
+            issues.append(TaxYearIssue(
+                code="fifo_valuation_pending", severity="high", count=count,
+                message=pending_fifo_message(count), blocks_export=not is_closed,
+            ))
+        return count
 
     def _payment_status_for_year(self, year: int) -> TaxYearStatus:
         tax = self._payment_tax_totals_by_year().get(year, {})
@@ -324,6 +364,7 @@ class TaxYearService:
         closed_years = self._closed_tax_years()
         is_closed = year in closed_years
         issues: list[TaxYearIssue] = []
+        pending = self._pending_valuation_issue(year, is_closed, issues)
         if missing_count:
             issues.append(
                 TaxYearIssue(
@@ -339,7 +380,7 @@ class TaxYearService:
                 TaxYearIssue(
                     code="unmatched_tax_disposal",
                     severity="high",
-                    message=f"{unmatched_count} FIFO-Abgang/Abgaenge ohne vollstaendiges Lot.",
+                    message=f"{unmatched_count} offene FIFO-Zuordnungen oder Bewertungen.",
                     count=unmatched_count,
                     blocks_export=not is_closed,
                 )
@@ -364,6 +405,7 @@ class TaxYearService:
                 int(derivatives.get("lines", 0) or 0),
                 missing_count,
                 unmatched_count,
+                pending,
             ]
         )
         blocks = any(issue.blocks_export for issue in issues)
@@ -404,6 +446,7 @@ class TaxYearService:
             fees_eur=self._fees_by_year().get(year, Decimal("0")),
             missing_price_groups=missing_count,
             unmatched_disposals=unmatched_count,
+            fifo_valuation_pending=pending,
             review_issues_count=len(issues),
             top_assets=[],
             issues=issues,
@@ -693,6 +736,8 @@ class TaxYearService:
                 )
             )
         caveats = []
+        if status.fifo_valuation_pending:
+            caveats.append(pending_fifo_message(status.fifo_valuation_pending))
         if status.review_issues_count:
             caveats.append(f"{status.review_issues_count} Jahres-Issue(s) pruefen.")
         if status.missing_price_groups:
@@ -933,6 +978,8 @@ class TaxYearService:
 
     def _payment_caveats(self, status: TaxYearStatus) -> list[str]:
         caveats: list[str] = []
+        if status.fifo_valuation_pending and status.is_closed_historical_year:
+            caveats.append(pending_fifo_message(status.fifo_valuation_pending))
         if status.review_issues_count:
             caveats.append(f"{status.review_issues_count} Jahres-Issue(s) pruefen.")
         if status.missing_price_groups:
@@ -959,8 +1006,9 @@ class TaxYearService:
         declaration_bucket: str,
         what_to_do: str,
     ) -> str:
+        prefix = "Teilsumme " if status.fifo_valuation_pending else ""
         return (
-            f"{status.year} | SO G/V {self._fmt_eur(status.realized_gain_loss_eur)} | "
+            f"{status.year} | SO G/V {prefix}{self._fmt_eur(status.realized_gain_loss_eur)} | "
             f"Rewards {self._fmt_eur(status.rewards_income_eur)} | "
             f"Derivate {self._fmt_eur(status.derivative_pnl_eur)} | "
             f"steuerfrei {self._fmt_eur(status.tax_free_gain_loss_eur)} | "
@@ -1034,7 +1082,9 @@ class TaxYearService:
         )
 
     @staticmethod
-    def _fmt_eur(value: Decimal) -> str:
+    def _fmt_eur(value: Decimal | None) -> str:
+        if value is None:
+            return "offen"
         return f"{value.quantize(Decimal('0.01'))} EUR"
 
     def filing_aggregate_values(self, year: int) -> TaxFilingValues:
@@ -1060,7 +1110,16 @@ class TaxYearService:
         lines: list[TaxYearFilingSummaryLine] = []
         order = 1
 
-        if status.realized_gain_loss_eur:
+        if status.fifo_valuation_pending:
+            lines.append(TaxYearFilingSummaryLine(
+                order=order, topic="private_disposal", label="Private Veräußerungen · Teilsumme",
+                amount_eur=status.realized_gain_loss_eur if status.tax_lines_count else None,
+                tax_treatment="Bewertung offen", declaration_target="Vor Eintragung die offenen Vorgänge prüfen",
+                evidence_ref=("/api/v1/tax/unmatched-disposals" if status.unmatched_disposals else "/api/v1/tax/lots"),
+                note=pending_fifo_message(status.fifo_valuation_pending),
+            ))
+            order += 1
+        elif status.realized_gain_loss_eur:
             label = "Privates Veraeusserungsergebnis"
             treatment = (
                 "steuerpflichtiger Verlust"
@@ -1290,6 +1349,7 @@ class TaxYearService:
         checklist = self._filing_checklist(lines)
         return TaxYearFilingSummary(
             year=year,
+            fifo_valuation_pending=status.fifo_valuation_pending,
             generated_at=datetime.now(timezone.utc).isoformat(),
             export_ready=not status.export_blocked,
             status_label=status.label,
@@ -1323,6 +1383,8 @@ class TaxYearService:
 
     def _filing_plain_language_summary(self, status: TaxYearStatus) -> str:
         parts = []
+        if status.fifo_valuation_pending:
+            parts.append(pending_fifo_message(status.fifo_valuation_pending))
         if status.realized_gain_loss_eur < 0:
             parts.append(
                 f"privater Verlust {self._fmt_eur(status.realized_gain_loss_eur)}"
@@ -1355,7 +1417,7 @@ class TaxYearService:
             if snapshot_matrix is not None:
                 return snapshot_matrix
         selected_years = sorted(
-            years if years is not None else self._payment_available_years()
+            years if years is not None else self._available_years()
         )
         rows: list[TaxYearFilingMatrixRow] = []
         for year in selected_years:
@@ -1418,7 +1480,7 @@ class TaxYearService:
             if snapshot_map is not None:
                 return snapshot_map
         selected_years = sorted(
-            years if years is not None else [2021, 2022, 2023, 2024, 2025]
+            years if years is not None else self._filing_years()
         )
         maps = [self.year_correction_map(year) for year in selected_years]
         return TaxYearsCorrectionMap(
@@ -1451,7 +1513,7 @@ class TaxYearService:
         self, *, years: list[int] | None = None
     ) -> TaxYearsFilingClosureOverview:
         selected_years = sorted(
-            years if years is not None else [2021, 2022, 2023, 2024, 2025]
+            years if years is not None else self._filing_years()
         )
         payment = self.payment_overview(years=selected_years)
         filing = self.filing_matrix()
@@ -1676,13 +1738,14 @@ class TaxYearService:
             )
             derivative_pnl = Decimal(str(item.get("derivative_pnl_eur") or "0"))
             payment_row = payment_rows.get(year)
-            if payment_row is not None and any(
-                (
+            if payment_row is not None and (
+                payload.get("input_binding_sha256")
+                or any((
                     payment_row.private_disposals_gain_loss_eur,
                     payment_row.rewards_mining_staking_income_eur,
                     payment_row.derivative_pnl_eur,
                     payment_row.tax_free_private_disposals_eur,
-                )
+                ))
             ):
                 taxable_private = payment_row.private_disposals_gain_loss_eur
                 rewards_income = payment_row.rewards_mining_staking_income_eur
@@ -2136,13 +2199,14 @@ class TaxYearService:
                 if payment_row is not None
                 else Decimal("0")
             )
-            if payment_row is not None and any(
-                (
+            if payment_row is not None and (
+                payload.get("input_binding_sha256")
+                or any((
                     payment_row.private_disposals_gain_loss_eur,
                     payment_row.rewards_mining_staking_income_eur,
                     payment_row.derivative_pnl_eur,
                     payment_row.tax_free_private_disposals_eur,
-                )
+                ))
             ):
                 taxable_private = payment_row.private_disposals_gain_loss_eur
                 rewards_income = payment_row.rewards_mining_staking_income_eur
@@ -2291,9 +2355,17 @@ class TaxYearService:
             from steuerreport_v2.contracts.tax_methodology import (
                 TaxBmfFilingReadinessReport,
             )
-            from steuerreport_v2.domain.filing_binding import snapshot_binding_status
+            from steuerreport_v2.domain.filing_binding import matches_filing_archive, snapshot_binding_status
 
             report = TaxBmfFilingReadinessReport.model_validate(payload)
+            if not matches_filing_archive(self._bmf_filing_readiness_snapshot_path(), report):
+                return False
+            if not set(self._filing_years()).issubset(report.available_years):
+                return False
+            if reporting_tax_year(datetime.fromisoformat(report.generated_at)) != reporting_tax_year(
+                datetime.now(timezone.utc)
+            ):
+                return False
             return snapshot_binding_status(self.store, report) == "current"
         except Exception:
             return False
@@ -3731,8 +3803,8 @@ class TaxYearService:
         taxable_gain: Decimal,
         tax_free_gain: Decimal,
         open_value: Decimal,
-        open_unrealized: Decimal,
-        potential_loss: Decimal,
+        open_unrealized: Decimal | None,
+        potential_loss: Decimal | None,
     ) -> str:
         return (
             f"{year}: Handels-/Swap-Volumen {self._fmt_eur(gross_proceeds)} ist kein eingesetztes "
@@ -3748,8 +3820,10 @@ class TaxYearService:
         *,
         taxable_gain: Decimal,
         open_value: Decimal,
-        open_unrealized: Decimal,
+        open_unrealized: Decimal | None,
     ) -> str:
+        if open_unrealized is None:
+            return "Anschaffungskosten offen. Der unrealisierte Gewinn oder Verlust ist noch nicht ermittelbar."
         if taxable_gain > 0 and open_unrealized < 0:
             return "Realisierter Gewinn im Steuerjahr; heutiger Verlust ist offen/unrealisiert und daher nicht automatisch geltend gemacht."
         if taxable_gain > 0 and open_value == 0:
@@ -3897,7 +3971,7 @@ class TaxYearService:
         selected_years = (
             years
             if years is not None
-            else [year for year in self._available_years() if 2021 <= year <= 2025]
+            else self._filing_years()
         )
         asset_keys = tuple(asset.upper() for asset in assets)
         rows: list[TaxRewardTradingSeparationRow] = []
@@ -4212,10 +4286,13 @@ class TaxYearService:
             item = grouped[lot.asset.upper()]
             item["open_quantity"] = item["open_quantity"] + lot.quantity_remaining  # type: ignore[operator]
             item["open_value"] = item["open_value"] + lot.current_value_eur  # type: ignore[operator]
-            item["open_cost"] = item["open_cost"] + lot.cost_basis_eur_remaining  # type: ignore[operator]
-            item["open_unrealized"] = (
-                item["open_unrealized"] + lot.unrealized_gain_loss_eur
-            )  # type: ignore[operator]
+            if lot.cost_basis_eur_remaining is None or item["open_cost"] is None:
+                item["open_cost"] = item["open_unrealized"] = None
+            else:
+                item["open_cost"] = item["open_cost"] + lot.cost_basis_eur_remaining  # type: ignore[operator]
+                item["open_unrealized"] = (
+                    item["open_unrealized"] + lot.unrealized_gain_loss_eur
+                )  # type: ignore[operator]
             item["open_lots"] = int(item["open_lots"]) + 1
             if lot.bucket == "tax_free_now":
                 item["open_tax_free_now_value"] = (
@@ -4254,7 +4331,7 @@ class TaxYearService:
                     open_tax_free_now_value_eur=item["open_tax_free_now_value"],  # type: ignore[arg-type]
                     open_not_yet_tax_free_value_eur=item["open_not_yet_tax_free_value"],  # type: ignore[arg-type]
                     potential_loss_not_realized_eur=(
-                        open_unrealized if open_unrealized < 0 else Decimal("0")  # type: ignore[operator]
+                        None if open_unrealized is None else min(open_unrealized, Decimal("0"))
                     ),
                     current_price_source=", ".join(price_sources[:3])
                     if price_sources
@@ -4270,7 +4347,7 @@ class TaxYearService:
         rows.sort(
             key=lambda row: (
                 abs(row.realized_taxable_gain_loss_eur)
-                + abs(row.open_unrealized_gain_loss_eur)
+                + abs(row.open_unrealized_gain_loss_eur or Decimal("0"))
                 + abs(row.realized_tax_free_gain_loss_eur)
             ),
             reverse=True,
@@ -4286,11 +4363,12 @@ class TaxYearService:
         open_value_total = sum(
             (row.open_current_value_eur for row in rows), Decimal("0")
         )
-        open_cost_total = sum((row.open_cost_basis_eur for row in rows), Decimal("0"))
-        open_unrealized_total = sum(
+        unknown = any(lot.cost_basis_eur_remaining is None for lot in holdings.lots)
+        open_cost_total = None if unknown else sum((row.open_cost_basis_eur for row in rows), Decimal("0"))
+        open_unrealized_total = None if unknown else sum(
             (row.open_unrealized_gain_loss_eur for row in rows), Decimal("0")
         )
-        potential_loss_total = sum(
+        potential_loss_total = None if unknown else sum(
             (row.potential_loss_not_realized_eur for row in rows), Decimal("0")
         )
         return TaxYearGainLossRealityCheck(
@@ -4648,9 +4726,12 @@ class TaxYearService:
         rows: list[TaxLossRealizationLot] = []
         for lot in holdings.lots:
             unrealized = lot.unrealized_gain_loss_eur
-            if abs(unrealized) < min_loss_eur and unrealized < 0:
+            if unrealized is None:
+                status = "valuation_pending"
+                action_note = "Die Anschaffungskosten sind offen. Kurs oder Originalbeleg vor einer Verlustplanung prüfen."
+            elif abs(unrealized) < min_loss_eur and unrealized < 0:
                 continue
-            if unrealized < 0 and lot.days_until_tax_free > 0:
+            elif unrealized < 0 and lot.days_until_tax_free > 0:
                 status = "tax_relevant_loss_if_sold_now"
                 action_note = (
                     "Verlust waere bei Verkauf/Swap vor Ablauf der Jahresfrist grundsaetzlich "
@@ -4700,7 +4781,8 @@ class TaxYearService:
         status_order = {
             "tax_relevant_loss_if_sold_now": 0,
             "loss_window_expired": 1,
-            "not_a_loss": 2,
+            "valuation_pending": 2,
+            "not_a_loss": 3,
         }
         rows.sort(
             key=lambda row: (
@@ -4731,7 +4813,7 @@ class TaxYearService:
             (
                 row.unrealized_gain_loss_eur
                 for row in rows
-                if row.unrealized_gain_loss_eur > 0
+                if row.unrealized_gain_loss_eur is not None and row.unrealized_gain_loss_eur > 0
             ),
             Decimal("0"),
         )
@@ -4751,6 +4833,8 @@ class TaxYearService:
             ),
             rows=rows,
             caveats=[
+                *(["Offene Anschaffungskosten werden in den Teilsummen der Verlustplanung ausgelassen."]
+                  if any(row.status == "valuation_pending" for row in rows) else []),
                 "Read-only Planung: Es wird kein Verkauf ausgeloest und keine Steuerzeile geschrieben.",
                 "Ein Verlust wird erst durch Verkauf, Swap oder andere Veraeusserung realisiert.",
                 "Private §23-Verluste sind konservativ nur innerhalb der Jahresfrist geplant; nach Ablauf der Frist ist auch ein Verlust regelmaessig steuerlich unbeachtlich.",
@@ -5382,7 +5466,7 @@ class TaxYearService:
         reward_report = self.reward_trading_separation(
             years=[year]
             if year is not None
-            else [item for item in self._available_years() if 2021 <= item <= 2026],
+            else self._filing_years(),
             assets=HELIUM_REWARD_ASSETS,
         )
         reward_by_year_asset = {
@@ -6516,6 +6600,14 @@ class TaxYearService:
         closure = WalletFifoPreviewService(self.store).provenance_closure_report(
             year=year, limit=limit
         )
+        return self._appendix_from_closure(closure, limit=limit)
+
+    def _appendix_from_closure(
+        self, closure: WalletFifoYearProvenanceClosureReport, *, limit: int,
+    ) -> TaxYearBmfClosureAppendix:
+        """Render and cache the exact provenance detail used by this year's report."""
+        year = closure.year
+        cache_key = (year, limit)
         items: list[TaxYearBmfClosureAppendixItem] = []
         for item in closure.items:
             recommended_tax_treatment = (
@@ -6957,6 +7049,7 @@ class TaxYearService:
         closed_years = self._closed_tax_years()
         is_closed = year in closed_years
         issues: list[TaxYearIssue] = []
+        pending = self._pending_valuation_issue(year, is_closed, issues)
         if missing:
             issues.append(
                 TaxYearIssue(
@@ -6972,7 +7065,7 @@ class TaxYearService:
                 TaxYearIssue(
                     code="unmatched_tax_disposal",
                     severity="high",
-                    message=f"{len(unmatched)} FIFO-Abgang/Abgaenge ohne vollstaendiges Lot.",
+                    message=f"{len(unmatched)} offene FIFO-Zuordnungen oder Bewertungen.",
                     count=len(unmatched),
                     blocks_export=not is_closed,
                 )
@@ -6998,6 +7091,7 @@ class TaxYearService:
                 int(derivatives.get("lines", 0) or 0),
                 missing,
                 unmatched,
+                pending,
             ]
         )
         blocks = any(issue.blocks_export for issue in issues)
@@ -7039,25 +7133,13 @@ class TaxYearService:
             fees_eur=self._fees_by_year().get(year, Decimal("0")),
             missing_price_groups=len(missing),
             unmatched_disposals=len(unmatched),
+            fifo_valuation_pending=pending,
             review_issues_count=len(issues),
             top_assets=self._asset_breakdown(year)[:5],
             issues=issues,
         )
         self._status_cache[year] = status.model_copy(deep=True)
         return status
-
-    def _available_years(self) -> list[int]:
-        years = set(self.DEFAULT_YEARS)
-        for line in self._tax_lines():
-            years.add(reporting_tax_year(line.disposed_at))
-            years.add(reporting_tax_year(line.acquired_at))
-        for item in self._unmatched_disposals():
-            years.add(reporting_tax_year(item.event_time))
-        for item in self._missing_prices():
-            years.add(item.year)
-        for line in self._derivative_lines():
-            years.add(reporting_tax_year(line.event_time))
-        return sorted(years)
 
     def _tax_totals_by_year(self) -> dict[int, dict[str, Decimal | int]]:
         # DECIMAL(38,18) rows plus a BIGINT-sized row count fit within 80 digits.

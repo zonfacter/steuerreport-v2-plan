@@ -1539,15 +1539,12 @@ class DivorceEqualizationService:
             open_lots_count += 1
             quantity_total = Decimal(str(lot["quantity_total"]))
             quantity_remaining = Decimal(str(lot["quantity_remaining"]))
-            cost_basis_total = Decimal(str(lot["cost_basis_eur_total"]))
-            open_cost = (
-                Decimal("0")
-                if quantity_total == 0
-                else cost_basis_total * quantity_remaining / quantity_total
-            )
             row.quantity_open += quantity_remaining
-            row.open_cost_basis_eur += open_cost
-            row.total_cost_basis_eur += open_cost
+            if lot["cost_basis_eur_total"] is None or row.open_cost_basis_eur is None:
+                row.open_cost_basis_eur = row.total_cost_basis_eur = None
+            elif quantity_total:
+                row.open_cost_basis_eur += Decimal(str(lot["cost_basis_eur_total"])) * quantity_remaining / quantity_total
+                row.total_cost_basis_eur = row.open_cost_basis_eur
             price = latest_prices.get(asset)
             if price is None:
                 row.missing_price_count += 1
@@ -1571,24 +1568,30 @@ class DivorceEqualizationService:
             row.sold_cost_basis_eur += line.acquisition_cost_eur
             row.sold_proceeds_eur += line.disposal_proceeds_eur
             row.realized_gain_loss_eur += line.gain_loss_eur
-            row.total_cost_basis_eur += line.acquisition_cost_eur
+            if row.total_cost_basis_eur is not None:
+                row.total_cost_basis_eur += line.acquisition_cost_eur
         assets = []
         for row in rows_by_asset.values():
-            row.unrealized_gain_loss_eur = row.open_value_eur - row.open_cost_basis_eur
+            row.unrealized_gain_loss_eur = (
+                row.open_value_eur - row.open_cost_basis_eur if row.open_cost_basis_eur is not None else None
+            )
             row.total_value_or_proceeds_eur = row.open_value_eur + row.sold_proceeds_eur
             row.total_gain_loss_eur = (
-                row.unrealized_gain_loss_eur + row.realized_gain_loss_eur
+                row.unrealized_gain_loss_eur + row.realized_gain_loss_eur if row.unrealized_gain_loss_eur is not None else None
             )
             assets.append(row)
         assets.sort(
             key=lambda item: abs(item.total_value_or_proceeds_eur), reverse=True
         )
-        open_cost = sum((item.open_cost_basis_eur for item in assets), Decimal("0"))
+        open_cost = (
+            None if any(item.open_cost_basis_eur is None for item in assets)
+            else sum((item.open_cost_basis_eur for item in assets), Decimal("0"))
+        )
         open_value = sum((item.open_value_eur for item in assets), Decimal("0"))
         sold_cost = sum((item.sold_cost_basis_eur for item in assets), Decimal("0"))
         sold_proceeds = sum((item.sold_proceeds_eur for item in assets), Decimal("0"))
         realized = sum((item.realized_gain_loss_eur for item in assets), Decimal("0"))
-        unrealized = open_value - open_cost
+        unrealized = open_value - open_cost if open_cost is not None else None
         return DivorceEqualizationBucket(
             bucket_id=bucket_id,
             label=label,
@@ -1601,9 +1604,9 @@ class DivorceEqualizationService:
             sold_cost_basis_eur=sold_cost,
             sold_proceeds_eur=sold_proceeds,
             realized_gain_loss_eur=realized,
-            total_cost_basis_eur=open_cost + sold_cost,
+            total_cost_basis_eur=open_cost + sold_cost if open_cost is not None else None,
             total_value_or_proceeds_eur=open_value + sold_proceeds,
-            total_gain_loss_eur=unrealized + realized,
+            total_gain_loss_eur=unrealized + realized if unrealized is not None else None,
             missing_price_assets=sorted(missing_assets),
             assets=assets,
         )

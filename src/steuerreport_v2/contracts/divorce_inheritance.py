@@ -299,7 +299,8 @@ class CoinbaseConnectorStatus(BaseModel):
 class SparkasseStatementCryptoDebitEvidence(BaseModel):
     booking_date: date
     provider: Literal["binance", "moonpay", "coinbase", "trade_republic"]
-    amount_eur: Decimal
+    amount_eur: Decimal | None
+    fee_eur: Decimal | None = None
     merchant_time: datetime | None = None
     page_number: int
     document_sha256: str
@@ -349,6 +350,8 @@ class SparkasseStatementConnectorStatus(BaseModel):
     period_to: date | None = None
     crypto_debits_count: int = 0
     crypto_debits_eur: Decimal = Decimal("0")
+    disclosed_fees_eur: Decimal | None = None
+    unresolved_amounts_count: int = 0
     exact_camt_matches_count: int = 0
     ambiguous_camt_matches_count: int = 0
     missing_camt_matches_count: int = 0

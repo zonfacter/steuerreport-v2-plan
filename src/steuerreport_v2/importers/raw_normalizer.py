@@ -8,7 +8,7 @@ import calendar
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -36,6 +36,17 @@ from steuerreport_v2.importers.bitget_trade_evidence import (
     normalize_bitget_financial_trades,
     normalized_bitget_row,
     support_posting_id,
+)
+from steuerreport_v2.importers.csv_numbers import (
+    PIONEX_EXECUTION_COLUMNS,
+    CsvNumberError,
+    binance_fiat_fee,
+    coinbase_numeric_text,
+    csv_decimal,
+    csv_number_errors,
+    helium_number_text,
+    number_columns,
+    split_amount_asset,
 )
 from steuerreport_v2.importers.source_profiles import (
     SourceProfile,
@@ -146,6 +157,14 @@ class RawNormalizer:
         self, batch: ImportBatch, *, keep_cross_margin_ids: bool = False, support: bool = False,
     ) -> tuple[list[CanonicalEvent], NormalizationReport]:
         batch_id = batch.batch_id
+        raw_objects = self.store.list_raw_objects(batch_id, limit=None)
+        if Path(batch.filename or "").suffix.casefold() in {".csv", ".xlsx", ".xls", ".xlsm"}:
+            # Bei Altimporten erst alle Zahlen prüfen, bevor bestehende Buchungen
+            # ersetzt werden. Die Vorschau war vor rc63 dafür nicht ausreichend.
+            for index, raw in enumerate(raw_objects, 1):
+                errors = csv_number_errors(batch.source, json.loads(raw.payload_json), raw.row_number or index)
+                if errors:
+                    raise CsvNumberError(" ".join(errors))
         anchors = helium_fifo_replay_anchors(self.store, batch_id) if batch.source == "solana_rpc" else {}
         previous = self._previous_solana_exclusions(batch_id) if batch.source == "solana_rpc" else set()
         receipt_rules = {}
@@ -168,7 +187,6 @@ class RawNormalizer:
             if keep_cross_margin_ids else set()
         )
         events: list[CanonicalEvent] = []
-        raw_objects = self.store.list_raw_objects(batch_id, limit=None)
         if batch.source == "binance":
             batch_timezone = self._timezone_from_text(batch.filename)
         elif batch.source == "bitget":
@@ -632,6 +650,11 @@ class RawNormalizer:
             return None
         profile = profile_for_source(source)
         normalized = {self._normalize_key(key): value for key, value in row.items()}
+        if profile.source == "helium":
+            columns = number_columns("helium")
+            for key, value in normalized.items():
+                if key in columns and isinstance(value, str):
+                    normalized[key] = helium_number_text(value)
         if bitget_trade_evidence_scope == "spot" and is_support_execution(normalized):
             execution = spot_execution(normalized)
             return CanonicalEventCreate(
@@ -708,7 +731,7 @@ class RawNormalizer:
         derived_trade = self._derived_trade_leg(normalized, profile)
         pair = self._first_value(normalized, list(profile.pair_columns))
         asset = self._first_value(normalized, list(profile.asset_columns))
-        _, parsed_asset_from_asset_field = self._split_amount_asset(asset)
+        _, parsed_asset_from_asset_field = split_amount_asset(asset)
         if parsed_asset_from_asset_field is not None:
             asset = parsed_asset_from_asset_field
         if asset is None:
@@ -732,17 +755,14 @@ class RawNormalizer:
         if asset is None:
             asset = derived_asset
         time_raw = self._first_value(normalized, list(profile.time_columns))
-        quantity_raw, parsed_asset = self._split_amount_asset(quantity_raw)
+        quantity_raw, parsed_asset = split_amount_asset(quantity_raw)
         if asset is None:
             asset = parsed_asset
         if asset is None or quantity_raw is None or time_raw is None:
             return None
 
-        try:
-            quantity = Decimal(self._normalize_decimal_text(str(quantity_raw)))
-        except InvalidOperation:
-            return None
-        if preserve_bitget_leg and not quantity.is_finite():
+        quantity = csv_decimal(quantity_raw)
+        if quantity is None:
             return None
 
         event_type = self._event_type(normalized, profile)
@@ -810,9 +830,9 @@ class RawNormalizer:
         quote_raw = self._first_value(normalized, list(profile.quote_quantity_columns))
         if derived_trade is not None:
             quote_raw = derived_trade[4]
-        quote_raw, parsed_quote_asset = self._split_amount_asset(quote_raw)
+        quote_raw, parsed_quote_asset = split_amount_asset(quote_raw)
         if profile.source == "coinbase":
-            quote_raw = self._coinbase_numeric_text(quote_raw)
+            quote_raw = coinbase_numeric_text(quote_raw)
         quote_quantity = self._decimal_or_none(quote_raw)
         quote_asset = self._first_value(normalized, list(profile.quote_asset_columns))
         if derived_trade is not None:
@@ -853,7 +873,14 @@ class RawNormalizer:
                 fee_asset = asset
         fee_raw = self._first_value(normalized, list(profile.fee_quantity_columns))
         if profile.source == "coinbase":
-            fee_raw = self._coinbase_numeric_text(fee_raw)
+            fee_raw = coinbase_numeric_text(fee_raw)
+        if (
+            profile.source == "binance" and fee_raw and len(fee_raw.split()) == 2
+            and binance_fiat_fee(normalized, fee_raw) is not None
+        ):
+            # Der Fiat-Beleg enthält die Gebühr bereits im Zahl- und Empfangsbetrag.
+            # Der Originalwert bleibt im Rohbeleg, es entsteht kein zweiter Abgang.
+            fee_raw = None
         fee_quantity = self._decimal_or_none(fee_raw)
         if (
             is_failed_binance_status
@@ -2276,8 +2303,8 @@ class RawNormalizer:
             or (wallet is not None and wallet != payer)
         ):
             return None
-        principal = self._decimal_or_none(self._first_value(row, ["hnt_amount"]))
-        fee = self._decimal_or_none(self._first_value(row, ["hnt_fee"]))
+        principal = csv_decimal(helium_number_text(self._first_value(row, ["hnt_amount"])))
+        fee = csv_decimal(helium_number_text(self._first_value(row, ["hnt_fee"])))
         if (
             principal is None or not principal.is_finite() or principal != -event.quantity
             or fee is None or not fee.is_finite() or fee <= 0
@@ -2630,48 +2657,13 @@ class RawNormalizer:
         return None
 
     def _decimal_or_none(self, value: str | None) -> Decimal | None:
-        if value is None:
-            return None
-        try:
-            return Decimal(self._normalize_decimal_text(value))
-        except InvalidOperation:
-            return None
+        return csv_decimal(value)
 
     def _pionex_row_has_execution(self, row: dict[str, str | None]) -> bool:
         return any(
             (quantity := self._decimal_or_none(row.get(key))) is not None and quantity != 0
-            for key in (
-                "executed qty",
-                "executed quantity",
-                "executed amount",
-                "filled amount",
-                "filled quantity",
-                "filled size",
-            )
+            for key in PIONEX_EXECUTION_COLUMNS
         )
-
-    def _normalize_decimal_text(self, value: str) -> str:
-        normalized = value.strip().replace(",", ".")
-        # Some legacy Fairspot/Helium CSV exports encode scientific notation as
-        # "8,7e.7" instead of "8.7e-7". Without this correction the parser
-        # falls through to mobile_amount, which is an oracle/helper column in
-        # those old rows.
-        return re.sub(r"([eE])\.(\d+)$", r"\1-\2", normalized)
-
-    @staticmethod
-    def _coinbase_numeric_text(value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = re.sub(r"[^0-9,.-]", "", str(value)).strip()
-        if not normalized:
-            return None
-        if "," in normalized and "." in normalized:
-            if normalized.rfind(".") > normalized.rfind(","):
-                return normalized.replace(",", "")
-            return normalized.replace(".", "").replace(",", ".")
-        if "," in normalized:
-            return normalized.replace(",", ".")
-        return normalized
 
     def _has_decimal_value(self, value: str | None) -> bool:
         decimal_value = self._decimal_or_none(value)
@@ -2827,18 +2819,6 @@ class RawNormalizer:
         if abs(quantity) >= Decimal("1000000") and remark != 0:
             return str(remark)
         return quantity_raw
-
-    def _split_amount_asset(self, value: str | None) -> tuple[str | None, str | None]:
-        if value is None:
-            return None, None
-        parts = value.strip().split()
-        if len(parts) == 2:
-            try:
-                Decimal(parts[0].replace(",", "."))
-            except InvalidOperation:
-                return value, None
-            return parts[0], parts[1].upper()
-        return value, None
 
     def _upper_or_none(self, value: str | None) -> str | None:
         if value is None:

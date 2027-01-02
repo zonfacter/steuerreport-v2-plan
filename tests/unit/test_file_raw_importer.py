@@ -551,6 +551,42 @@ def test_excel_preview_reads_embedded_csv_sheet(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("embedded", [False, True])
+def test_legacy_excel_preserves_bad_numbers_as_row_errors(tmp_path, embedded):
+    store = DuckDbStore(tmp_path / "legacy.duckdb")
+    importer = FileRawImporter(CsvRawImporter(store))
+    header = "Hotspot Name,Date,Mining Rewards HNT,Mining Rewards IOT"
+    values = ["fixture", "2024-01-05", "NaN", "2"]
+    content = (
+        _single_column_xlsx_base64([header, ",".join(values)])
+        if embedded else _xlsx_base64([dict(zip(header.split(","), values, strict=True))])
+    )
+    preview = importer.preview_base64("helium", "legacy.xlsx", content)
+    assert not preview.can_import
+    assert "Zeile 1" in preview.blocking_reasons[0]
+    with pytest.raises(ValueError, match="Zeile 1"):
+        importer.import_base64("helium", "legacy.xlsx", content)
+    assert store.list_import_batches() == []
+
+
+def test_legacy_embedded_csv_preserves_decimal_comma_and_rejects_shifted_columns(tmp_path):
+    store = DuckDbStore(tmp_path / "legacy.duckdb")
+    importer = FileRawImporter(CsvRawImporter(store))
+    header = "Hotspot Name,Date,Mining Rewards HNT,Mining Rewards IOT"
+    content = _single_column_xlsx_base64([header, 'fixture,2024-01-05,0,"42,125"'])
+    batch = importer.import_base64("helium", "legacy.xlsx", content)
+    event, = RawNormalizer(store).normalize_batch(batch.batch_id)
+    assert event.quantity == Decimal("42.125") and event.asset == "IOT"
+    duplicate = importer.import_base64("helium", "legacy.xlsx", content)
+    assert duplicate.batch_id == batch.batch_id
+    bad = _single_column_xlsx_base64([header, "fixture,2024-01-05,0,42,125"])
+    with pytest.raises(ValueError, match="CSV-Zeile 2"):
+        importer.preview_base64("helium", "legacy.xlsx", bad)
+    with pytest.raises(ValueError, match="CSV-Zeile 2"):
+        importer.import_base64("helium", "legacy.xlsx", bad)
+    assert len(store.list_import_batches()) == 1
+
+
 def test_excel_preview_detects_binance_header_below_cover_rows(tmp_path):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     importer = FileRawImporter(CsvRawImporter(store))

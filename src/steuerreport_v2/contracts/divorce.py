@@ -14,16 +14,16 @@ from steuerreport_v2.contracts.divorce_inheritance import (
 class DivorceEqualizationAssetRow(BaseModel):
     asset: str
     quantity_open: Decimal = Decimal("0")
-    open_cost_basis_eur: Decimal = Decimal("0")
+    open_cost_basis_eur: Decimal | None = Decimal("0")
     open_value_eur: Decimal = Decimal("0")
-    unrealized_gain_loss_eur: Decimal = Decimal("0")
+    unrealized_gain_loss_eur: Decimal | None = Decimal("0")
     sold_quantity: Decimal = Decimal("0")
     sold_cost_basis_eur: Decimal = Decimal("0")
     sold_proceeds_eur: Decimal = Decimal("0")
     realized_gain_loss_eur: Decimal = Decimal("0")
-    total_cost_basis_eur: Decimal = Decimal("0")
+    total_cost_basis_eur: Decimal | None = Decimal("0")
     total_value_or_proceeds_eur: Decimal = Decimal("0")
-    total_gain_loss_eur: Decimal = Decimal("0")
+    total_gain_loss_eur: Decimal | None = Decimal("0")
     latest_price_eur: Decimal | None = None
     latest_price_at: datetime | None = None
     latest_price_source: str | None = None
@@ -36,15 +36,15 @@ class DivorceEqualizationBucket(BaseModel):
     description: str
     open_lots_count: int = 0
     sold_lines_count: int = 0
-    open_cost_basis_eur: Decimal = Decimal("0")
+    open_cost_basis_eur: Decimal | None = Decimal("0")
     open_value_eur: Decimal = Decimal("0")
-    unrealized_gain_loss_eur: Decimal = Decimal("0")
+    unrealized_gain_loss_eur: Decimal | None = Decimal("0")
     sold_cost_basis_eur: Decimal = Decimal("0")
     sold_proceeds_eur: Decimal = Decimal("0")
     realized_gain_loss_eur: Decimal = Decimal("0")
-    total_cost_basis_eur: Decimal = Decimal("0")
+    total_cost_basis_eur: Decimal | None = Decimal("0")
     total_value_or_proceeds_eur: Decimal = Decimal("0")
-    total_gain_loss_eur: Decimal = Decimal("0")
+    total_gain_loss_eur: Decimal | None = Decimal("0")
     missing_price_assets: list[str] = Field(default_factory=list)
     assets: list[DivorceEqualizationAssetRow] = Field(default_factory=list)
 

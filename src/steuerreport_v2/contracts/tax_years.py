@@ -48,6 +48,7 @@ class TaxYearStatus(BaseModel):
     fees_eur: Decimal = Decimal("0")
     missing_price_groups: int = 0
     unmatched_disposals: int = 0
+    fifo_valuation_pending: int = 0
     review_issues_count: int = 0
     top_assets: list[TaxYearAssetBreakdown] = Field(default_factory=list)
     issues: list[TaxYearIssue] = Field(default_factory=list)
@@ -71,6 +72,7 @@ class TaxPaymentChecklistItem(BaseModel):
 
 class TaxPaymentOverviewRow(BaseModel):
     year: int
+    fifo_valuation_pending: int = 0
     status: str
     private_disposals_gain_loss_eur: Decimal = Decimal("0")
     rewards_mining_staking_income_eur: Decimal = Decimal("0")
@@ -170,6 +172,7 @@ class TaxYearFilingChecklistItem(BaseModel):
 
 
 class TaxYearFilingSummary(BaseModel):
+    fifo_valuation_pending: int = 0
     year: int
     generated_at: str
     export_ready: bool
@@ -403,12 +406,12 @@ class TaxYearGainLossRealityAssetRow(BaseModel):
     realized_tax_free_lines_count: int = 0
     open_quantity: Decimal = Decimal("0")
     open_current_value_eur: Decimal = Decimal("0")
-    open_cost_basis_eur: Decimal = Decimal("0")
-    open_unrealized_gain_loss_eur: Decimal = Decimal("0")
+    open_cost_basis_eur: Decimal | None = Decimal("0")
+    open_unrealized_gain_loss_eur: Decimal | None = Decimal("0")
     open_lots_count: int = 0
     open_tax_free_now_value_eur: Decimal = Decimal("0")
     open_not_yet_tax_free_value_eur: Decimal = Decimal("0")
-    potential_loss_not_realized_eur: Decimal = Decimal("0")
+    potential_loss_not_realized_eur: Decimal | None = Decimal("0")
     current_price_source: str | None = None
     note: str
     asset_fifo_drilldown_endpoint: str
@@ -421,9 +424,9 @@ class TaxYearGainLossRealityCheck(BaseModel):
     tax_free_gain_loss_eur: Decimal = Decimal("0")
     gross_disposal_proceeds_eur: Decimal = Decimal("0")
     open_current_value_eur: Decimal = Decimal("0")
-    open_cost_basis_eur: Decimal = Decimal("0")
-    open_unrealized_gain_loss_eur: Decimal = Decimal("0")
-    potential_loss_not_realized_eur: Decimal = Decimal("0")
+    open_cost_basis_eur: Decimal | None = Decimal("0")
+    open_unrealized_gain_loss_eur: Decimal | None = Decimal("0")
+    potential_loss_not_realized_eur: Decimal | None = Decimal("0")
     rows: list[TaxYearGainLossRealityAssetRow] = Field(default_factory=list)
     plain_language_summary: str
     caveats: list[str] = Field(default_factory=list)
@@ -692,11 +695,11 @@ class TaxLossRealizationLot(BaseModel):
     last_tax_relevant_disposal_date: str
     days_until_tax_free: int
     bucket: str
-    status: Literal["tax_relevant_loss_if_sold_now", "loss_window_expired", "not_a_loss"]
+    status: Literal["tax_relevant_loss_if_sold_now", "loss_window_expired", "not_a_loss", "valuation_pending"]
     quantity_remaining: Decimal = Decimal("0")
-    cost_basis_eur_remaining: Decimal = Decimal("0")
+    cost_basis_eur_remaining: Decimal | None = Decimal("0")
     current_value_eur: Decimal = Decimal("0")
-    unrealized_gain_loss_eur: Decimal = Decimal("0")
+    unrealized_gain_loss_eur: Decimal | None = Decimal("0")
     current_price_eur: Decimal = Decimal("0")
     price_source: str
     priced_at: str

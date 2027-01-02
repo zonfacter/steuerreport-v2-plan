@@ -525,7 +525,8 @@ def test_review_gate_does_not_block_unused_zero_cost_lots(tmp_path):
     assert "zero_cost_tax_lots" not in {issue.code for issue in gate.issues}
 
 
-def test_review_gate_blocks_zero_proceeds_tax_lines(tmp_path):
+@pytest.mark.parametrize("quote", ["EUR,0", "USDT,8"])
+def test_review_gate_blocks_zero_proceeds_tax_lines(tmp_path, quote):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
     batch = CsvRawImporter(store).import_text(
         source="pionex",
@@ -533,7 +534,7 @@ def test_review_gate_blocks_zero_proceeds_tax_lines(tmp_path):
         content=(
             "time,asset,amount,type,quote_asset,quote_quantity\n"
             "2021-01-01T00:00:00Z,MXC,100,buy,EUR,10\n"
-            "2021-06-01T00:00:00Z,MXC,-40,sell,USDT,8\n"
+            f"2021-06-01T00:00:00Z,MXC,-40,sell,{quote}\n"
         ),
     )
     RawNormalizer(store).normalize_batch(batch.batch_id)
@@ -543,7 +544,11 @@ def test_review_gate_blocks_zero_proceeds_tax_lines(tmp_path):
     gate = ReviewService(store).gate()
 
     assert gate.allow_export is False
-    assert "zero_proceeds_tax_lines" in {issue.code for issue in gate.issues}
+    codes = {issue.code for issue in gate.issues}
+    if quote == "EUR,0":
+        assert "zero_proceeds_tax_lines" in codes and "fifo_valuation_pending" not in codes
+    else:
+        assert "fifo_valuation_pending" in codes and "zero_proceeds_tax_lines" not in codes
 
 
 def test_review_decisions_are_stored_without_changing_gates(tmp_path):

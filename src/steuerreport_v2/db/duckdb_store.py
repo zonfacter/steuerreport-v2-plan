@@ -139,6 +139,25 @@ class DuckDbStore:
                     snapshot._active = False
                     con.execute("ROLLBACK")
 
+    @staticmethod
+    def prepare_fifo_outputs(con: duckdb.DuckDBPyConnection) -> None:
+        """Nur im atomaren Neulauf die abgeleiteten Tabellen für offene EUR-Werte erweitern."""
+        columns = {
+            (table, name): nullable == "YES"
+            for table, name, nullable in con.execute("""
+                select table_name, column_name, is_nullable from information_schema.columns
+                where table_catalog = current_database() and table_schema = 'main'
+                and table_name in ('tax_lots', 'tax_unmatched_disposals')
+            """).fetchall()
+        }
+        if not columns["tax_lots", "cost_basis_eur_total"]:
+            con.execute("alter table tax_lots alter column cost_basis_eur_total drop not null")
+        if not columns["tax_unmatched_disposals", "proceeds_total_eur"]:
+            con.execute("alter table tax_unmatched_disposals alter column proceeds_total_eur drop not null")
+        for field in ("reason", "lot_id", "acquisition_source_event_id"):
+            if ("tax_unmatched_disposals", field) not in columns:
+                con.execute(f"alter table tax_unmatched_disposals add column {field} varchar")
+
     def ensure_schema(self, con: duckdb.DuckDBPyConnection) -> None:
         has_schema_meta = con.execute(
             "select count(*) from information_schema.tables "
@@ -432,7 +451,7 @@ class DuckDbStore:
                 acquired_at timestamp not null,
                 quantity_total decimal(38, 18) not null,
                 quantity_remaining decimal(38, 18) not null,
-                cost_basis_eur_total decimal(38, 18) not null,
+                cost_basis_eur_total decimal(38, 18),
                 source_event_id varchar not null,
                 created_at timestamp not null
             )
@@ -501,8 +520,11 @@ class DuckDbStore:
                 matched_quantity decimal(38, 18) not null,
                 missing_quantity decimal(38, 18) not null,
                 available_before decimal(38, 18) not null,
-                proceeds_total_eur decimal(38, 18) not null,
-                created_at timestamp not null
+                proceeds_total_eur decimal(38, 18),
+                created_at timestamp not null,
+                reason varchar,
+                lot_id varchar,
+                acquisition_source_event_id varchar
             )
             """
         )

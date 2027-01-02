@@ -124,9 +124,10 @@ class V1ParityTaxSourceSummary(BaseModel):
     tax_lines: int
     event_count: int
     quantity: Decimal
-    disposal_proceeds_eur: Decimal
-    acquisition_cost_eur: Decimal
-    gain_loss_eur: Decimal
+    disposal_proceeds_eur: Decimal | None
+    acquisition_cost_eur: Decimal | None
+    gain_loss_eur: Decimal | None
+    valuation_pending: bool = False
     first_disposed_at: datetime | None = None
     last_disposed_at: datetime | None = None
 
@@ -141,9 +142,10 @@ class V1ParityTaxEventSample(BaseModel):
     quantity: Decimal
     quote_asset: str | None = None
     quote_quantity: Decimal | None = None
-    disposal_proceeds_eur: Decimal
-    acquisition_cost_eur: Decimal
-    gain_loss_eur: Decimal
+    disposal_proceeds_eur: Decimal | None
+    acquisition_cost_eur: Decimal | None
+    gain_loss_eur: Decimal | None
+    valuation_pending: bool = False
     payload: dict[str, object] = Field(default_factory=dict)
 
 
@@ -208,7 +210,7 @@ class HntFifoProvenanceLot(BaseModel):
     acquired_at: datetime
     quantity_total: Decimal
     quantity_remaining: Decimal
-    cost_basis_eur_total: Decimal
+    cost_basis_eur_total: Decimal | None
     source_event_id: str
     source: str | None = None
     source_ref: str | None = None

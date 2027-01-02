@@ -34,6 +34,18 @@ def reporting_tax_year(value: datetime) -> int:
     return reporting_time(value).year
 
 
+def default_fifo_run_scope(requested: datetime | None, now: datetime) -> tuple[list[int], datetime]:
+    """Resolve an omitted comparison period at its exact cutoff, including the open year."""
+    cutoff = as_utc(requested if requested is not None else now)
+    if cutoff > as_utc(now):
+        raise ValueError("Der Stichtag darf nicht in der Zukunft liegen.")
+    end = reporting_tax_year(cutoff)
+    if end < 2009:
+        raise ValueError(f"Ungueltige Steuerjahre: {end}")
+    # A historical cutoff before the standard reporting period gets just its own year.
+    return list(range(min(2021, end), end + 1)), cutoff
+
+
 def private_holding_anniversary(acquired_at: datetime) -> date:
     """End date of the modelled private annual period, not a scope decision."""
     acquired_date = reporting_time(acquired_at).date()

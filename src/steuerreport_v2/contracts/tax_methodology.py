@@ -14,7 +14,7 @@ TaxTimeBoundaryClassification = Literal[
     "local_calendar_shift_required",
     "source_period_aggregate_preserved",
 ]
-TaxBmfFilingReadinessScope = Literal["years_2021_2025", "years_2021_2026"]
+TaxBmfFilingReadinessScope = Literal["available_years", "years_2021_2025", "years_2021_2026"]
 
 
 class TaxMethodologyPolicy(BaseModel):
@@ -261,6 +261,11 @@ class TaxBmfFilingReadinessReport(BaseModel):
     empty_years: list[int] = Field(default_factory=list)
     ascii_table: str
     methodology: str
+
+
+class TaxBmfFilingReadinessInputs(BaseModel):
+    input_binding_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    latest_tax_run_id: str | None
 
 
 class TaxBmfFilingReadinessSnapshotRefreshRequest(BaseModel):

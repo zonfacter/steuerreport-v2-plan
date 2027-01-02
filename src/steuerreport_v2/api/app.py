@@ -366,6 +366,7 @@ from steuerreport_v2.contracts.tax_methodology import (
     TaxBmfClosureBacklogReport,
     TaxBmfClosureBacklogSnapshot,
     TaxBmfFinalizationMatrix,
+    TaxBmfFilingReadinessInputs,
     TaxBmfFilingReadinessReport,
     TaxBmfFilingReadinessSnapshot,
     TaxBmfFilingReadinessSnapshotRefreshRequest,
@@ -651,6 +652,7 @@ from steuerreport_v2.domain.wallet_monthly_preflight import (
     WalletMonthlyPreflightService,
 )
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
+from steuerreport_v2.importers.csv_numbers import CsvNumberError
 from steuerreport_v2.importers.bitget_csv import BitgetCsvStructureError
 from steuerreport_v2.importers.file_raw_importer import FileRawImporter
 from steuerreport_v2.importers.raw_normalizer import RawNormalizer
@@ -718,7 +720,7 @@ def _import_preview_warnings(
                         for reason in preview.mexc.blocking_reasons)
         warnings.extend({"code": "mexc_import_review", "message": reason, "field": "mexc"}
                         for reason in preview.mexc.warnings)
-    if preview.source.strip().lower() == "bitget" and preview.blocking_reasons:
+    if preview.blocking_reasons:
         warnings.extend({"code": "import_preview_blocked", "message": reason, "field": content_field}
                         for reason in preview.blocking_reasons)
     if (preview.source.strip().lower() == "bitget"
@@ -856,6 +858,12 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
     async def price_admission_failure(_request: Request, exc: PriceAdmissionError):
         return JSONResponse(status_code=exc.http_status, content={"status": "error", "data": None,
             "errors": [{"code": exc.code, "message": exc.code}]})
+
+    @app.exception_handler(CsvNumberError)
+    async def invalid_csv_number(_request: Request, exc: CsvNumberError):
+        return JSONResponse(status_code=400, content={"status": "error", "data": None,
+            "errors": [{"code": "invalid_csv_number", "message": exc.public_message}]})
+
     cors_origins = [value.strip() for value in os.environ.get("STEUERREPORT_CORS_ORIGINS", "").split(",") if value.strip()]
     app.add_middleware(
         CORSMiddleware,
@@ -5211,20 +5219,35 @@ def create_app(store: DuckDbStore | str | Path | None = None) -> FastAPI:
             data=TaxMethodologyService(db).bmf_closure_backlog_snapshot()
         )
 
-    @app.get("/api/v1/tax-methodology/bmf-filing-readiness")
+    @app.get(
+        "/api/v1/tax-methodology/bmf-filing-readiness",
+        response_model=ApiResponse[TaxBmfFilingReadinessReport],
+    )
     def tax_methodology_bmf_filing_readiness(
         year: int | None = None,
-    ) -> ApiResponse[TaxBmfFilingReadinessReport]:
-        service = TaxMethodologyService(db)
-        if year is None:
-            snapshot = service.bmf_filing_readiness_snapshot()
-            if (
-                snapshot.status == "available"
-                and snapshot.binding_status == "current"
-                and snapshot.report is not None
-            ):
-                return ApiResponse(data=snapshot.report)
-        return ApiResponse(data=service.bmf_filing_readiness(year=year))
+    ) -> ApiResponse[TaxBmfFilingReadinessReport] | JSONResponse:
+        try:
+            return ApiResponse(data=TaxMethodologyService(db).current_filing_readiness(year=year))
+        except ValueError as exc:
+            if str(exc) != "filing_readiness_inputs_changed":
+                raise
+            envelope = ApiResponse[TaxBmfFilingReadinessReport](
+                status="warning",
+                errors=[ApiMessage(
+                    code="filing_readiness_inputs_changed",
+                    message="Die Eingaben haben sich während der Prüfung geändert. Bitte neu laden.",
+                )],
+            )
+            return JSONResponse(status_code=409, content=envelope.model_dump(mode="json"))
+
+    @app.get("/api/v1/tax-methodology/bmf-filing-readiness-inputs")
+    def tax_methodology_bmf_filing_readiness_inputs() -> ApiResponse[TaxBmfFilingReadinessInputs]:
+        from steuerreport_v2.domain.filing_binding import current_filing_binding
+
+        digest, run_id = current_filing_binding(db)
+        return ApiResponse(data=TaxBmfFilingReadinessInputs(
+            input_binding_sha256=digest, latest_tax_run_id=run_id,
+        ))
 
     @app.get("/api/v1/tax-methodology/bmf-filing-readiness-snapshot")
     def tax_methodology_bmf_filing_readiness_snapshot() -> ApiResponse[

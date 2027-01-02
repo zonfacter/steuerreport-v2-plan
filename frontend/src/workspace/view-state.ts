@@ -21,6 +21,16 @@ const localSearch = new Map<string, string>();
 const viewsEvent = "steuerreport:viewchange";
 let selectedYear = "2025";
 
+export function selectableTaxYears(selected: string, available: number[] = []): number[] {
+  const berlinYear = Number(new Intl.DateTimeFormat("de-DE", {
+    year: "numeric", timeZone: "Europe/Berlin",
+  }).format(new Date()));
+  const calendar = Array.from({ length: Math.max(0, berlinYear - 2019) }, (_, index) => 2020 + index);
+  return [...new Set([...calendar, ...available, Number(selected)])]
+    .filter((year) => Number.isInteger(year) && year >= 2000 && year <= 2100)
+    .sort((a, b) => a - b);
+}
+
 export function clearViewSearch(section: string) {
   localSearch.delete(section);
   window.dispatchEvent(new Event(viewsEvent));

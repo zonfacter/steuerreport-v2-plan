@@ -12,7 +12,7 @@ class TaxLot(BaseModel):
     acquired_at: datetime
     quantity_total: Decimal
     quantity_remaining: Decimal
-    cost_basis_eur_total: Decimal
+    cost_basis_eur_total: Decimal | None
     source_event_id: str
     pool_id: str | None = None
     origin_lot_id: str | None = None
@@ -51,7 +51,10 @@ class TaxUnmatchedDisposal(BaseModel):
     matched_quantity: Decimal
     missing_quantity: Decimal
     available_before: Decimal
-    proceeds_total_eur: Decimal
+    proceeds_total_eur: Decimal | None
+    reason: str | None = None
+    lot_id: str | None = None
+    acquisition_source_event_id: str | None = None
 
 
 class TaxRunResult(BaseModel):
@@ -79,10 +82,10 @@ class TaxHoldingPeriodLot(BaseModel):
     days_until_tax_free: int
     bucket: str
     quantity_remaining: Decimal
-    cost_basis_eur_remaining: Decimal
+    cost_basis_eur_remaining: Decimal | None
     current_price_eur: Decimal
     current_value_eur: Decimal
-    unrealized_gain_loss_eur: Decimal
+    unrealized_gain_loss_eur: Decimal | None
     price_source: str
     priced_at: datetime
     source_event_id: str
