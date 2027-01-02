@@ -251,6 +251,7 @@ class WalletFifoParallelRunService:
         event_set_mismatch_years = [item.year for item in year_results if not item.event_set_parity]
         event_set_parity_years = [item.year for item in year_results if item.event_set_parity]
         valuation_review_years = [item.year for item in year_results if not item.proceeds_parity]
+        acquisition_reviews = sum(item.acquisition_cost_evidence_review_count for item in year_results)
         proceeds_parity_years = [item.year for item in year_results if item.proceeds_parity]
         status = "blocked" if blocked_years else "review" if review_years else "ready_for_method_review"
         selected_lines = [
@@ -322,11 +323,7 @@ class WalletFifoParallelRunService:
             transfer_evidence_review_count=sum(
                 1 for trace in selected_transfers if trace.status == "cross_cex_transfer_evidence_partial"
             ),
-            acquisition_cost_evidence_review_count=sum(
-                1
-                for trace in selected_transfers
-                if trace.status in self.ACQUISITION_COST_EVIDENCE_REVIEW_STATUSES
-            ),
+            acquisition_cost_evidence_review_count=acquisition_reviews,
             valuation_review_years=valuation_review_years,
         )
         semantic_sha256 = self._semantic_digest(
@@ -367,11 +364,7 @@ class WalletFifoParallelRunService:
             transfer_evidence_review_count=sum(
                 1 for trace in selected_transfers if trace.status == "cross_cex_transfer_evidence_partial"
             ),
-            acquisition_cost_evidence_review_count=sum(
-                1
-                for trace in selected_transfers
-                if trace.status in self.ACQUISITION_COST_EVIDENCE_REVIEW_STATUSES
-            ),
+            acquisition_cost_evidence_review_count=acquisition_reviews,
             global_gain_loss_eur=global_gain,
             wallet_gain_loss_eur=wallet_gain,
             delta_gain_loss_eur=wallet_gain - global_gain,
@@ -453,11 +446,7 @@ class WalletFifoParallelRunService:
                 material_years,
                 provider_basis_gap_count=len(provider_basis_gaps),
                 unexplained_unmatched_count=len(unexplained_unmatched),
-                acquisition_cost_evidence_review_count=sum(
-                    1
-                    for trace in selected_transfers
-                    if trace.status in self.ACQUISITION_COST_EVIDENCE_REVIEW_STATUSES
-                ),
+                acquisition_cost_evidence_review_count=acquisition_reviews,
                 valuation_review_years=valuation_review_years,
             ),
             methodology=(
@@ -855,6 +844,12 @@ class WalletFifoParallelRunService:
             for trace in transfers
             if trace.status in WalletFifoParallelRunService.ACQUISITION_COST_EVIDENCE_REVIEW_STATUSES
         )
+        # Auch vor dem ersten Verkauf ist ein unbewerteter Zugang offen.
+        # Teilübertragungen desselben Zugangs zählen nur einmal.
+        acquisition_cost_evidence_review_count += len({
+            lot.source_event_id for lot in state.all_lots
+            if lot.cost_basis_eur_total is None and reporting_tax_year(lot.acquired_at) == year
+        })
         reconciliations = WalletFifoParallelRunService._asset_reconciliations(
             global_lines=global_lines,
             wallet_lines=wallet_lines,
@@ -1212,6 +1207,10 @@ class WalletFifoParallelRunService:
             if metadata is not None and event_quantity > 0
             else Decimal("0")
         )
+        if gross_event_value is None:
+            swap = self.preview_service.tax_service._swap_tax_values(metadata)
+            if swap is not None:
+                gross_event_value = swap.disposal_proceeds_eur
         fee_value = (
             self.preview_service.tax_service._asset_value_eur(
                 fee_asset,
@@ -1221,33 +1220,34 @@ class WalletFifoParallelRunService:
             if is_quote_asset_fee
             else Decimal("0")
         ) or Decimal("0")
+        comparable = bool(event_quantity) and gross_event_value is not None
         global_gross_expected = (
             gross_event_value * global_quantity / event_quantity
-            if event_quantity
+            if comparable
             else global_proceeds
         )
         wallet_gross_expected = (
             gross_event_value * wallet_quantity / event_quantity
-            if event_quantity
+            if comparable
             else wallet_proceeds
         )
         global_net_expected = (
             (gross_event_value - fee_value) * global_quantity / event_quantity
-            if event_quantity
+            if comparable
             else global_proceeds
         )
         wallet_net_expected = (
             (gross_event_value - fee_value) * wallet_quantity / event_quantity
-            if event_quantity
+            if comparable
             else wallet_proceeds
         )
         global_quote_fee_netting_applied = bool(
-            is_quote_asset_fee
+            is_quote_asset_fee and comparable
             and abs(global_proceeds - global_net_expected)
             <= self.PROCEEDS_RECONCILIATION_TOLERANCE_EUR
         )
         wallet_quote_fee_netting_applied = bool(
-            is_quote_asset_fee
+            is_quote_asset_fee and comparable
             and abs(wallet_proceeds - wallet_net_expected)
             <= self.PROCEEDS_RECONCILIATION_TOLERANCE_EUR
         )
@@ -1264,10 +1264,12 @@ class WalletFifoParallelRunService:
         expected_proceeds_delta = expected_wallet_proceeds - expected_global_proceeds
         unexplained_proceeds_delta = proceeds_delta - expected_proceeds_delta
         proceeds_delta_reconciled = bool(
-            abs(unexplained_proceeds_delta)
+            gross_event_value is not None and abs(unexplained_proceeds_delta)
             <= self.PROCEEDS_RECONCILIATION_TOLERANCE_EUR
         )
         drivers: list[str] = []
+        if gross_event_value is None:
+            drivers.append("proceeds_valuation_delta")
         if explicit_fee:
             drivers.append("explicit_fee_treatment")
         else:
@@ -1352,7 +1354,10 @@ class WalletFifoParallelRunService:
             global_acquisition_source_event_ids=global_sources[:25],
             wallet_acquisition_source_event_ids=wallet_sources[:25],
             drivers=drivers,
-            explanation=self._method_delta_explanation_text(drivers),
+            explanation=(
+                self._method_delta_explanation_text(drivers) if gross_event_value is not None
+                else "Der historische Erlös ist offen. Der Betragsabgleich ist vorläufig."
+            ),
         )
 
     def _method_delta_group(
@@ -1827,7 +1832,7 @@ class WalletFifoParallelRunService:
                 "wallet_fifo_unmatched",
                 state.unmatched,
                 list(WalletFifoPreviewUnmatched.model_fields),
-                set(),
+                {"lot_id"},
             ),
             self._write_csv_gzip(
                 run_dir / "wallet_fifo_year_asset_deltas.csv.gz",
@@ -2016,7 +2021,7 @@ class WalletFifoParallelRunService:
         if acquisition_cost_evidence_review_count:
             findings.append(
                 f"{acquisition_cost_evidence_review_count} Anschaffungs- oder Reward-Komponenten "
-                "verwenden eine vorlaeufige Kostenbasis; der zugehoerige Primaerbeleg ist noch zuzuordnen."
+                "haben eine offene oder vorläufige Kostenbasis. Originalbeleg und historischen Kurs prüfen."
             )
         if material_years:
             findings.append(
@@ -2070,7 +2075,7 @@ class WalletFifoParallelRunService:
             actions.append("Delta je Jahr und Asset gegen Originalbelege und globale Lots erklaeren.")
         if acquisition_cost_evidence_review_count:
             actions.append(
-                "Offene Fiat-Onramp- oder Staking-Reward-Belege der vorlaeufigen Kostenbasis zuordnen."
+                "Offene Kurse oder Belege für Tausch, Fiat-Onramp und Staking-Rewards zuordnen."
             )
         if valuation_review_years:
             actions.append("Bewertungsdeltas gegen UTC-Quellzeit, Preisquelle und USD/EUR-FX belegen.")

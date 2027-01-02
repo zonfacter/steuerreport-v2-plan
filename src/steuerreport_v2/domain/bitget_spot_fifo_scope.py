@@ -70,7 +70,7 @@ def active_bitget_spot_fifo_chains(
 class BookedBitgetSpotSale:
     event: CanonicalEvent
     quantity: Decimal
-    proceeds: Decimal
+    proceeds: Decimal | None
 
 
 def release_replaced_spot_allocations(
@@ -94,6 +94,17 @@ def release_replaced_spot_allocations(
             raise ValueError("Bitget-Spot-FIFO: Ein belegtes Kauflos ist außerhalb der Saldenkette zugeordnet.")
         else:
             kept.append(line)
+    kept_unmatched = []
+    for row in unmatched:
+        sale = sales.get(row.source_event_id)
+        if sale and row.asset == sale.event.asset:
+            # Bewertungsfälle verbrauchen reale Lose, reine Fehlmengen nicht.
+            if row.lot_id is not None:
+                released[row.lot_id] += row.matched_quantity
+        elif row.lot_id in bought_ids:
+            raise ValueError("Bitget-Spot-FIFO: Ein belegtes Kauflos ist außerhalb der Saldenkette zugeordnet.")
+        else:
+            kept_unmatched.append(row)
     if any(lot.origin_lot_id in bought_ids for lot in all_lots):
         raise ValueError("Bitget-Spot-FIFO: Ein belegtes Kauflos wurde außerhalb der Saldenkette übertragen.")
     for lot in acquisitions.values():
@@ -104,9 +115,6 @@ def release_replaced_spot_allocations(
         lot.quantity_remaining += quantity
         if lot.quantity_remaining > lot.quantity_total:
             raise ValueError("Bitget-Spot-FIFO: Die freigegebene Menge übersteigt den ursprünglichen Bestand.")
-    kept_unmatched = [row for row in unmatched if not (
-        row.source_event_id in sales and row.asset == sales[row.source_event_id].event.asset
-    )]
     return kept, kept_unmatched
 
 
@@ -145,10 +153,14 @@ def allocate_bitget_spot_fifo(
                 if known:
                     created, missing = consume(
                         asset=asset, quantity=known, disposed_at=sale.event.event_time,
-                        proceeds_total=sale.proceeds * known / sale.quantity, event=sale.event, lots=lots,
+                        proceeds_total=None if sale.proceeds is None else sale.proceeds * known / sale.quantity,
+                        event=sale.event, lots=lots,
                     )
-                    if missing or sum((line.quantity for line in created), Decimal("0")) != known:
+                    assigned = sum((line.quantity for line in created), Decimal("0"))
+                    assigned += sum((row.matched_quantity for row in missing), Decimal("0"))
+                    if any(row.missing_quantity or row.lot_id not in lots_by_id for row in missing) or assigned != known:
                         raise ValueError("Bitget-Spot-FIFO: Die verifizierten Kauflose decken den Verkauf nicht.")
+                    unresolved.extend(missing)
                     lines.extend(line.model_copy(update={
                         "pool_id": pool_id,
                         "acquisition_source_event_id": lots_by_id[line.lot_id].source_event_id,

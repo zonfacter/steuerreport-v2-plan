@@ -15,7 +15,7 @@ DEFAULT_OUT = Path("/workspace/steuerreport-v2-plan/var/bmf_filing_readiness")
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
-            "Build a read-only BMF filing-readiness snapshot for 2021-2025. "
+            "Build a read-only BMF filing-readiness snapshot for all available years from 2021 onward. "
             "Writes JSON artifacts only; does not change DB tax data."
         )
     )

@@ -128,7 +128,11 @@ from steuerreport_v2.domain.moonpay_receipts import MoonpayReceiptService
 from steuerreport_v2.domain.tax import (
     FIAT_TAX_EXCLUDED_ASSETS,
     LOT_ACQUISITION_EVENT_TYPES,
+    PENDING_FIFO_REASONS,
     TaxService,
+    fee_reaches_receipt,
+    pending_fifo_message,
+    pending_fifo_reason,
 )
 from steuerreport_v2.domain.tax_time import reporting_tax_year
 
@@ -263,7 +267,7 @@ def raw_backed_fifo_event_ids(store: DuckDbStore) -> set[str]:
 
 
 class WalletFifoPreviewService:
-    METHOD_VERSION = "wallet_asset_preview_v54_bound_token_accounts"
+    METHOD_VERSION = "wallet_asset_preview_v55_pending_valuations"
     EXCHANGE_INTERNAL_PRINCIPAL_CARRY_STATUSES = frozenset(
         {
             "binance_internal_earn_transfer",
@@ -379,9 +383,13 @@ class WalletFifoPreviewService:
         service_swap_evidence_dir: Path | None = None,
         service_swap_tax_mapping_config_path: Path | None = None,
         shared_preview_cache: bool = True,
+        share_year_replay: bool = False,
     ) -> None:
         self.store = store
         self.shared_preview_cache = shared_preview_cache
+        self._share_year_replay = share_year_replay
+        self._annual_replay: tuple[tuple, WalletFifoReplayState] | None = None
+        self._annual_fiat_purchase_counts: Counter[int] | None = None
         self._local_previews: dict[
             tuple[int | None, datetime | None, str | None], WalletFifoPreviewReport
         ] = {}
@@ -928,6 +936,7 @@ class WalletFifoPreviewService:
         helium_positions: tuple[HeliumFifoPosition, ...] | None = None,
     ) -> WalletFifoReplayState:
         """Replay wallet lots under the requested swap valuation scenario."""
+        self.tax_service.reset_price_lookup()
         normalized_as_of = self._normalize_as_of(as_of)
         canonical_events = self.store.list_canonical_events()
         if helium_positions is None:
@@ -1182,7 +1191,7 @@ class WalletFifoPreviewService:
                         source_pool_id=source_pool, target_pool_id=target_pool, quantity=target.quantity,
                         fee_quantity=source.fee_quantity if source.event_id in receipt_fees else Decimal("0"),
                         lots_moved=len(moved),
-                        carried_cost_basis_eur=sum((lot.cost_basis_eur_total for lot in moved), Decimal("0")),
+                        **self._carried_basis(moved),
                         status=("cross_cex_transfer_evidence_partial_with_lot_gap" if incomplete
                                 else "cross_cex_transfer_evidence_complete"),
                         source_event_id=source.event_id, target_event_id=target.event_id,
@@ -1223,7 +1232,7 @@ class WalletFifoPreviewService:
             defi_position_anchor = defi_position_by_event_id.get(event.event_id)
             if defi_position_anchor is not None:
                 if event.event_id == defi_position_anchor.target_event_id:
-                    lots_moved, carried_basis = self._fifo_basis_preview(
+                    lots_moved, carried_basis, pending = self._fifo_basis_preview(
                         lots_by_pool_asset[
                             (defi_position_anchor.pool_id, defi_position_anchor.asset)
                         ],
@@ -1242,6 +1251,7 @@ class WalletFifoPreviewService:
                             quantity=defi_position_anchor.quantity,
                             lots_moved=lots_moved,
                             carried_cost_basis_eur=carried_basis,
+                            basis_valuation_pending=bool(pending),
                             status="solana_defi_position_principal_return",
                             source_event_id=defi_position_anchor.source_event_id,
                             target_event_id=defi_position_anchor.target_event_id,
@@ -1836,8 +1846,20 @@ class WalletFifoPreviewService:
         *,
         as_of: datetime | None = None,
     ) -> WalletFifoPreviewReport:
-        state = self.replay(as_of=as_of, split_swap_values=True)
+        state = self._preview_replay(year, as_of=as_of)
         return self._preview_from_state(state, year=year)
+
+    def _preview_replay(self, year: int | None, *, as_of: datetime | None) -> WalletFifoReplayState:
+        if not self._share_year_replay or year is None or as_of is not None:
+            return self.replay(as_of=as_of, split_swap_values=True)
+        # One request, one complete chronology. A cached display may not have
+        # a bound replay yet. Always regenerate the full history in that case.
+        key = self._preview_cache_key(None)
+        if self._annual_replay is None:
+            self._annual_replay = key, self.replay(split_swap_values=True)
+        if self._annual_replay[0] != key:
+            raise ValueError("filing_readiness_inputs_changed")
+        return self._annual_replay[1]
 
     def seed_preview_cache_from_state(
         self,
@@ -1901,6 +1923,19 @@ class WalletFifoPreviewService:
                 if reporting_tax_year(item.event_time) == year
             ]
         )
+        # Die Herkunftssuche soll ausschließlich tatsächliche Bestandslücken sehen.
+        pending = [row for row in filtered_unmatched if row.reason in PENDING_FIFO_REASONS]
+        filtered_unmatched = [row for row in filtered_unmatched if row.reason not in PENDING_FIFO_REASONS]
+        pending_lots = [
+            lot for lot in state.all_lots
+            if lot.cost_basis_eur_total is None and (year is None or reporting_tax_year(lot.acquired_at) == year)
+        ]
+        pending_by_year: dict[int, set[str]] = defaultdict(set)
+        for item in pending:
+            pending_by_year[reporting_tax_year(item.event_time)].add(item.source_event_id)
+        for lot in pending_lots:
+            pending_by_year[reporting_tax_year(lot.acquired_at)].add(lot.source_event_id)
+        pending_count = sum(len(ids) for ids in pending_by_year.values())
         filtered_transfers = (
             state.transfer_traces
             if year is None
@@ -1939,6 +1974,7 @@ class WalletFifoPreviewService:
                 ),
                 *(reporting_tax_year(line.disposed_at) for line in state.tax_lines),
                 *(reporting_tax_year(item.event_time) for item in state.unmatched),
+                *pending_by_year,
                 *(
                     reporting_tax_year(item.event_time)
                     for item in state.transfer_traces
@@ -1948,13 +1984,16 @@ class WalletFifoPreviewService:
         return WalletFifoPreviewReport(
             generated_at=datetime.now(timezone.utc),
             method_version=self.METHOD_VERSION,
-            status="blocked" if filtered_unmatched else "preview",
+            status="blocked" if filtered_unmatched or pending_count else "preview",
             as_of=state.as_of,
             input_events_count=state.input_events_count,
             pools_count=state.pools_count,
             lots_count=len(state.open_lots),
             tax_lines_count=len(report_lines),
             unmatched_count=len(filtered_unmatched),
+            fifo_valuation_pending=pending_count,
+            pending_valuations=pending[:200],
+            pending_lots=pending_lots[:200],
             transfer_traces_count=len(filtered_transfers),
             unresolved_inbound_provenance_count=sum(
                 1
@@ -1991,7 +2030,7 @@ class WalletFifoPreviewService:
             global_gain_loss_eur=global_gain,
             wallet_gain_loss_eur=wallet_gain,
             delta_gain_loss_eur=wallet_gain - global_gain,
-            year_summaries=self._year_summaries(state, summary_years),
+            year_summaries=self._year_summaries(state, summary_years, pending_by_year),
             year_deltas=year_deltas,
             unmatched=filtered_unmatched[:200],
             transfer_traces=filtered_transfers[:1000],
@@ -2006,6 +2045,7 @@ class WalletFifoPreviewService:
                 "Umbuchungen bleiben innerhalb desselben wirtschaftlichen "
                 "Eigentumspools und erzeugen kein neues Los. "
                 "Die bestehenden tax_lots/tax_lines werden nicht veraendert."
+                + (" " + pending_fifo_message(pending_count) if pending_count else "")
             ),
         )
 
@@ -2013,6 +2053,7 @@ class WalletFifoPreviewService:
     def _year_summaries(
         state: WalletFifoReplayState,
         years: set[int],
+        pending_by_year: dict[int, set[str]],
     ) -> list[WalletFifoPreviewYearSummary]:
         summaries: list[WalletFifoPreviewYearSummary] = []
         for year in sorted(years):
@@ -2029,7 +2070,7 @@ class WalletFifoPreviewService:
             unmatched = [
                 item
                 for item in state.unmatched
-                if reporting_tax_year(item.event_time) == year
+                if item.reason not in PENDING_FIFO_REASONS and reporting_tax_year(item.event_time) == year
             ]
             transfers = [
                 item
@@ -2051,6 +2092,7 @@ class WalletFifoPreviewService:
                     global_tax_lines_count=len(global_lines),
                     wallet_tax_lines_count=len(wallet_lines),
                     unmatched_count=len(unmatched),
+                    fifo_valuation_pending=len(pending_by_year.get(year, set())),
                     transfer_traces_count=len(transfers),
                     unresolved_inbound_provenance_count=sum(
                         1
@@ -2146,9 +2188,7 @@ class WalletFifoPreviewService:
             target_pool_id=target_pool,
             quantity=abs(event.quantity),
             lots_moved=len(moved),
-            carried_cost_basis_eur=sum(
-                (lot.cost_basis_eur_total for lot in moved), Decimal("0")
-            ),
+            **self._carried_basis(moved),
             status="known_staking_counterparty_outbound"
             if not missing
             else "known_staking_counterparty_outbound_partial",
@@ -2208,10 +2248,7 @@ class WalletFifoPreviewService:
             target_pool_id=target_pool,
             quantity=event.quantity,
             lots_moved=len(moved),
-            carried_cost_basis_eur=(
-                sum((lot.cost_basis_eur_total for lot in moved), Decimal("0"))
-                + reward_cost_basis
-            ),
+            **self._carried_basis(moved, reward_cost_basis),
             status=(
                 "known_staking_return_with_reward_component_review"
                 if reward_quantity > 0
@@ -2486,7 +2523,7 @@ class WalletFifoPreviewService:
             target_pool_id=pool_id,
             quantity=event.quantity,
             lots_moved=1,
-            carried_cost_basis_eur=cost_basis_eur,
+            **self._carried_basis([lot]),
             status=(
                 "resolved_by_moonpay_trade_history_exact_cost_basis"
                 if evidence.strict_ready
@@ -2582,7 +2619,9 @@ class WalletFifoPreviewService:
                     asset=target_asset,
                     acquired_at=source_lot.acquired_at,
                     quantity=used * anchor.factor,
-                    cost_basis_eur_total=source_lot.cost_basis_eur_total * ratio,
+                    cost_basis_eur_total=(
+                        source_lot.cost_basis_eur_total * ratio if source_lot.cost_basis_eur_total is not None else None
+                    ),
                     source_event_id=target_event.event_id,
                     origin_lot_id=source_lot.origin_lot_id or source_lot.lot_id,
                 )
@@ -2629,9 +2668,7 @@ class WalletFifoPreviewService:
             target_pool_id=pool_id,
             quantity=target_event.quantity,
             lots_moved=len(converted),
-            carried_cost_basis_eur=sum(
-                (lot.cost_basis_eur_total for lot in converted), Decimal("0")
-            ),
+            **self._carried_basis(converted),
             status="token_redenomination"
             if not missing
             else "token_redenomination_partial",
@@ -2992,9 +3029,7 @@ class WalletFifoPreviewService:
             target_pool_id=anchor.escrow_pool_id,
             quantity=anchor.gross_quantity,
             lots_moved=len(moved),
-            carried_cost_basis_eur=sum(
-                (lot.cost_basis_eur_total for lot in moved), Decimal("0")
-            ),
+            **self._carried_basis(moved),
             status="solana_program_escrow_outbound"
             if not missing
             else "solana_program_escrow_outbound_partial",
@@ -3064,9 +3099,7 @@ class WalletFifoPreviewService:
                 quantity=anchor.return_quantity,
                 fee_quantity=anchor.fee_quantity,
                 lots_moved=len(moved),
-                carried_cost_basis_eur=sum(
-                    (lot.cost_basis_eur_total for lot in moved), Decimal("0")
-                ),
+                **self._carried_basis(moved),
                 status="solana_program_escrow_return"
                 if not missing
                 else "solana_program_escrow_return_partial",
@@ -3355,9 +3388,7 @@ class WalletFifoPreviewService:
                 quantity=anchor.transfer_quantity,
                 fee_quantity=anchor.fee_quantity,
                 lots_moved=len(moved),
-                carried_cost_basis_eur=sum(
-                    (lot.cost_basis_eur_total for lot in moved), Decimal("0")
-                ),
+                **self._carried_basis(moved),
                 status=(
                     "cross_cex_transfer_evidence_complete"
                     if not missing and evidence_complete
@@ -4145,9 +4176,7 @@ class WalletFifoPreviewService:
                     if anchor.fee_quantity > 0
                     else None,
                     lots_moved=len(moved_lots),
-                    carried_cost_basis_eur=sum(
-                        (lot.cost_basis_eur_total for lot in moved_lots), Decimal("0")
-                    ),
+                    **self._carried_basis(moved_lots),
                     status="ok" if not missing else "partial",
                     source_event_id=f"external:{anchor.tx_id}:source",
                     target_event_id=anchor.target_event_id,
@@ -5479,7 +5508,7 @@ class WalletFifoPreviewService:
         # spätere Ereignisse desselben Jahres und prüft den vollständigen Stand.
         if len(preview.transfer_traces) == preview.transfer_traces_count:
             return preview
-        state = self.replay(as_of=preview.as_of, split_swap_values=True)
+        state = self._preview_replay(year, as_of=preview.as_of)
         traces = [
             trace for trace in state.transfer_traces
             if reporting_tax_year(trace.event_time) == year
@@ -8237,7 +8266,7 @@ class WalletFifoPreviewService:
         ):
             return False
         value_eur = self.tax_service._eur_value(event)
-        return Decimal("0") < value_eur <= Decimal("1")
+        return value_eur is not None and Decimal("0") < value_eur <= Decimal("1")
 
     def _program_settlement_evidence_by_event_id(
         self,
@@ -8379,6 +8408,19 @@ class WalletFifoPreviewService:
             return None
         return integer_value if Decimal(integer_value) == decimal_value else None
 
+    def documented_fiat_purchase_count(self, year: int) -> int:
+        # Keep the original timestamps here. A replay may adjust them for transfer ordering.
+        if self._annual_fiat_purchase_counts is None:
+            counts = Counter(
+                reporting_tax_year(event.event_time)
+                for event in self.store.list_canonical_events()
+                if self._is_documented_fiat_purchase(event)
+            )
+            if self._share_year_replay:
+                self._annual_fiat_purchase_counts = counts
+            return counts[year]
+        return self._annual_fiat_purchase_counts[year]
+
     @staticmethod
     def _is_documented_fiat_purchase(event: CanonicalEvent) -> bool:
         return (
@@ -8513,7 +8555,7 @@ class WalletFifoPreviewService:
         ):
             return False
         value_eur = self.tax_service._eur_value(event)
-        return Decimal("0") < value_eur <= Decimal("1")
+        return value_eur is not None and Decimal("0") < value_eur <= Decimal("1")
 
     @classmethod
     def _solana_close_account_destinations(cls, value: object) -> set[str]:
@@ -12832,10 +12874,26 @@ class WalletFifoPreviewService:
         unmatched: list[WalletFifoPreviewUnmatched] = []
         if not self._is_tax_relevant_event(event):
             return created_lots, created_lines, unmatched
-        swap = self.tax_service._swap_tax_values(event) if split_swap_values else None
+        if fee_reaches_receipt(event):
+            given_asset, given_quantity = self.tax_service._record_receipt_conflict(event)
+            if given_asset in FIAT_TAX_EXCLUDED_ASSETS or not given_quantity:
+                unmatched.append(WalletFifoPreviewUnmatched(
+                    source_event_id=event.event_id, event_time=event.event_time, event_type=event.event_type,
+                    pool_id=consumption_pool, asset=given_asset, quantity=given_quantity,
+                    matched_quantity=given_quantity, missing_quantity=Decimal("0"),
+                    available_before=given_quantity, reason="fee_at_or_above_receipt",
+                ))
+            else:
+                _, unmatched = self._consume(
+                    event=event, pool_id=consumption_pool, asset=given_asset, quantity=given_quantity,
+                    proceeds_total=None, lots=lots_by_pool_asset[(consumption_pool, given_asset)],
+                    reason="fee_at_or_above_receipt",
+                )
+            return created_lots, created_lines, unmatched
+        swap = self.tax_service._fifo_swap_values(event, split_swap_values)
         if swap is not None:
             given_asset = swap.given_asset.upper()
-            proceeds = swap.disposal_proceeds_eur or Decimal("0")
+            proceeds = swap.disposal_proceeds_eur
             if event.quantity < 0:
                 proceeds = self.tax_service._net_disposal_value_eur(event, proceeds)
             disposal_reason = (
@@ -12853,7 +12911,7 @@ class WalletFifoPreviewService:
             )
             created_lines.extend(lines)
             unmatched.extend(missing)
-            received_quantity = self._net_acquired_quantity(
+            received_quantity = self.tax_service._net_acquired_quantity(
                 event=event, acquired_asset=swap.received_asset, gross_quantity=swap.received_quantity,
             )
             if received_quantity > 0:
@@ -12863,7 +12921,7 @@ class WalletFifoPreviewService:
                     acquired_at=event.event_time,
                     quantity=received_quantity,
                     cost_basis_eur_total=self.tax_service._trade_acquisition_cost(
-                        event, swap.acquisition_cost_eur or Decimal("0"),
+                        event, swap.acquisition_cost_eur,
                     ),
                     source_event_id=event.event_id,
                 )
@@ -12916,7 +12974,7 @@ class WalletFifoPreviewService:
             unmatched.extend(missing)
             if self._is_taxable_quote_acquisition(event):
                 quote_asset = str(event.quote_asset).upper()
-                quote_quantity = self._net_acquired_quantity(
+                quote_quantity = self.tax_service._net_acquired_quantity(
                     event=event,
                     acquired_asset=quote_asset,
                     gross_quantity=abs(event.quote_quantity or Decimal("0")),
@@ -12990,8 +13048,9 @@ class WalletFifoPreviewService:
         missing_quantity = sum(
             (item.missing_quantity for item in unmatched), Decimal("0")
         )
-        carried_cost_basis_eur = sum(
-            (lot.cost_basis_eur_total for lot in moved_lots), Decimal("0")
+        known_lots = [lot for lot in moved_lots if lot.cost_basis_eur_total is not None]
+        missing_quantity += sum(
+            (lot.quantity_total for lot in moved_lots if lot.cost_basis_eur_total is None), Decimal("0")
         )
         return (
             WalletFifoTransferTrace(
@@ -13006,7 +13065,7 @@ class WalletFifoPreviewService:
                 target_pool_id=target_pool_id,
                 quantity=quantity,
                 lots_moved=len(moved_lots),
-                carried_cost_basis_eur=carried_cost_basis_eur,
+                **self._carried_basis(moved_lots),
                 status=(
                     "exchange_internal_cross_pool_lot_carry"
                     if missing_quantity == 0
@@ -13024,7 +13083,7 @@ class WalletFifoPreviewService:
                 evidence_operation=self._internal_transfer_operation(
                     pair.source_evidence
                 ),
-                basis_lots_count=len(moved_lots),
+                basis_lots_count=len(known_lots),
                 basis_covered_quantity=quantity - missing_quantity,
                 basis_missing_quantity=missing_quantity,
             ),
@@ -13048,15 +13107,17 @@ class WalletFifoPreviewService:
         covered_quantity = Decimal("0")
         basis_lots_count = 0
         carried_cost_basis_eur = Decimal("0")
+        pending = Decimal("0")
         if event.quantity < 0:
             available_quantity = sum(
                 (lot.quantity_remaining for lot in lots), Decimal("0")
             )
             covered_quantity = min(quantity, available_quantity)
-            basis_lots_count, carried_cost_basis_eur = self._fifo_basis_preview(
+            basis_lots_count, carried_cost_basis_eur, pending = self._fifo_basis_preview(
                 lots,
                 covered_quantity,
             )
+            covered_quantity -= pending
         return WalletFifoTransferTrace(
             tx_id=str(event.tx_id or event.source_ref or f"internal:{event.event_id}"),
             asset=asset,
@@ -13066,6 +13127,7 @@ class WalletFifoPreviewService:
             quantity=quantity,
             lots_moved=0,
             carried_cost_basis_eur=carried_cost_basis_eur,
+            basis_valuation_pending=bool(pending),
             status="exchange_internal_cross_pool_pair_missing",
             source_event_id=event.event_id,
             target_event_id=event.event_id,
@@ -13101,10 +13163,12 @@ class WalletFifoPreviewService:
         )
         covered_quantity = min(quantity, available_quantity)
         missing_quantity = max(quantity - covered_quantity, Decimal("0"))
-        basis_lots_count, carried_cost_basis_eur = self._fifo_basis_preview(
+        basis_lots_count, carried_cost_basis_eur, pending = self._fifo_basis_preview(
             lots,
             covered_quantity,
         )
+        covered_quantity -= pending
+        missing_quantity += pending
         payload = dict(raw_evidence.payload)
         evidence_operation = self._payload_str_any(
             payload,
@@ -13127,6 +13191,7 @@ class WalletFifoPreviewService:
             quantity=quantity,
             lots_moved=0,
             carried_cost_basis_eur=carried_cost_basis_eur,
+            basis_valuation_pending=bool(pending),
             status=(
                 "exchange_internal_principal_carry_in_place"
                 if missing_quantity == 0
@@ -13223,9 +13288,7 @@ class WalletFifoPreviewService:
                     target_pool_id=target_pool,
                     quantity=quantity,
                     lots_moved=len(moved_lots),
-                    carried_cost_basis_eur=sum(
-                        (lot.cost_basis_eur_total for lot in moved_lots), Decimal("0")
-                    ),
+                    **self._carried_basis(moved_lots),
                     status="ok" if not missing else "partial",
                     source_event_id=source_event.event_id,
                     target_event_id=target_event.event_id,
@@ -13288,9 +13351,7 @@ class WalletFifoPreviewService:
                 target_pool_id=target_pool,
                 quantity=target_quantity,
                 lots_moved=len(moved_lots),
-                carried_cost_basis_eur=sum(
-                    (lot.cost_basis_eur_total for lot in moved_lots), Decimal("0")
-                ),
+                **self._carried_basis(moved_lots),
                 status="inferred_cross_pool"
                 if not missing
                 else "inferred_cross_pool_partial",
@@ -13332,7 +13393,7 @@ class WalletFifoPreviewService:
             target_pool_id=pool_id,
             quantity=event.quantity,
             lots_moved=1,
-            carried_cost_basis_eur=event_value_eur,
+            **self._carried_basis([lot]),
             status="unresolved_inbound_provenance",
             source_event_id=f"unresolved:{event.event_id}:source",
             target_event_id=event.event_id,
@@ -13378,7 +13439,7 @@ class WalletFifoPreviewService:
                 if source_lot.quantity_total
                 else Decimal("0")
             )
-            carried_basis = source_lot.cost_basis_eur_total * ratio
+            carried_basis = source_lot.cost_basis_eur_total * ratio if source_lot.cost_basis_eur_total is not None else None
             source_lot.quantity_remaining -= used_quantity
             target_lot = self._lot_from_values(
                 pool_id=self._pool_id(target_event),
@@ -13397,12 +13458,24 @@ class WalletFifoPreviewService:
         return moved, unmatched
 
     @staticmethod
+    def _carried_basis(
+        lots: list[WalletFifoPreviewLot], extra: Decimal = Decimal("0"),
+    ) -> dict[str, Decimal | bool]:
+        """Nur belegte Anteile summieren. Die einzelnen Lose behalten den offenen Kostenwert."""
+        values = [lot.cost_basis_eur_total for lot in lots if lot.cost_basis_eur_total is not None]
+        return {
+            "carried_cost_basis_eur": sum(values, extra),
+            "basis_valuation_pending": len(values) != len(lots),
+        }
+
+    @staticmethod
     def _documented_transfer_basis(
         lots: list[WalletFifoPreviewLot], quantity: Decimal, original_events: set[str],
     ) -> dict[str, int | Decimal]:
         documented = [
             lot for lot in lots
-            if lot.source_event_id in original_events and lot.cost_basis_eur_total > 0
+            if lot.source_event_id in original_events and lot.cost_basis_eur_total is not None
+            and lot.cost_basis_eur_total > 0
         ]
         covered = sum((lot.quantity_total for lot in documented), Decimal("0"))
         return {
@@ -13415,21 +13488,25 @@ class WalletFifoPreviewService:
     def _fifo_basis_preview(
         lots: deque[WalletFifoPreviewLot],
         quantity: Decimal,
-    ) -> tuple[int, Decimal]:
+    ) -> tuple[int, Decimal, Decimal]:
         remaining = quantity
         lots_count = 0
         cost_basis = Decimal("0")
+        pending = Decimal("0")
         for lot in lots:
             if remaining <= 0:
                 break
             used = min(remaining, lot.quantity_remaining)
             if used <= 0:
                 continue
-            lots_count += 1
-            ratio = used / lot.quantity_total if lot.quantity_total else Decimal("0")
-            cost_basis += lot.cost_basis_eur_total * ratio
+            if lot.cost_basis_eur_total is None:
+                pending += used
+            else:
+                lots_count += 1
+                ratio = used / lot.quantity_total if lot.quantity_total else Decimal("0")
+                cost_basis += lot.cost_basis_eur_total * ratio
             remaining -= used
-        return lots_count, cost_basis
+        return lots_count, cost_basis, pending
 
     def _consume(
         self,
@@ -13438,7 +13515,7 @@ class WalletFifoPreviewService:
         pool_id: str,
         asset: str,
         quantity: Decimal,
-        proceeds_total: Decimal,
+        proceeds_total: Decimal | None,
         lots: deque[WalletFifoPreviewLot],
         reason: str,
     ) -> tuple[list[WalletFifoPreviewLine], list[WalletFifoPreviewUnmatched]]:
@@ -13469,14 +13546,22 @@ class WalletFifoPreviewService:
                 if lot.quantity_total
                 else Decimal("0")
             )
+            proceeds = proceeds_total * (used_quantity / quantity) if proceeds_total is not None else None
+            lot.quantity_remaining -= used_quantity
+            quantity_to_sell -= used_quantity
+            if lot.quantity_remaining == 0:
+                lots.popleft()
+            pending = pending_fifo_reason(event, lot.cost_basis_eur_total, proceeds)
+            if pending:
+                unmatched.append(WalletFifoPreviewUnmatched(
+                    source_event_id=event.event_id, event_time=event.event_time, event_type=event.event_type,
+                    pool_id=pool_id, asset=asset, quantity=used_quantity, matched_quantity=used_quantity,
+                    missing_quantity=Decimal("0"), available_before=available_before,
+                    reason=pending, lot_id=lot.lot_id, acquisition_source_event_id=lot.source_event_id,
+                    proceeds_total_eur=proceeds,
+                ))
+                continue
             acquisition_cost = lot.cost_basis_eur_total * lot_ratio
-            proceeds = (
-                proceeds_total * (used_quantity / quantity)
-                if quantity
-                else Decimal("0")
-            )
-            remaining = lot.quantity_remaining - used_quantity
-            lot.quantity_remaining = remaining
             created.append(
                 WalletFifoPreviewLine(
                     tax_line_id=str(uuid4()),
@@ -13497,9 +13582,6 @@ class WalletFifoPreviewService:
                     origin_lot_id=lot.origin_lot_id,
                 )
             )
-            quantity_to_sell -= used_quantity
-            if lot.quantity_remaining == 0:
-                lots.popleft()
         return created, unmatched
 
     def _process_binance_locked_redemption_loss(
@@ -13518,6 +13600,7 @@ class WalletFifoPreviewService:
         remaining = quantity
         lots_count = 0
         removed_basis = Decimal("0")
+        basis_pending = False
         eligible_lots = [
             lot for lot in lots if lot.source_event_id in reward_event_ids
         ]
@@ -13533,7 +13616,10 @@ class WalletFifoPreviewService:
                 if lot.quantity_total
                 else Decimal("0")
             )
-            removed_basis += lot.cost_basis_eur_total * ratio
+            if lot.cost_basis_eur_total is None:
+                basis_pending = True
+            else:
+                removed_basis += lot.cost_basis_eur_total * ratio
             lot.quantity_remaining -= used_quantity
             remaining -= used_quantity
             lots_count += 1
@@ -13571,6 +13657,7 @@ class WalletFifoPreviewService:
             fee_quantity=quantity,
             lots_moved=lots_count,
             carried_cost_basis_eur=removed_basis,
+            basis_valuation_pending=basis_pending,
             status=(
                 "binance_locked_redemption_reward_clawback"
                 if remaining == 0
@@ -13650,9 +13737,9 @@ class WalletFifoPreviewService:
         return deltas
 
     def _lot_from_event(
-        self, event: CanonicalEvent, pool_id: str, cost_basis: Decimal
+        self, event: CanonicalEvent, pool_id: str, cost_basis: Decimal | None
     ) -> WalletFifoPreviewLot:
-        quantity = self._net_acquired_quantity(
+        quantity = self.tax_service._net_acquired_quantity(
             event=event,
             acquired_asset=event.asset.upper(),
             gross_quantity=event.quantity,
@@ -13671,26 +13758,10 @@ class WalletFifoPreviewService:
         event: CanonicalEvent,
         *,
         prefer_received_asset: bool = False,
-    ) -> Decimal:
+    ) -> Decimal | None:
         if event.event_type == "trade" and event.quantity < 0:
             return self.tax_service._disposal_value_eur(event)
         return self.tax_service._eur_value(event, prefer_received_asset=prefer_received_asset, record=True)
-
-    @staticmethod
-    def _net_acquired_quantity(
-        *,
-        event: CanonicalEvent,
-        acquired_asset: str,
-        gross_quantity: Decimal,
-    ) -> Decimal:
-        if (
-            gross_quantity > 0
-            and event.fee_asset
-            and event.fee_quantity
-            and event.fee_asset.upper() == acquired_asset.upper()
-        ):
-            return max(gross_quantity - abs(event.fee_quantity), Decimal("0"))
-        return gross_quantity
 
     def _lot_from_values(
         self,
@@ -13699,7 +13770,7 @@ class WalletFifoPreviewService:
         asset: str,
         acquired_at: datetime,
         quantity: Decimal,
-        cost_basis_eur_total: Decimal,
+        cost_basis_eur_total: Decimal | None,
         source_event_id: str,
         origin_lot_id: str | None = None,
     ) -> WalletFifoPreviewLot:

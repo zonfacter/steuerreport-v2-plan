@@ -215,6 +215,7 @@ def test_existing_warningless_manifest_keeps_archive_integrity_binding(tmp_path)
     assert original_pdf is not None
     payload = manifest.model_dump(mode="json", exclude={"manifest_sha256"})
     technical_status = payload["technical_status"]
+    payload.pop("fifo_valuation_pending")
     technical_status.pop("warnings")
     technical_status.update(status="blocked", technical_export_allowed=False)
     digest = hashlib.sha256(json.dumps(
@@ -233,6 +234,7 @@ def test_existing_warningless_manifest_keeps_archive_integrity_binding(tmp_path)
     loaded = service.get(2024, manifest.artifact_id)
     assert loaded is not None
     assert loaded.manifest.technical_status.status == "blocked"
+    assert loaded.manifest.fifo_valuation_pending is None
     assert loaded.manifest.technical_status.warnings == []
     assert service.get_pdf_bytes(2024, manifest.artifact_id, 1) == original_pdf
     assert service.get_manifest_bytes(2024, manifest.artifact_id)[1] == legacy.encode("utf-8")

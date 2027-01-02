@@ -1,4 +1,4 @@
-# Importformate und Spaltenlayouts (0.2.0rc62)
+# Importformate und Spaltenlayouts (0.2.0rc63)
 
 Generiert aus den tatsaechlichen Importprofilen. Keine Zusage fuer beliebige Exporte eines Anbieters.
 
@@ -16,7 +16,7 @@ Generiert aus den tatsaechlichen Importprofilen. Keine Zusage fuer beliebige Exp
 
 - Zeitpunkt: empfohlen 2025-01-15T10:00:00Z oder 2025-01-15T11:00:00+01:00. Beide Beispiele meinen denselben Zeitpunkt. Weitere erkannte Formen sind YYYY-MM-DD HH:MM:SS, YYYY/MM/DD HH:MM:SS, DD.MM.YYYY HH:MM:SS und DD.MM.YYYY HH:MM. Ohne Offset gilt normalerweise UTC. Im gefuehrten Bitget-Import muss eine Exportzeitzone ausgewaehlt werden; niedrigstufige Altpfade behalten UTC+8 nur als nicht verifizierten Fallback. Erkannte UTC+/-Angaben in Spaltennamen, bei Binance auch im Dateinamen, koennen die Standardzeitzone vorgeben. Bewahren Sie diese Angaben im Original auf. Unix-Sekunden/-Millisekunden nicht als allgemein unterstuetzt voraussetzen. Ein Datum ohne Uhrzeit ersetzt keine genaue Ausfuehrungszeit.
 
-- Zahlen: vorzugsweise Dezimalpunkt ohne Tausendertrennzeichen, z. B. 0.001 oder -25.50; Dezimalkomma nur mit korrekt getrennten/quotierten Feldern. Keine Waehrungszeichen oder Textzusatz in eigenen Mengenfeldern. Mengen, Handelsgegenwert und Preis je Token sind verschiedene Groessen. Vorzeichen aus dem Beleg erhalten; type kann die Richtung zusaetzlich bestimmen. Ein positiver Zufluss ist nicht automatisch Einkommen, Handelsvolumen keine EUR-Auszahlung.
+- Schreiben Sie Zahlen in eigenen Tabellen ohne Tausendertrennzeichen, etwa 1234.56 oder -25.50. Ein Dezimalkomma benötigt bei Komma als Feldtrenner Anführungszeichen. Die Vorschau nennt problematische Zeilen bei Menge, Gegenmenge oder Gebühr. Keine Waehrungszeichen oder Textzusatz in eigenen Mengenfeldern. Mengen, Handelsgegenwert und Preis je Token sind verschiedene Groessen. Vorzeichen aus dem Beleg erhalten; type kann die Richtung zusaetzlich bestimmen. Ein positiver Zufluss ist nicht automatisch Einkommen, Handelsvolumen keine EUR-Auszahlung.
 
 - Fuer eine vollstaendige Auswertung: Konto/Wallet, Original-ID, Ereignisart, beide Handelsseiten, Gebuehren und benoetigte historische Preise/Anschaffungen belegen. Fehlende Anschaffungswerte oder Preise nicht erfinden und nicht beliebig in quote_quantity eintragen. Die Technik kann ohne diese Angaben Zeilen lesen, waehrend die steuerliche Auswertung offen bleibt. Getrennte Exporte von Trades, Transfers, Rewards und Derivaten gemeinsam auf Vollstaendigkeit und Ueberschneidungen pruefen.
 

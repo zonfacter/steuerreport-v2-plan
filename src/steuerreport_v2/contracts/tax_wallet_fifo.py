@@ -14,7 +14,7 @@ class WalletFifoPreviewLot(BaseModel):
     acquired_at: datetime
     quantity_total: Decimal
     quantity_remaining: Decimal
-    cost_basis_eur_total: Decimal
+    cost_basis_eur_total: Decimal | None
     source_event_id: str
     origin_lot_id: str | None = None
 
@@ -46,6 +46,10 @@ class WalletFifoPreviewUnmatched(BaseModel):
     matched_quantity: Decimal
     missing_quantity: Decimal
     reason: str
+    lot_id: str | None = None
+    acquisition_source_event_id: str | None = None
+    proceeds_total_eur: Decimal | None = None
+    available_before: Decimal | None = None
 
 
 class WalletFifoTransferTrace(BaseModel):
@@ -72,6 +76,7 @@ class WalletFifoTransferTrace(BaseModel):
     basis_lots_count: int = 0
     basis_covered_quantity: Decimal = Decimal("0")
     basis_missing_quantity: Decimal = Decimal("0")
+    basis_valuation_pending: bool = False
 
 
 class WalletFifoInternalTransferCarryReport(BaseModel):
@@ -112,6 +117,7 @@ class WalletFifoPreviewYearSummary(BaseModel):
     global_tax_lines_count: int = 0
     wallet_tax_lines_count: int = 0
     unmatched_count: int = 0
+    fifo_valuation_pending: int = 0
     transfer_traces_count: int = 0
     unresolved_inbound_provenance_count: int = 0
 
@@ -126,6 +132,9 @@ class WalletFifoPreviewReport(BaseModel):
     lots_count: int = 0
     tax_lines_count: int = 0
     unmatched_count: int = 0
+    fifo_valuation_pending: int = 0
+    pending_valuations: list[WalletFifoPreviewUnmatched] = Field(default_factory=list)
+    pending_lots: list[WalletFifoPreviewLot] = Field(default_factory=list)
     transfer_traces_count: int = 0
     unresolved_inbound_provenance_count: int = 0
     internal_transfer_carry_count: int = 0

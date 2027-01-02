@@ -2752,7 +2752,10 @@ class PortfolioService:
             ),
             Decimal("0"),
         )
-        cost_basis_total = sum((lot.cost_basis_eur for lot in unrealized_lots), Decimal("0"))
+        cost_basis_total = (
+            None if any(lot.cost_basis_eur is None for lot in unrealized_lots)
+            else sum((lot.cost_basis_eur for lot in unrealized_lots), Decimal("0"))
+        )
         return PortfolioSeparationReport(
             label=virtual_wallet.label,
             cutoff_date=virtual_wallet.cutoff_date,
@@ -2768,7 +2771,9 @@ class PortfolioService:
             ),
             cost_basis_eur_total=cost_basis_total,
             current_value_eur_total=current_value_total,
-            unrealized_gain_loss_eur_total=current_value_total - cost_basis_total,
+            unrealized_gain_loss_eur_total=(
+                current_value_total - cost_basis_total if cost_basis_total is not None else None
+            ),
             grafana_hint=(
                 "Grafana kann diesen JSON-Endpunkt mit dem JSON-API-Plugin lesen. "
                 "Zeitachse: trend[].date, Wert: trend[].total_value_eur. "
@@ -2884,7 +2889,7 @@ class PortfolioService:
                 continue
             allocated_quantity = min(lot.quantity_remaining, remaining_virtual_quantity)
             remaining_virtual_quantities[lot.asset] = remaining_virtual_quantity - allocated_quantity
-            cost_basis = lot.cost_basis_eur_total * (allocated_quantity / lot.quantity_total)
+            cost_basis = TaxService._remaining_cost_basis(lot, allocated_quantity)
             price = fiat_price_point(lot.asset, valuation_at) or prices.get(lot.asset.upper())
             quality = self._price_quality(lot.asset, price, valuation_at)
             current_value = allocated_quantity * price.price_eur if price is not None else None
@@ -2898,7 +2903,7 @@ class PortfolioService:
                     cost_basis_eur=cost_basis,
                     current_value_eur=current_value,
                     unrealized_gain_loss_eur=current_value - cost_basis
-                    if current_value is not None
+                    if current_value is not None and cost_basis is not None
                     else None,
                     price_eur=price.price_eur if price is not None else None,
                     price_source=price.source if price is not None else None,

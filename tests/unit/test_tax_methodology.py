@@ -21,6 +21,7 @@ from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.tax import TaxService
 from steuerreport_v2.domain.filing_binding import BINDING_VERSION, current_filing_binding, snapshot_binding_status
 from steuerreport_v2.domain.tax_methodology import TaxMethodologyService
+from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.domain.tax_wallet_fifo import WalletFifoPreviewService
 from steuerreport_v2.domain.tax_years import TaxYearService
 from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
@@ -375,7 +376,7 @@ def test_bmf_filing_readiness_snapshot_defaults_to_database_state_volume(tmp_pat
         methodology="synthetic state-volume path test",
     )
 
-    latest = service.write_bmf_filing_readiness_snapshot()
+    latest = service.write_bmf_filing_readiness_snapshot(scope="years_2021_2025")
 
     assert latest == state_root / "var/bmf_filing_readiness/latest_bmf_filing_readiness_2021_2025.json"
     assert latest.is_file()
@@ -523,7 +524,9 @@ def test_bmf_finalization_matrix_endpoint(tmp_path):
     )
 
     assert response.status_code == 200
-    assert response.json()["data"]["available_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert response.json()["data"]["available_years"] == list(
+        range(2021, reporting_tax_year(datetime.now(timezone.utc)) + 1)
+    )
 
 
 def test_bmf_submission_guide_combines_finalization_and_closure(tmp_path):
@@ -616,7 +619,9 @@ def test_bmf_submission_guide_endpoint(tmp_path):
 
     assert response.status_code == 200
     payload = response.json()["data"]
-    assert payload["available_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert payload["available_years"] == list(
+        range(2021, reporting_tax_year(datetime.now(timezone.utc)) + 1)
+    )
     assert "ascii_table" in payload
 
 
@@ -746,7 +751,9 @@ def test_bmf_prior_filing_comparison_endpoint(tmp_path):
     assert response.status_code == 200
     payload = response.json()["data"]
     assert payload["setting_key"] == "tax.prior_filing.declared_amounts"
-    assert payload["available_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert payload["available_years"] == list(
+        range(2021, reporting_tax_year(datetime.now(timezone.utc)) + 1)
+    )
 
 
 def test_bmf_prior_filing_declared_amounts_write_roundtrip(tmp_path):
@@ -880,7 +887,9 @@ def test_bmf_amendment_worklist_endpoint(tmp_path):
 
     assert response.status_code == 200
     payload = response.json()["data"]
-    assert payload["available_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert payload["available_years"] == list(
+        range(2021, reporting_tax_year(datetime.now(timezone.utc)) + 1)
+    )
     assert "years" in payload
 
 
@@ -1683,7 +1692,7 @@ def test_filing_binding_tracks_only_referenced_solana_rpc_originals(tmp_path, mo
     assert current_filing_binding(store) == missing
 
 
-@pytest.mark.parametrize("scope", ["years_2021_2025", "years_2021_2026"])
+@pytest.mark.parametrize("scope", ["years_2021_2025", "years_2021_2026", "available_years"])
 def test_filing_readiness_snapshot_rejects_stale_expected_binding(
     tmp_path, monkeypatch, scope
 ):

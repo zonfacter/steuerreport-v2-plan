@@ -44,7 +44,7 @@ from steuerreport_v2.domain.pionex_reconciliation import (
     PionexHntReconciliationService,
 )
 from steuerreport_v2.domain.price_lookup import fiat_price_point
-from steuerreport_v2.domain.tax import TaxService
+from steuerreport_v2.domain.tax import TaxService, fee_reaches_receipt, pending_fifo_message
 from steuerreport_v2.domain.tax_time import reporting_tax_year
 from steuerreport_v2.domain.valuation import PriceCoverageService, PriceQualityService
 from steuerreport_v2.importers.bitget_cross_margin import CROSS_MARGIN_TRADE_PREFIX
@@ -217,6 +217,14 @@ class ReviewService:
             fee_marker = con.execute("select value_json from admin_settings where key='tax.fee_accounting_binding'").fetchone()
             fee_line_quantities = {(event_id, asset.upper()): quantity for event_id, asset, quantity in con.execute(
                 "select source_event_id,asset,sum(quantity) from tax_lines group by 1,2").fetchall()}
+            if "lot_id" in {row[0] for row in con.execute("describe tax_unmatched_disposals").fetchall()}:
+                # Zugeordnete, noch nicht bewertete Lose sind bereits verbraucht.
+                for event_id, asset, quantity in con.execute("""
+                    select source_event_id,asset,sum(matched_quantity) from tax_unmatched_disposals
+                    where lot_id is not null and missing_quantity = 0 group by 1,2
+                """).fetchall():
+                    key = (event_id, asset.upper())
+                    fee_line_quantities[key] = fee_line_quantities.get(key, Decimal("0")) + quantity
             carried_quantities = dict(con.execute("select source_event_id,sum(quantity_total) from tax_lots group by 1").fetchall())
         has_current_fee_run = fee_marker is not None and fee_marker[0] == json.dumps(fee_service.fee_input_binding())
         for conversion in conversion_report["ready"]:
@@ -228,6 +236,13 @@ class ReviewService:
         for event in origin_events:
             fee = fee_service.trade_fee_accounting(event)
             if fee is None:
+                continue
+            if fee_reaches_receipt(event):
+                issues.append(ReviewIssue(
+                    code="fee_at_or_above_receipt", severity="high", scope=f"event:{event.event_id}",
+                    blocks_export=True, tax_year=reporting_tax_year(event.event_time),
+                    message="Die Gebühr erreicht oder übersteigt den Zugang. Bruttomenge und Abzug im Original prüfen.",
+                ))
                 continue
             expected_quantity = fee.quantity
             if fee.separate_disposal:
@@ -248,7 +263,8 @@ class ReviewService:
                 issues.append(ReviewIssue(code="fee_token_valuation_missing", severity="high",
                     scope=f"event:{event.event_id}", blocks_export=True, tax_year=reporting_tax_year(event.event_time),
                     message="Gebuehren-Token wurde mengenmaessig verbraucht, sein historischer EUR-Wert fehlt. Ein vorlaeufiger Nullerloes ist kein belegter Nullwert."))
-            if fee.allocation == "disposal_cost" and fee_service._disposal_value_eur(event) < 0:
+            if (fee.allocation == "disposal_cost"
+                    and (net_value := fee_service._disposal_value_eur(event)) is not None and net_value < 0):
                 issues.append(ReviewIssue(code="negative_net_disposal_proceeds", severity="high",
                     scope=f"event:{event.event_id}", blocks_export=True, tax_year=reporting_tax_year(event.event_time),
                     message="Verkaufskosten uebersteigen den Erloes. Nettoerloes und Gebuehrenbeleg fachlich pruefen."))
@@ -376,6 +392,14 @@ class ReviewService:
                 )
 
         tax_summary = TaxService(self.store).latest_summary()
+        if tax_summary is not None:
+            for year, count in TaxService(self.store).pending_valuations_by_year().items():
+                active = year not in self._closed_tax_years()
+                issues.append(ReviewIssue(
+                    code="fifo_valuation_pending", severity="high", message=pending_fifo_message(count),
+                    scope=f"tax:fifo:valuation:year:{year}", tax_year=year,
+                    blocks_export=active, is_current_scope=active,
+                ))
         if tax_summary is not None and tax_summary.unmatched_disposals > 0:
             unmatched = TaxService(self.store).list_unmatched_disposals()
             years = sorted({reporting_tax_year(item.event_time) for item in unmatched})
@@ -388,15 +412,15 @@ class ReviewService:
                 detail = (
                     f" Erstes Ereignis: {first.asset} "
                     f"{first.quantity} am {first.event_time.isoformat()} "
-                    f"auf {first.account or '-'}; fehlend {first.missing_quantity}."
+                    f"auf {first.account or '-'}."
+                    + (f" Davon fehlend {first.missing_quantity}." if first.missing_quantity else "")
                 )
             issues.append(
                 ReviewIssue(
                     code="unmatched_tax_disposal",
                     severity="high",
                     message=(
-                        f"{tax_summary.unmatched_disposals} Verkauf/Abgang "
-                        "konnte keinem FIFO-Lot zugeordnet werden."
+                        f"{tax_summary.unmatched_disposals} offene FIFO-Zuordnungen oder Bewertungen."
                         f"{detail}"
                     ),
                     scope=f"tax:fifo:year:{tax_year}" if tax_year is not None else "tax:fifo",
@@ -414,7 +438,7 @@ class ReviewService:
                     severity="high",
                     message=(
                         f"{zero_cost_lots} FIFO-Lot(s) haben 0 EUR "
-                        "Anschaffungskosten. Bewertung oder Quellwert fehlt."
+                        "Anschaffungskosten. Nullansatz anhand des Originalbelegs prüfen."
                     ),
                     scope="tax:fifo",
                     blocks_export=True,
@@ -429,7 +453,7 @@ class ReviewService:
                     severity="high",
                     message=(
                         f"{zero_proceeds_lines} Steuerzeile(n) haben 0 EUR "
-                        "Verkaufserloes. Quote- oder Asset-Bewertung fehlt."
+                        "Verkaufserlös. Nullansatz anhand des Originalbelegs prüfen."
                     ),
                     scope="tax:fifo",
                     blocks_export=True,

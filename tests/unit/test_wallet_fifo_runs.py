@@ -4,6 +4,7 @@ import gzip
 import json
 
 from fastapi.testclient import TestClient
+import pytest
 
 from steuerreport_v2.api.app import create_app
 from steuerreport_v2.contracts.events import CanonicalEvent, CanonicalEventCreate
@@ -1856,8 +1857,14 @@ def test_wallet_fifo_carries_owned_legacy_staking_principal_and_marks_excess_rew
     )
 
 
-def test_wallet_fifo_assigns_documented_opening_balance_to_owned_exchange_pool(tmp_path):
+@pytest.mark.parametrize("with_price", [False, True])
+def test_wallet_fifo_assigns_documented_opening_balance_to_owned_exchange_pool(tmp_path, with_price):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    if with_price:
+        store.add_price_point(PricePointCreate(
+            asset="USDT", price_eur=Decimal("1"), source="synthetic:historical",
+            priced_at=datetime(2023, 3, 10, tzinfo=timezone.utc),
+        ))
     store.add_canonical_events(
         [
             CanonicalEventCreate(
@@ -1883,7 +1890,12 @@ def test_wallet_fifo_assigns_documented_opening_balance_to_owned_exchange_pool(t
 
     state = WalletFifoPreviewService(store).replay()
 
-    assert state.unmatched == []
+    if with_price:
+        assert state.unmatched == []
+    else:
+        [pending] = state.unmatched
+        assert pending.reason == "missing_disposal_proceeds" and pending.missing_quantity == 0
+        assert state.open_lots[0].cost_basis_eur_total is None
     opening_trace = next(
         trace for trace in state.transfer_traces if trace.status == "resolved_by_documented_opening_balance"
     )

@@ -62,6 +62,7 @@ class TaxYearPdfReportManifest(BaseModel):
     derivative_line_count: int = Field(ge=0)
     derivative_missing_price_count: int = Field(ge=0)
     unmatched_disposals: int | None = Field(ge=0)
+    fifo_valuation_pending: int | None = Field(default=None, ge=0)
     missing_price_groups: int = Field(ge=0)
     sections: list[str]
     source_read_models: list[str]

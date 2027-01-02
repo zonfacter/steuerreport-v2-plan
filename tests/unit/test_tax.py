@@ -519,7 +519,8 @@ def test_fifo_creates_non_stable_quote_asset_lot_for_crypto_sale(tmp_path):
     assert result.tax_lines[0].disposal_proceeds_eur == Decimal("27.000000000000000000")
     lots_by_asset = {lot.asset: lot for lot in result.lots}
     assert lots_by_asset["SOL"].quantity_total == Decimal("0.300000000000000000")
-    assert lots_by_asset["SOL"].cost_basis_eur_total == Decimal("0")
+    assert lots_by_asset["SOL"].cost_basis_eur_total is None
+    assert next(lot for lot in TaxService(store).list_tax_lots() if lot.asset == "SOL").cost_basis_eur_total is None
 
 
 def test_fifo_values_quote_asset_disposal_with_received_stable_asset_value(tmp_path):

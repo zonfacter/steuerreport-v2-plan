@@ -1,6 +1,6 @@
 {
   "name": "steuerreport-v2-frontend",
-  "version": "0.2.0-rc.62",
+  "version": "0.2.0-rc.63",
   "private": true,
   "type": "module",
   "engines": {

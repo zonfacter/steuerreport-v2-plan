@@ -13,7 +13,8 @@ from steuerreport_v2.contracts.imports import CsvImportPreview, ImportBatch
 from steuerreport_v2.importers.bitget_account_overlap import bitget_overlap_reason
 from steuerreport_v2.importers.bitget_products import bitget_filename_scope_error
 from steuerreport_v2.importers.bitget_trade_evidence import apply_bitget_trade_evidence_columns
-from steuerreport_v2.importers.csv_raw_importer import CsvRawImporter
+from steuerreport_v2.importers.csv_raw_importer import CsvDictReader, CsvRawImporter
+from steuerreport_v2.importers.csv_numbers import CsvNumberError, csv_number_errors
 from steuerreport_v2.importers.bitget_csv import (
     BitgetCsvStructureError,
     validate_booking_columns,
@@ -71,10 +72,11 @@ class FileRawImporter:
         if (source == "bitget" and not product_error
                 and (scope_error := self.csv_importer._bitget_preview_scope_error(columns, connection_id, import_context))):
             blocking_reasons.append(scope_error)
-        if not product_error and (validate_row := self.csv_importer._bitget_row_validator(source, import_context)) is not None:
-            blocking_reasons.extend(
-                reason for index, row in enumerate(rows, start=1) for reason in validate_row(row, index)
-            )
+        validate_row = None if product_error else self.csv_importer._bitget_row_validator(source, import_context)
+        for index, row in enumerate(rows, start=1):
+            blocking_reasons.extend(csv_number_errors(source, row, index))
+            if validate_row is not None:
+                blocking_reasons.extend(validate_row(row, index))
         if source == "bitget" and duplicate is None and not blocking_reasons:
             reason = bitget_overlap_reason(
                 self.csv_importer.store,
@@ -157,7 +159,7 @@ class FileRawImporter:
     ) -> tuple[list[dict[str, str | None]], list[str], str, str | None, list[str]]:
         try:
             return self._parse_rows_from_bytes(filename, content, sheet_name, source)
-        except BitgetCsvStructureError:
+        except (BitgetCsvStructureError, CsvNumberError):
             raise
         except Exception:
             raise ValueError("Datei konnte nicht gelesen werden. UTF-8-CSV oder eine gueltige Excel-Datei und das Tabellenblatt pruefen.") from None
@@ -218,10 +220,8 @@ class FileRawImporter:
                 extra_values = row[len(header) :]
                 if is_bitget:
                     validate_extra_values(extra_values, row_number)
-                if any(value.strip() for value in extra_values):
-                    raise ValueError(
-                        f"CSV-Zeile {row_number} enthaelt nichtleere Felder hinter der Kopfzeile."
-                    )
+                else:
+                    CsvDictReader.check_extra_fields(extra_values, row_number)
                 row = row[: len(header)]
             if is_bitget and len(row) < len(header):
                 validate_missing_columns(header[len(row) :], row_number)
@@ -252,9 +252,11 @@ class FileRawImporter:
                     selected_sheet = candidate_sheet
                     detected = candidate
                     break
-        frame = pd.read_excel(excel, sheet_name=selected_sheet, dtype=object)
-        if detected is not None:
-            frame = detected
+        frame = detected
+        if frame is None:
+            frame = pd.read_excel(
+                excel, sheet_name=selected_sheet, dtype=object, keep_default_na=False, na_values=[""]
+            )
         frame = frame.where(pd.notna(frame), None)
         columns = [str(column) for column in frame.columns]
         rows = [
@@ -268,7 +270,11 @@ class FileRawImporter:
         excel: pd.ExcelFile,
         sheet_name: str,
     ) -> pd.DataFrame | None:
-        raw = pd.read_excel(excel, sheet_name=sheet_name, header=None, dtype=object)
+        # Nur leere Zellen sind fehlend. Ein wörtliches „NaN“ muss vor der
+        # Auswahl einer alternativen Mengenspalte als Zeilenfehler erkennbar sein.
+        raw = pd.read_excel(
+            excel, sheet_name=sheet_name, header=None, dtype=object, keep_default_na=False, na_values=[""]
+        )
         embedded_csv = self._embedded_csv_frame(raw)
         if embedded_csv is not None:
             return embedded_csv
@@ -338,8 +344,11 @@ class FileRawImporter:
         header = {part.strip() for part in lines[0].split(",")}
         if not (header & {"Hotspot Name", "Date", "Mining Rewards HNT", "Sender", "Receiver"}):
             return None
-        frame = pd.read_csv(StringIO("\n".join(lines)), dtype=object)
-        return frame.where(pd.notna(frame), None)
+        # Pandas kann ein überzähliges Feld als Zeilenindex übernehmen.
+        # Für eingebettete CSV gilt dieselbe Breitenprüfung wie für Einzeldateien.
+        reader = CsvDictReader(StringIO("\n".join(lines)), delimiter=",")
+        frame = pd.DataFrame(list(reader), columns=reader.fieldnames, dtype=object)
+        return frame.replace("", None)
 
     def _stringify_row(self, row: dict[str, Any]) -> dict[str, str | None]:
         result: dict[str, str | None] = {}

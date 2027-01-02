@@ -47,6 +47,7 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
       let data = {};
       if (url.pathname === "/api/v1/workspace/status") data = {
         dashboard_sources: url.searchParams.get("include_dashboard_sources") === "true" ? [] : undefined,
+        available_years: [2018, 2024, 2025, 2026, 2027, 2034],
         year: Number(url.searchParams.get("year")), balance_entries: 1, events_count: 1, owned_sources_count: 1,
         dimensions: {}, next_section: "sources", next_action: "Prüfen", summary: "Test", final_available: false
       };
@@ -98,6 +99,10 @@ test("ledger history keeps its year and portfolio coverage stays separate from p
     await page.waitForFunction((year) => new URLSearchParams(location.hash.split("?")[1]).get("history_year") === year, String(current));
     await page.getByText("Stichtag:", { exact: false }).waitFor();
     assert.equal(await page.getByLabel("Gemeinsames Steuerjahr").inputValue(), "2024");
+    const taxYear = page.getByLabel("Gemeinsames Steuerjahr");
+    await taxYear.getByRole("option", { name: "2034" }).waitFor({ state: "attached" });
+    assert.equal(await taxYear.getByRole("option", { name: "2018" }).count(), 1);
+    assert.equal(await taxYear.getByRole("option", { name: "2027" }).count(), 1);
     assert.equal(await historyYear.inputValue(), String(current));
     assert.ok(requests.some((url) => url.pathname.endsWith("/value-history") && url.searchParams.get("from_date") === `${current}-01-01` && !url.searchParams.has("to_date")));
     assert.equal(await page.getByText("999,00 EUR", { exact: false }).count(), 0);

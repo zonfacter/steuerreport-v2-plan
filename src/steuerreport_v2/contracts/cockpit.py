@@ -25,8 +25,8 @@ class CockpitTopAsset(BaseModel):
     price_status: str
     accounts: int
     value_basis: str = "ledger"
-    open_cost_basis_eur: Decimal = Decimal("0")
-    unrealized_return_eur: Decimal = Decimal("0")
+    open_cost_basis_eur: Decimal | None = Decimal("0")
+    unrealized_return_eur: Decimal | None = Decimal("0")
     unrealized_return_pct: Decimal | None = None
     performance_status: str = "unknown"
     price_sources: list[str] = Field(default_factory=list)
@@ -79,8 +79,8 @@ class CockpitPortfolioPerformance(BaseModel):
     display_value_basis: str = "calculated_ledger"
     live_value_eur: Decimal | None = None
     calculated_value_eur: Decimal = Decimal("0")
-    open_cost_basis_eur: Decimal = Decimal("0")
-    unrealized_return_eur: Decimal = Decimal("0")
+    open_cost_basis_eur: Decimal | None = Decimal("0")
+    unrealized_return_eur: Decimal | None = Decimal("0")
     unrealized_return_pct: Decimal | None = None
     net_fiat_invested_eur: Decimal = Decimal("0")
     cost_basis_status: str = "empty"

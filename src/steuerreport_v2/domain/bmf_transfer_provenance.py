@@ -167,7 +167,8 @@ def _verified_traces(
 
 def _has_full_basis(trace: WalletFifoTransferTrace) -> bool:
     return (
-        trace.lots_moved > 0
+        not trace.basis_valuation_pending
+        and trace.lots_moved > 0
         and trace.basis_lots_count == trace.lots_moved
         and trace.quantity > 0
         and trace.basis_covered_quantity == trace.quantity

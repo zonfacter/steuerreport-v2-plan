@@ -178,7 +178,7 @@ def carry_conversion_lots(lots: deque, conversion: ReadyTokenConversion, create_
             used = min(remaining, lot.quantity_remaining)
             if used > 0:
                 converted.append(create_lot(lot, used * conversion.factor,
-                    lot.cost_basis_eur_total * used / lot.quantity_total))
+                    lot.cost_basis_eur_total * used / lot.quantity_total if lot.cost_basis_eur_total is not None else None))
                 lot.quantity_remaining -= used
                 remaining -= used
             if lot.quantity_remaining == 0:

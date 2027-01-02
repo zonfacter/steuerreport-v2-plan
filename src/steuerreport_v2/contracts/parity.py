@@ -208,7 +208,7 @@ class HntFifoProvenanceLot(BaseModel):
     acquired_at: datetime
     quantity_total: Decimal
     quantity_remaining: Decimal
-    cost_basis_eur_total: Decimal
+    cost_basis_eur_total: Decimal | None
     source_event_id: str
     source: str | None = None
     source_ref: str | None = None

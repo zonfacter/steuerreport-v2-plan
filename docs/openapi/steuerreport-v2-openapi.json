@@ -9941,6 +9941,50 @@
         "title": "ApiResponse[TaxBmfComplianceMatrix]",
         "type": "object"
       },
+      "ApiResponse_TaxBmfFilingReadinessInputs_": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaxBmfFilingReadinessInputs"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "warning",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ApiMessage"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "ApiResponse[TaxBmfFilingReadinessInputs]",
+        "type": "object"
+      },
       "ApiResponse_TaxBmfFilingReadinessReport_": {
         "properties": {
           "data": {
@@ -26967,16 +27011,30 @@
             "type": "string"
           },
           "open_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Cost Basis Eur",
-            "type": "string"
+            "title": "Open Cost Basis Eur"
           },
           "unrealized_return_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Unrealized Return Eur",
-            "type": "string"
+            "title": "Unrealized Return Eur"
           },
           "unrealized_return_pct": {
             "anyOf": [
@@ -27215,10 +27273,17 @@
             "type": "string"
           },
           "open_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Cost Basis Eur",
-            "type": "string"
+            "title": "Open Cost Basis Eur"
           },
           "performance_status": {
             "default": "unknown",
@@ -27259,10 +27324,17 @@
             "type": "string"
           },
           "unrealized_return_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Unrealized Return Eur",
-            "type": "string"
+            "title": "Unrealized Return Eur"
           },
           "unrealized_return_pct": {
             "anyOf": [
@@ -31354,10 +31426,17 @@
             "type": "integer"
           },
           "open_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Cost Basis Eur",
-            "type": "string"
+            "title": "Open Cost Basis Eur"
           },
           "open_value_eur": {
             "default": "0",
@@ -31396,16 +31475,30 @@
             "type": "string"
           },
           "total_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Total Cost Basis Eur",
-            "type": "string"
+            "title": "Total Cost Basis Eur"
           },
           "total_gain_loss_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Total Gain Loss Eur",
-            "type": "string"
+            "title": "Total Gain Loss Eur"
           },
           "total_value_or_proceeds_eur": {
             "default": "0",
@@ -31414,10 +31507,17 @@
             "type": "string"
           },
           "unrealized_gain_loss_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Unrealized Gain Loss Eur",
-            "type": "string"
+            "title": "Unrealized Gain Loss Eur"
           }
         },
         "required": [
@@ -31495,10 +31595,17 @@
             "type": "array"
           },
           "open_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Cost Basis Eur",
-            "type": "string"
+            "title": "Open Cost Basis Eur"
           },
           "open_lots_count": {
             "default": 0,
@@ -31535,16 +31642,30 @@
             "type": "string"
           },
           "total_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Total Cost Basis Eur",
-            "type": "string"
+            "title": "Total Cost Basis Eur"
           },
           "total_gain_loss_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Total Gain Loss Eur",
-            "type": "string"
+            "title": "Total Gain Loss Eur"
           },
           "total_value_or_proceeds_eur": {
             "default": "0",
@@ -31553,10 +31674,17 @@
             "type": "string"
           },
           "unrealized_gain_loss_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Unrealized Gain Loss Eur",
-            "type": "string"
+            "title": "Unrealized Gain Loss Eur"
           }
         },
         "required": [
@@ -36725,9 +36853,16 @@
             "type": "string"
           },
           "cost_basis_eur_total": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Cost Basis Eur Total",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Basis Eur Total"
           },
           "lot_id": {
             "title": "Lot Id",
@@ -46300,9 +46435,16 @@
             "type": "string"
           },
           "cost_basis_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Cost Basis Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Basis Eur"
           },
           "current_value_eur": {
             "anyOf": [
@@ -46429,10 +46571,17 @@
       "PortfolioSeparationReport": {
         "properties": {
           "cost_basis_eur_total": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Cost Basis Eur Total",
-            "type": "string"
+            "title": "Cost Basis Eur Total"
           },
           "current_value_eur_total": {
             "default": "0",
@@ -46481,10 +46630,17 @@
             "type": "array"
           },
           "unrealized_gain_loss_eur_total": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Unrealized Gain Loss Eur Total",
-            "type": "string"
+            "title": "Unrealized Gain Loss Eur Total"
           },
           "unrealized_lots": {
             "items": {
@@ -59288,6 +59444,18 @@
             "title": "Crypto Debits Eur",
             "type": "string"
           },
+          "disclosed_fees_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disclosed Fees Eur"
+          },
           "document_files_count": {
             "default": 0,
             "title": "Document Files Count",
@@ -59390,6 +59558,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "unresolved_amounts_count": {
+            "default": 0,
+            "title": "Unresolved Amounts Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -59403,9 +59576,16 @@
       "SparkasseStatementCryptoDebitEvidence": {
         "properties": {
           "amount_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Amount Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Eur"
           },
           "booking_date": {
             "format": "date",
@@ -59445,6 +59625,18 @@
           "evidence_ref": {
             "title": "Evidence Ref",
             "type": "string"
+          },
+          "fee_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fee Eur"
           },
           "merchant_time": {
             "anyOf": [
@@ -61874,6 +62066,32 @@
         "title": "TaxBmfComplianceRequirement",
         "type": "object"
       },
+      "TaxBmfFilingReadinessInputs": {
+        "properties": {
+          "input_binding_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Input Binding Sha256",
+            "type": "string"
+          },
+          "latest_tax_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Tax Run Id"
+          }
+        },
+        "required": [
+          "input_binding_sha256",
+          "latest_tax_run_id"
+        ],
+        "title": "TaxBmfFilingReadinessInputs",
+        "type": "object"
+      },
       "TaxBmfFilingReadinessReport": {
         "properties": {
           "ascii_table": {
@@ -62112,6 +62330,7 @@
           },
           "scope": {
             "enum": [
+              "available_years",
               "years_2021_2025",
               "years_2021_2026"
             ],
@@ -62164,6 +62383,7 @@
           },
           "scope": {
             "enum": [
+              "available_years",
               "years_2021_2025",
               "years_2021_2026"
             ],
@@ -65427,9 +65647,16 @@
             "type": "string"
           },
           "cost_basis_eur_remaining": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Cost Basis Eur Remaining",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Basis Eur Remaining"
           },
           "current_price_eur": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -65484,9 +65711,16 @@
             "type": "string"
           },
           "unrealized_gain_loss_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Unrealized Gain Loss Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unrealized Gain Loss Eur"
           }
         },
         "required": [
@@ -66005,10 +66239,17 @@
             "type": "string"
           },
           "cost_basis_eur_remaining": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Cost Basis Eur Remaining",
-            "type": "string"
+            "title": "Cost Basis Eur Remaining"
           },
           "current_price_eur": {
             "default": "0",
@@ -66071,7 +66312,8 @@
             "enum": [
               "tax_relevant_loss_if_sold_now",
               "loss_window_expired",
-              "not_a_loss"
+              "not_a_loss",
+              "valuation_pending"
             ],
             "title": "Status",
             "type": "string"
@@ -66081,10 +66323,17 @@
             "type": "string"
           },
           "unrealized_gain_loss_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Unrealized Gain Loss Eur",
-            "type": "string"
+            "title": "Unrealized Gain Loss Eur"
           }
         },
         "required": [
@@ -66199,9 +66448,16 @@
             "type": "string"
           },
           "cost_basis_eur_total": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Cost Basis Eur Total",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Basis Eur Total"
           },
           "fifo_method": {
             "default": "global_asset_with_wallet_fifo_evidence_overlay_v1",
@@ -66651,6 +66907,11 @@
             },
             "title": "Evidence Refs",
             "type": "array"
+          },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
           },
           "private_disposals_gain_loss_eur": {
             "default": "0",
@@ -69228,6 +69489,17 @@
             ],
             "title": "Account"
           },
+          "acquisition_source_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Source Event Id"
+          },
           "asset": {
             "title": "Asset",
             "type": "string"
@@ -69246,6 +69518,17 @@
             "title": "Event Type",
             "type": "string"
           },
+          "lot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lot Id"
+          },
           "matched_quantity": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Matched Quantity",
@@ -69257,9 +69540,16 @@
             "type": "string"
           },
           "proceeds_total_eur": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Proceeds Total Eur",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proceeds Total Eur"
           },
           "quantity": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -69276,6 +69566,17 @@
               }
             ],
             "title": "Raw Object Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "source": {
             "title": "Source",
@@ -70969,6 +71270,11 @@
             "title": "Fees Eur",
             "type": "string"
           },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
+          },
           "is_closed_historical_year": {
             "default": false,
             "title": "Is Closed Historical Year",
@@ -71696,6 +72002,11 @@
           "export_ready": {
             "title": "Export Ready",
             "type": "boolean"
+          },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
           },
           "generated_at": {
             "title": "Generated At",
@@ -73698,10 +74009,17 @@
             "type": "string"
           },
           "open_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Cost Basis Eur",
-            "type": "string"
+            "title": "Open Cost Basis Eur"
           },
           "open_current_value_eur": {
             "default": "0",
@@ -73733,16 +74051,30 @@
             "type": "string"
           },
           "open_unrealized_gain_loss_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Unrealized Gain Loss Eur",
-            "type": "string"
+            "title": "Open Unrealized Gain Loss Eur"
           },
           "potential_loss_not_realized_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Potential Loss Not Realized Eur",
-            "type": "string"
+            "title": "Potential Loss Not Realized Eur"
           },
           "realized_tax_free_gain_loss_eur": {
             "default": "0",
@@ -73820,10 +74152,17 @@
             "type": "string"
           },
           "open_cost_basis_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Cost Basis Eur",
-            "type": "string"
+            "title": "Open Cost Basis Eur"
           },
           "open_current_value_eur": {
             "default": "0",
@@ -73832,20 +74171,34 @@
             "type": "string"
           },
           "open_unrealized_gain_loss_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Open Unrealized Gain Loss Eur",
-            "type": "string"
+            "title": "Open Unrealized Gain Loss Eur"
           },
           "plain_language_summary": {
             "title": "Plain Language Summary",
             "type": "string"
           },
           "potential_loss_not_realized_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": "0",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-            "title": "Potential Loss Not Realized Eur",
-            "type": "string"
+            "title": "Potential Loss Not Realized Eur"
           },
           "rows": {
             "items": {
@@ -74055,6 +74408,18 @@
               }
             ],
             "title": "Fifo Method"
+          },
+          "fifo_valuation_pending": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fifo Valuation Pending"
           },
           "files": {
             "items": {
@@ -74444,6 +74809,11 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Fees Eur",
             "type": "string"
+          },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
           },
           "is_closed_historical_year": {
             "default": false,
@@ -82906,6 +83276,76 @@
         "title": "WalletFifoPreviewLine",
         "type": "object"
       },
+      "WalletFifoPreviewLot": {
+        "properties": {
+          "acquired_at": {
+            "format": "date-time",
+            "title": "Acquired At",
+            "type": "string"
+          },
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "cost_basis_eur_total": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Basis Eur Total"
+          },
+          "lot_id": {
+            "title": "Lot Id",
+            "type": "string"
+          },
+          "origin_lot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Lot Id"
+          },
+          "pool_id": {
+            "title": "Pool Id",
+            "type": "string"
+          },
+          "quantity_remaining": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Quantity Remaining",
+            "type": "string"
+          },
+          "quantity_total": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Quantity Total",
+            "type": "string"
+          },
+          "source_event_id": {
+            "title": "Source Event Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lot_id",
+          "pool_id",
+          "asset",
+          "acquired_at",
+          "quantity_total",
+          "quantity_remaining",
+          "cost_basis_eur_total",
+          "source_event_id"
+        ],
+        "title": "WalletFifoPreviewLot",
+        "type": "object"
+      },
       "WalletFifoPreviewReport": {
         "properties": {
           "as_of": {
@@ -82925,6 +83365,11 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Delta Gain Loss Eur",
             "type": "string"
+          },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
           },
           "generated_at": {
             "format": "date-time",
@@ -83011,6 +83456,20 @@
             "title": "Methodology",
             "type": "string"
           },
+          "pending_lots": {
+            "items": {
+              "$ref": "#/components/schemas/WalletFifoPreviewLot"
+            },
+            "title": "Pending Lots",
+            "type": "array"
+          },
+          "pending_valuations": {
+            "items": {
+              "$ref": "#/components/schemas/WalletFifoPreviewUnmatched"
+            },
+            "title": "Pending Valuations",
+            "type": "array"
+          },
           "pools_count": {
             "default": 0,
             "title": "Pools Count",
@@ -83093,9 +83552,32 @@
       },
       "WalletFifoPreviewUnmatched": {
         "properties": {
+          "acquisition_source_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Source Event Id"
+          },
           "asset": {
             "title": "Asset",
             "type": "string"
+          },
+          "available_before": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Before"
           },
           "event_time": {
             "format": "date-time",
@@ -83105,6 +83587,17 @@
           "event_type": {
             "title": "Event Type",
             "type": "string"
+          },
+          "lot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lot Id"
           },
           "matched_quantity": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -83119,6 +83612,18 @@
           "pool_id": {
             "title": "Pool Id",
             "type": "string"
+          },
+          "proceeds_total_eur": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proceeds Total Eur"
           },
           "quantity": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -83155,6 +83660,11 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Delta Gain Loss Eur",
             "type": "string"
+          },
+          "fifo_valuation_pending": {
+            "default": 0,
+            "title": "Fifo Valuation Pending",
+            "type": "integer"
           },
           "global_gain_loss_eur": {
             "default": "0",
@@ -87551,6 +88061,11 @@
             "title": "Basis Missing Quantity",
             "type": "string"
           },
+          "basis_valuation_pending": {
+            "default": false,
+            "title": "Basis Valuation Pending",
+            "type": "boolean"
+          },
           "carried_cost_basis_eur": {
             "default": "0",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -89147,6 +89662,13 @@
       },
       "WorkspaceStatus": {
         "properties": {
+          "available_years": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Available Years",
+            "type": "array"
+          },
           "balance_entries": {
             "title": "Balance Entries",
             "type": "integer"
@@ -89308,7 +89830,7 @@
     "description": "Versionierte V2-API fuer das Web-Cockpit und kuenftige Android-/iOS-Clients. Decimal-Werte werden verlustfrei als JSON-Strings transportiert. Die API ist ohne vorgeschaltete Authentifizierung ausschliesslich fuer ein vertrauenswuerdiges LAN bestimmt und darf nicht direkt im Internet exponiert werden.",
     "summary": "Nachvollziehbare Krypto-Steuer-, FIFO-, Portfolio- und Beleg-API",
     "title": "Steuerreport V2 API",
-    "version": "0.2.0rc62"
+    "version": "0.2.0rc63"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -104045,6 +104567,31 @@
           }
         },
         "summary": "Tax Methodology Bmf Filing Readiness",
+        "tags": [
+          "Tax"
+        ],
+        "x-data-effect": "read-only",
+        "x-long-running": true,
+        "x-mobile-surface": "expert-or-internal"
+      }
+    },
+    "/api/v1/tax-methodology/bmf-filing-readiness-inputs": {
+      "get": {
+        "description": "Tax methodology bmf filing readiness inputs. Der Aufruf liest ausschliesslich gespeicherte oder berechnete Daten. JSON-Antworten verwenden das versionierte ApiResponse-Envelope mit trace_id, status, data, errors und warnings.",
+        "operationId": "tax_methodology_bmf_filing_readiness_inputs_api_v1_tax_methodology_bmf_filing_readiness_inputs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_TaxBmfFilingReadinessInputs_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Tax Methodology Bmf Filing Readiness Inputs",
         "tags": [
           "Tax"
         ],

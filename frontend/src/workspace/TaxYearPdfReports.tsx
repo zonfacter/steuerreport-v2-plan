@@ -36,6 +36,7 @@ type PdfManifest = {
   derivative_line_count: number;
   derivative_missing_price_count: number;
   unmatched_disposals: number | null;
+  fifo_valuation_pending?: number | null;
   missing_price_groups: number;
   technical_status: { status: "technical_only" | "blocked"; technical_export_allowed: boolean; warnings?: { code: string; message: string }[] };
   files: PdfFile[];
@@ -141,6 +142,11 @@ export function TaxYearPdfReports({ year, warnings }: { year: string; warnings: 
           <ExportWarnings warnings={manifest.technical_status.warnings?.length
             ? exportWarningMessages(manifest.technical_status.warnings)
             : manifest.technical_status.technical_export_allowed ? [] : ["Zum Erstellungszeitpunkt waren fachliche Prüfpunkte offen."]} />
+          {(manifest.fifo_valuation_pending ?? 0) > 0 && (
+            <span className="wsYearPdfWarning">
+              Offene FIFO-Bewertungen bei Erstellung: {manifest.fifo_valuation_pending}. Die Ergebnisse der Veräußerungen sind Teilsummen.
+            </span>
+          )}
           <span>Private Veräußerungen, Gewinn/Verlust: {amountLabel(manifest.summary.taxable_private_disposals_eur)} · steuerfreie Veräußerungen, Gewinn/Verlust: {amountLabel(manifest.summary.tax_free_private_disposals_eur)}</span>
           <span>Rewards/Mining/Staking-Einkünfte: {money(manifest.summary.rewards_mining_staking_income_eur)} · Derivate-Ergebnis: {amountLabel(manifest.summary.derivative_pnl_eur)}</span>
           <span>Veräußerungserlöse (kein EUR-Auszahlungsbetrag): {amountLabel(manifest.summary.taxable_disposal_proceeds_eur)} · Anschaffungskosten: {amountLabel(manifest.summary.acquisition_cost_eur)}</span>

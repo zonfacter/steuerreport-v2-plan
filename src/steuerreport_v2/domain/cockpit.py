@@ -803,14 +803,16 @@ class CockpitService:
     ) -> CockpitPortfolioPerformance:
         open_cost_basis = self._open_cost_basis_eur()
         net_fiat_invested = self._net_fiat_invested_eur()
-        unrealized_return = display_value_eur - open_cost_basis
+        unrealized_return = display_value_eur - open_cost_basis if open_cost_basis is not None else None
         unrealized_pct: Decimal | None = None
-        if open_cost_basis != 0:
+        if open_cost_basis:
             unrealized_pct = (unrealized_return / open_cost_basis * Decimal("100")).quantize(
                 Decimal("0.01"),
                 rounding=ROUND_HALF_UP,
             )
-        if open_cost_basis == 0 and display_value_eur == 0:
+        if open_cost_basis is None:
+            cost_basis_status = "valuation_pending"
+        elif open_cost_basis == 0 and display_value_eur == 0:
             cost_basis_status = "empty"
         elif open_cost_basis == 0:
             cost_basis_status = "missing_or_transfer_only"
@@ -834,10 +836,11 @@ class CockpitService:
             ),
         )
 
-    def _open_cost_basis_eur(self) -> Decimal:
-        return sum(self._open_cost_basis_by_asset().values(), Decimal("0"))
+    def _open_cost_basis_eur(self) -> Decimal | None:
+        values = self._open_cost_basis_by_asset().values()
+        return None if None in values else sum(values, Decimal("0"))
 
-    def _open_cost_basis_by_asset(self) -> dict[str, Decimal]:
+    def _open_cost_basis_by_asset(self) -> dict[str, Decimal | None]:
         with self.store.connect() as con:
             rows = con.execute(
                 """
@@ -846,13 +849,15 @@ class CockpitService:
                 where quantity_remaining > 0
                 """
             ).fetchall()
-        totals: dict[str, Decimal] = {}
+        totals: dict[str, Decimal | None] = {}
         for asset, quantity_total, quantity_remaining, cost_basis_total in rows:
             if not quantity_total:
                 continue
             symbol = str(asset).upper()
-            totals[symbol] = totals.get(symbol, Decimal("0")) + (
-                cost_basis_total * quantity_remaining / quantity_total
+            known = totals.get(symbol, Decimal("0"))
+            totals[symbol] = (
+                None if known is None or cost_basis_total is None
+                else known + cost_basis_total * quantity_remaining / quantity_total
             )
         return totals
 
@@ -860,9 +865,14 @@ class CockpitService:
         self,
         asset: str,
         value_eur: Decimal,
-        cost_basis_by_asset: dict[str, Decimal],
+        cost_basis_by_asset: dict[str, Decimal | None],
     ) -> dict[str, object]:
         open_cost_basis = cost_basis_by_asset.get(str(asset).upper(), Decimal("0"))
+        if open_cost_basis is None:
+            return {
+                "open_cost_basis_eur": None, "unrealized_return_eur": None,
+                "unrealized_return_pct": None, "performance_status": "valuation_pending",
+            }
         unrealized_return = value_eur - open_cost_basis
         unrealized_pct: Decimal | None = None
         if open_cost_basis != 0:

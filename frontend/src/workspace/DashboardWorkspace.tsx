@@ -34,7 +34,7 @@ function ExchangeProducts({ data, query }: { data?: MarketObservations; query: s
   </details>;
 }
 
-export function DashboardWorkspace() {
+export function DashboardWorkspace({ onAvailableTaxYears }: { onAvailableTaxYears: (years: number[]) => void }) {
   const { view, set, search, setSearch, reset } = useViewState("dashboard");
   const q = useDebounced(search).toLocaleLowerCase("de");
   const portfolio = useResource<Portfolio>("dashboard-portfolio", (signal) => readApi("/api/v1/portfolio/snapshot", signal));
@@ -62,6 +62,9 @@ export function DashboardWorkspace() {
   const cockpit = useResource<Cockpit>(waiting ? null : "dashboard-cockpit", (signal) => readApi("/api/v1/cockpit/summary", signal));
   // Only older servers require the complete review task list for the dashboard.
   const currentStatus = status.data?.year === Number(view.year) && !status.stale ? status.data : undefined;
+  useEffect(() => {
+    if (currentStatus?.available_years) onAvailableTaxYears(currentStatus.available_years);
+  }, [currentStatus?.available_years, onAvailableTaxYears]);
   const legacy = currentStatus != null && currentStatus.dashboard_sources == null;
   const sources = useResource<SourceList>(legacy ? "dashboard-sources" : null, (signal) => readApi("/api/v1/workspace/sources", signal));
   const rows = currentStatus?.dashboard_sources ?? (legacy ? sources.data?.sources : undefined);

@@ -3298,10 +3298,16 @@ def test_wallet_fifo_provenance_marks_binance_simple_earn_api_context_internal(
     assert gaps.gaps_count == 0
 
 
+@pytest.mark.parametrize("with_price", [False, True])
 def test_wallet_fifo_provenance_marks_binance_transaction_history_earn_redemption_internal(
-    tmp_path,
+    tmp_path, with_price,
 ):
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    if with_price:
+        store.add_price_point(PricePointCreate(
+            asset="SOL", price_eur=Decimal("20"), source="synthetic:historical",
+            priced_at=datetime(2025, 2, 28, tzinfo=timezone.utc),
+        ))
     batch = store.create_import_batch(
         ImportBatchCreate(
             source="binance",
@@ -3408,8 +3414,13 @@ def test_wallet_fifo_provenance_marks_binance_transaction_history_earn_redemptio
     gaps = service.exchange_evidence_gaps(2025, asset="BNSOL")
 
     assert preview.unresolved_inbound_provenance_count == 0
-    assert preview.transfer_traces[-1].status == "exchange_internal_principal_carry_in_place"
-    assert preview.transfer_traces[-1].basis_missing_quantity == 0
+    if with_price:
+        assert preview.transfer_traces[-1].status == "exchange_internal_principal_carry_in_place"
+        assert preview.transfer_traces[-1].basis_missing_quantity == 0
+    else:
+        assert preview.transfer_traces[-1].status == "exchange_internal_principal_carry_basis_pending"
+        assert preview.transfer_traces[-1].basis_missing_quantity == Decimal("22.32304223")
+        assert preview.fifo_valuation_pending == 1
     assert report.groups_count == 0
     assert events.events_count == 0
     assert gaps.gaps_count == 0
@@ -5134,11 +5145,17 @@ def test_wallet_fifo_solana_origin_trace_marks_unknown_sender(tmp_path):
     assert trace.sender_is_known_own_wallet is False
 
 
+@pytest.mark.parametrize("with_price", [False, True])
 def test_wallet_fifo_preview_carries_external_solana_deposit_to_binance_pool(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, with_price
 ):
     monkeypatch.setenv("STEUERREPORT_WALLET_FIFO_ENABLE_LIVE_RPC", "1")
     store = DuckDbStore(tmp_path / "steuerreport_v2.duckdb")
+    if with_price:
+        store.add_price_point(PricePointCreate(
+            asset="JUP", price_eur=Decimal("20"), source="synthetic:historical",
+            priced_at=datetime(2025, 1, 20, tzinfo=timezone.utc),
+        ))
     deposit_batch = store.create_import_batch(
         ImportBatchCreate(
             source="binance",
@@ -5235,11 +5252,16 @@ def test_wallet_fifo_preview_carries_external_solana_deposit_to_binance_pool(
         report.transfer_traces[0].target_event_id
         != report.transfer_traces[0].source_event_id
     )
-    assert report.tax_lines_count == 1
-    assert report.sample_lines[0].pool_id == "binance:Spot"
-    assert report.sample_lines[0].acquisition_cost_eur == Decimal(
-        "40.000000000000000000000000000000000000"
-    )
+    if with_price:
+        assert report.tax_lines_count == 1
+        assert report.sample_lines[0].pool_id == "binance:Spot"
+        assert report.sample_lines[0].acquisition_cost_eur == Decimal(
+            "40.000000000000000000000000000000000000"
+        )
+    else:
+        assert report.tax_lines_count == 0 and report.fifo_valuation_pending == 1
+        assert report.pending_valuations[0].pool_id == "binance:Spot"
+        assert report.pending_valuations[0].reason == "missing_disposal_proceeds"
 
     evidence = WalletFifoPreviewService(store).cex_deposit_transfer_evidence(
         2025, cex="binance", network="SOL"

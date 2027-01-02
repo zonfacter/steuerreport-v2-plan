@@ -118,10 +118,11 @@ class TaxYearPdfReportService:
                 year=year,
             )
             technical_status = pdf_technical_status(readiness)
+            has_amount = has_fifo_run and (not year_detail.fifo_valuation_pending or year_detail.tax_lines_count)
             summary = TaxYearPdfReportSummary(
-                taxable_private_disposals_eur=filing_summary.taxable_private_disposals_eur if has_fifo_run else None,
-                taxable_disposal_proceeds_eur=filing_summary.taxable_disposal_proceeds_eur if has_fifo_run else None,
-                acquisition_cost_eur=filing_summary.acquisition_cost_eur if has_fifo_run else None,
+                taxable_private_disposals_eur=filing_summary.taxable_private_disposals_eur if has_amount else None,
+                taxable_disposal_proceeds_eur=filing_summary.taxable_disposal_proceeds_eur if has_amount else None,
+                acquisition_cost_eur=filing_summary.acquisition_cost_eur if has_amount else None,
                 rewards_mining_staking_income_eur=(
                     filing_summary.rewards_mining_staking_income_eur
                     if has_fifo_run else income_report.reward_income_eur
@@ -191,6 +192,7 @@ class TaxYearPdfReportService:
             "derivative_line_count": len(derivative_lines),
             "derivative_missing_price_count": derivative_missing_price_count,
             "unmatched_disposals": year_detail.unmatched_disposals if has_fifo_run else None,
+            "fifo_valuation_pending": year_detail.fifo_valuation_pending if has_fifo_run else None,
             "missing_price_groups": year_detail.missing_price_groups,
             "sections": [
                 "filing_summary",
@@ -371,6 +373,9 @@ class TaxYearPdfReportService:
         except (TypeError, ValueError) as exc:
             raise TaxYearPdfReportError("tax_year_pdf_manifest_invalid") from exc
         manifest_core = manifest.model_dump(mode="json", exclude={"manifest_sha256"})
+        if "fifo_valuation_pending" not in payload:
+            # Vor rc63 war der Wert weder bekannt noch Teil der Prüfsumme.
+            del manifest_core["fifo_valuation_pending"]
         if "warnings" not in payload["technical_status"]:
             # Existing manifests were signed without the optional export warnings.
             del manifest_core["technical_status"]["warnings"]
@@ -582,6 +587,8 @@ def _render_year_report_pdf(
             "Bestätigtes passives Staking (Brutto)",
             _summary_eur(income_report.confirmed_passive_staking_gross_eur),
         ])
+    if year_detail.fifo_valuation_pending:
+        summary_rows.insert(1, ["Teilsummen · offene FIFO-Bewertungen", str(year_detail.fifo_valuation_pending)])
     story.append(_summary_table(summary_rows, styles))
     if filing_lines:
         story.append(Spacer(1, 3 * mm))

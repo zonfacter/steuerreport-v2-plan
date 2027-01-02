@@ -7,11 +7,14 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import TYPE_CHECKING, BinaryIO, Literal
 
 from steuerreport_v2.db.duckdb_store import DuckDbStore
 from steuerreport_v2.domain.helium_fifo import HELIUM_FIFO_CONFIG_INPUTS, HELIUM_FIFO_RUN_BINDING_KEY
 from steuerreport_v2.domain.update_keys import UPDATE_METADATA_KEYS
+
+if TYPE_CHECKING:
+    from steuerreport_v2.contracts.tax_methodology import TaxBmfFilingReadinessReport
 
 
 BINDING_VERSION = "filing_state_binding_v1"
@@ -187,6 +190,35 @@ def moonpay_fifo_tax_run_stale(store: DuckDbStore, *, expected_run_id: str | Non
         return True
     return marker != {"input_binding_sha256": binding, "run_id": str(run_id)}
 
+
+def matches_filing_archive(path: Path | None, report: TaxBmfFilingReadinessReport) -> bool:
+    """Compare the latest alias and an independent dated copy to the parsed report."""
+    if path is None or path.name != "latest_bmf_filing_readiness_2021_2025.json":
+        return False
+    if [row.year for row in report.years] != report.available_years:
+        return False
+    if report.available_years != sorted(set(report.available_years)):
+        return False
+    expected = json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False).encode("utf-8")
+    try:
+        with _open_regular(path) as source:
+            if source.read(len(expected) + 1) != expected:
+                return False
+        for archive in path.parent.glob("*Z_*_bmf_filing_readiness_*.json"):
+            if not re.fullmatch(
+                r"[0-9]{8}T[0-9]{12}Z_[0-9a-f]{8}_bmf_filing_readiness_"
+                r"(?:2021_202[56]|available_years)\.json",
+                archive.name,
+            ):
+                continue
+            if archive.is_symlink() or archive.stat().st_size != len(expected) or archive.samefile(path):
+                continue
+            with _open_regular(archive) as source:
+                if source.read(len(expected) + 1) == expected:
+                    return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 def snapshot_binding_status(store: DuckDbStore, report: object | None) -> str:
     if report is None:

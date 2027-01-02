@@ -30,6 +30,7 @@ from steuerreport_v2.domain.review import ReviewService
 from steuerreport_v2.domain.source_registry import SourceRegistryService
 from steuerreport_v2.domain.sources import SourceAssessment, SourceService
 from steuerreport_v2.domain.tax_time import event_reporting_year_sql
+from steuerreport_v2.domain.tax_years import TaxYearService
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -520,9 +521,10 @@ class WorkspaceService:
         return scope
 
     def status(self, year: int, *, include_dashboard_sources: bool = False) -> WorkspaceStatus:
+        counts = TaxYearService(self.store).year_event_counts()
+        events = sum(counts.values())
+        year_events = counts.get(year, 0)
         with self.store.connect() as con:
-            events = con.execute("select count(*) from canonical_events").fetchone()[0]
-            year_events = con.execute("select count(*) from canonical_events e left join raw_objects r on r.raw_object_id=e.raw_object_id where " + event_reporting_year_sql("e", "r") + "=?", [year]).fetchone()[0]
             imports, last_import = con.execute("select count(*), max(created_at) from raw_import_batches").fetchone()
             balances = con.execute("select count(*) from balance_ledger").fetchone()[0]
             calculation = con.execute("select max(created_at) from tax_run_summaries").fetchone()[0]
@@ -569,7 +571,7 @@ class WorkspaceService:
         else:
             next_section, next_action = "export", "Bericht erstellen"
         return WorkspaceStatus(generated_at=datetime.now(UTC), dashboard_sources=dashboard_sources, year=year, events_count=events, year_events_count=year_events, imports_count=imports,
-            balance_entries=balances, owned_sources_count=owned, last_import_at=utc(last_import), calculation_at=utc(calculation),
+            available_years=list(counts), balance_entries=balances, owned_sources_count=owned, last_import_at=utc(last_import), calculation_at=utc(calculation),
             calculation_stale=stale, review=review, readiness=readiness, preview_available=preview, final_available=final,
             export_warnings=export_warnings,
             summary="Finaler Bericht verfügbar" if final else "Vorschau verfügbar — finale Abgabe nicht freigegeben" if preview else "Noch keine berechnete Jahresvorschau",
